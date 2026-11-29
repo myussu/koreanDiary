@@ -1,5 +1,21 @@
 package com.jorge.koreandiary.desktop.ui
 
+import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.graphics.luminance
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import com.jorge.koreandiary.AppContainer
+import com.jorge.koreandiary.mascot.MascotBrain
+import com.jorge.koreandiary.ui.LocalDiaryContainer
+import com.jorge.koreandiary.ui.LocalPaperStyle
+import com.jorge.koreandiary.ui.paperFor
+import com.jorge.koreandiary.ui.ScenesScreen
+import com.jorge.koreandiary.ui.SceneDrawingsScreen
+import com.jorge.koreandiary.ui.newPageWithSuggestions
+import com.jorge.koreandiary.ui.page.PageScreen
+import kotlinx.coroutines.runBlocking
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -69,17 +85,24 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/**
- * Primera pantalla de escritorio: el diario de esta computadora, de solo lectura por ahora.
- * Sirve para comprobar que la base y la tinta compartidas funcionan aquí, con datos reales del
- * celular importados desde su copia. Escribir con la tableta llega en el siguiente paso.
- */
+private enum class Screen { HOME, SCENES, DRAWINGS, SETTINGS, PAGE }
+
 @Composable
-fun DiaryApp(chooseZip: () -> File?) {
-    // null mientras se reemplaza la base: así nada la está observando cuando se cierra.
-    var database by remember { mutableStateOf<AppDatabase?>(openDatabase()) }
-    val current by rememberUpdatedState(database)
-    DisposableEffect(Unit) { onDispose { current?.close() } }
+fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, chooseZip: () -> File?) {
+    var container by remember { mutableStateOf<AppContainer?>(AppContainer(openDatabase())) }
+    val database = container?.database
+    val current by rememberUpdatedState(container)
+    DisposableEffect(Unit) { onDispose { current?.let { runBlocking { it.close() } } } }
+    var screen by remember { mutableStateOf(Screen.HOME) }
+    var pageId by remember { mutableLongStateOf(0L) }
+    var pageBack by remember { mutableStateOf(Screen.HOME) }
+    var settingsBack by remember { mutableStateOf(Screen.HOME) }
+
+    fun openPage(id: Long) {
+        pageBack = screen
+        pageId = id
+        screen = Screen.PAGE
+    }
 
     val summaries by remember(database) {
         database?.diaryDao()?.observePageSummaries() ?: flowOf(emptyList())
@@ -92,12 +115,22 @@ fun DiaryApp(chooseZip: () -> File?) {
     var showFeatures by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
+    LaunchedEffect(closing, busy) {
+        if (closing && !busy) {
+            val old = container
+            container = null
+            withFrameNanos { }
+            old?.close()
+            onClosed()
+        }
+    }
+
     fun applyImport(result: ImportResult) {
         busy = true
         scope.launch {
             try {
-                val old = database
-                database = null
+                val old = container
+                container = null
                 // Dos cuadros: la interfaz se redibuja sin la base y deja de observarla.
                 withFrameNanos { }
                 withFrameNanos { }
@@ -105,11 +138,11 @@ fun DiaryApp(chooseZip: () -> File?) {
                     old?.close()
                     BackupImporter.apply()
                 }
-                database = openDatabase()
+                container = AppContainer(openDatabase())
                 message = "Listo: ${BackupFormat.pagesLabel(result.pages)} de la copia del " +
                     "${BackupFormat.dateLabel(result.manifest.exportedAt)}."
             } catch (e: Exception) {
-                database = openDatabase()
+                container = AppContainer(openDatabase())
                 message = "No se pudo importar: ${e.message}"
             } finally {
                 busy = false
@@ -139,6 +172,34 @@ fun DiaryApp(chooseZip: () -> File?) {
     }
 
     val scheme = MaterialTheme.colorScheme
+    val c = container
+    if (closing) {
+        Text("Guardando el diario…", Modifier.padding(32.dp))
+        return
+    }
+    if (c != null && screen != Screen.HOME) {
+        val settings by c.settings.state.collectAsState()
+        CompositionLocalProvider(LocalDiaryContainer provides c,
+            LocalPaperStyle provides paperFor(scheme.background.luminance() < .5f, settings.darkPaper)) {
+            Surface(Modifier.fillMaxSize(), color = scheme.background) {
+                when (screen) {
+                    Screen.SCENES -> ScenesScreen(c, { screen = Screen.HOME }, ::openPage, { screen = Screen.DRAWINGS })
+                    Screen.DRAWINGS -> SceneDrawingsScreen(c, { screen = Screen.SCENES }, {
+                        settingsBack = Screen.DRAWINGS
+                        screen = Screen.SETTINGS
+                    })
+                    Screen.SETTINGS -> DiarySettings(c) { screen = settingsBack }
+                    Screen.PAGE -> key(c, pageId) {
+                        val owner = remember { object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() } }
+                        DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
+                        CompositionLocalProvider(LocalViewModelStoreOwner provides owner) { PageScreen(c, pageId) { screen = pageBack } }
+                    }
+                    Screen.HOME -> Unit
+                }
+            }
+        }
+        return
+    }
     Surface(color = scheme.background, contentColor = scheme.onBackground, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             Row(
@@ -157,6 +218,26 @@ fun DiaryApp(chooseZip: () -> File?) {
                     modifier = Modifier.semantics { contentDescription = "Qué puede hacer la app" },
                 ) { Text("?") }
             }
+            if (c != null && !showFeatures) {
+                val counted by c.diary.pagesPerDay.collectAsState(emptyList())
+                val streak = remember(counted, LocalDate.now()) {
+                    MascotBrain.streak(counted.mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }, LocalDate.now())
+                }
+                FlowRow(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppButton(onClick = {
+                        busy = true
+                        scope.launch {
+                            try { openPage(newPageWithSuggestions(c, PageKind.DIARY)) }
+                            catch (e: Exception) { message = "No se pudo crear la página: " + e.message }
+                            finally { busy = false }
+                        }
+                    }, enabled = !busy) { Text("Nueva página") }
+                    AppOutlinedButton(onClick = { screen = Screen.SCENES }, enabled = !busy) { Text("Escenas") }
+                    AppOutlinedButton(onClick = { settingsBack = Screen.HOME; screen = Screen.SETTINGS }, enabled = !busy) { Text("Ajustes") }
+                    if (streak > 0) Text("Racha: $streak " + if (streak == 1) "día" else "días", Modifier.padding(10.dp))
+                }
+            }
             message?.let {
                 Text(it, color = scheme.secondary, modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 10.dp))
             }
@@ -174,7 +255,7 @@ fun DiaryApp(chooseZip: () -> File?) {
                 else -> Row(Modifier.weight(1f).fillMaxWidth()) {
                     PageList(summaries, selected?.pageId, { selected = it }, Modifier.width(360.dp).fillMaxHeight())
                     VerticalDivider(color = scheme.outlineVariant)
-                    PageDetail(db, selected, Modifier.weight(1f).fillMaxHeight())
+                    PageDetail(db, summaries.firstOrNull { it.pageId == selected?.pageId }, Modifier.weight(1f).fillMaxHeight(), ::openPage)
                 }
             }
 
@@ -211,7 +292,7 @@ private fun EmptyState(modifier: Modifier) {
     Column(modifier.padding(48.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("El diario de esta computadora está vacío.", style = MaterialTheme.typography.titleLarge)
         Text(
-            "Para traer el del celular: en la app, Ajustes › Copia y actualizaciones → Exportar copia. " +
+            "Usa «Nueva página» para empezar a escribir. Para traer tu diario del celular, en la app, Ajustes › Copia y actualizaciones → Exportar copia. " +
                 "Pasa el .zip a esta computadora e impórtalo con el botón de arriba.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -277,7 +358,7 @@ private fun PageList(
 }
 
 @Composable
-private fun PageDetail(database: AppDatabase, summary: PageSummary?, modifier: Modifier) {
+private fun PageDetail(database: AppDatabase, summary: PageSummary?, modifier: Modifier, onOpen: (Long) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     if (summary == null) {
         Column(modifier.padding(32.dp)) {
@@ -286,7 +367,7 @@ private fun PageDetail(database: AppDatabase, summary: PageSummary?, modifier: M
         return
     }
     // La página y su tinta (la tinta vive en su propia tabla; null si la página no tiene trazos).
-    val loaded by produceState<Pair<DiaryPage, String?>?>(null, database, summary.pageId) {
+    val loaded by produceState<Pair<DiaryPage, String?>?>(null, database, summary.pageId, summary.updatedAt) {
         value = withContext(Dispatchers.IO) {
             val dao = database.diaryDao()
             dao.page(summary.pageId)?.let { it to dao.ink(summary.pageId) }
@@ -297,6 +378,7 @@ private fun PageDetail(database: AppDatabase, summary: PageSummary?, modifier: M
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text(dayLabel(summary.date), style = MaterialTheme.typography.titleLarge)
+        AppButton(onClick = { onOpen(summary.pageId) }) { Text(if (summary.kind == PageKind.SCENE) "Abrir escena" else "Abrir página") }
         val (p, ink) = loaded ?: return@Column
         InkView(
             ink.orEmpty(),

@@ -12,6 +12,7 @@ import com.jorge.koreandiary.data.standard.StdGrammar
 import com.jorge.koreandiary.data.standard.StdWord
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.random.Random
 
 data class Suggestions(
     val words: List<Word>,
@@ -53,20 +54,21 @@ class SuggestionEngine(
         newWordsPerPage: Int = 2,
         gapWordCount: Int = 1,
         gapGrammarCount: Int = 1,
+        random: Random = Random.Default,
     ): Suggestions {
         val wordStates = memoryDao.allOfType(ItemType.WORD).associateBy { it.itemId }
-        val wordIds = pick(studyDao.allWordIds(), wordStates, now, wordCount, newWordsPerPage)
+        val wordIds = pick(studyDao.allWordIds(), wordStates, now, wordCount, newWordsPerPage, random)
         val words = balanceByType(studyDao.wordsByIds(wordIds), wordIds)
 
         val grammarStates = memoryDao.allOfType(ItemType.GRAMMAR).associateBy { it.itemId }
         val grammarPool = studyDao.grammarIdsForLevels(grammarLevels)
-        val grammarIds = pick(grammarPool, grammarStates, now, grammarCount, newPerPage = 1)
+        val grammarIds = pick(grammarPool, grammarStates, now, grammarCount, newPerPage = 1, random = random)
         val grammar = studyDao.grammarByIds(grammarIds).sortedBy { grammarIds.indexOf(it.id) }
 
         val myWordForms = studyDao.allWordForms().toSet()
         val myGrammar = studyDao.allGrammar()
         val (gapWords, gapGrammar) = withContext(Dispatchers.Default) {
-            findGaps(myWordForms, myGrammar, standardLevel, gapWordCount, gapGrammarCount)
+            findGaps(myWordForms, myGrammar, standardLevel, gapWordCount, gapGrammarCount, random)
         }
         return Suggestions(words, grammar, gapWords, gapGrammar)
     }
@@ -75,11 +77,11 @@ class SuggestionEngine(
      * Gramáticas nuevas para una escena: un paso por encima de lo que ya sabes (ver [pickNewGrammar]).
      * [exclude]: ids del catálogo que ya salen como sugerencia en la misma página.
      */
-    suspend fun newGrammarForScene(standardLevel: Int, count: Int = SCENE_NEW_GRAMMAR, exclude: Set<Int> = emptySet()): List<StdGrammar> {
+    suspend fun newGrammarForScene(standardLevel: Int, count: Int = SCENE_NEW_GRAMMAR, exclude: Set<Int> = emptySet(), random: Random = Random.Default): List<StdGrammar> {
         val myGrammar = studyDao.allGrammar()
         return withContext(Dispatchers.Default) {
             val myKeys = myGrammar.flatMap { GrammarKeys.keys(listOf(it.pattern) + it.variants.split(" | ")) }.toSet()
-            pickNewGrammar(catalog.grammar, myKeys, standardLevel, count, exclude)
+            pickNewGrammar(catalog.grammar, myKeys, standardLevel, count, exclude, random)
         }
     }
 
@@ -93,18 +95,19 @@ class SuggestionEngine(
         level: Int,
         wordCount: Int,
         grammarCount: Int,
+        random: Random,
     ): Pair<List<StdWord>, List<StdGrammar>> {
         val levels = (level - 1).coerceAtLeast(1)..level.coerceIn(1, 6)
         val words = catalog.words.asSequence()
             .filter { it.level in levels && it.type != "otro" && it.word !in myWordForms }
             .distinctBy { it.word }
             .toList()
-            .shuffled()
+            .shuffled(random)
             .take(wordCount)
         val myKeys = myGrammar.flatMap { GrammarKeys.keys(listOf(it.pattern) + it.variants.split(" | ")) }.toSet()
         val grammar = catalog.grammar
             .filter { g -> g.level in levels && (g.primaryKeys + g.relatedKeys).none { it in myKeys } }
-            .shuffled()
+            .shuffled(random)
             .take(grammarCount)
         return words to grammar
     }
@@ -143,11 +146,12 @@ class SuggestionEngine(
         now: Long,
         count: Int,
         newPerPage: Int,
+        random: Random,
     ): List<Long> {
         if (pool.isEmpty() || count <= 0) return emptyList()
         val recentCutoff = now - 12 * 60 * 60 * 1000L
         val seen = pool.mapNotNull { states[it] }.filter { it.lastReviewAt < recentCutoff }
-        val unseen = pool.filter { it !in states }.shuffled()
+        val unseen = pool.filter { it !in states }.shuffled(random)
 
         fun recall(s: MemoryState) = Fsrs.retrievabilityAt(
             Fsrs.Memory(s.stability, s.difficulty, s.lastReviewAt, s.reps, s.lapses), now,

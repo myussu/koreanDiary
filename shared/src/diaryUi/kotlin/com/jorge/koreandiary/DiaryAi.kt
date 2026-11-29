@@ -1,0 +1,174 @@
+package com.jorge.koreandiary
+
+import com.jorge.koreandiary.ai.*
+import com.jorge.koreandiary.conversation.ConversationParser
+import com.jorge.koreandiary.conversation.ConversationPrompts
+import com.jorge.koreandiary.data.ExplanationStore
+import com.jorge.koreandiary.dictionary.DictionaryExplain
+import com.jorge.koreandiary.dictionary.KoreanDictionary
+import com.jorge.koreandiary.kiwi.KiwiService
+import com.jorge.koreandiary.settings.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
+
+/** Misma selección de proveedores, límites y diccionario en los dos editores. */
+interface DiaryAi {
+    val settings: SettingsStore
+    val secrets: SecretStore
+    val dictionary: KoreanDictionary
+    val explanations: ExplanationStore
+    val kiwi: KiwiService
+    val explainOverride: MutableStateFlow<ExplainOption?>
+    val allowFixedResponses: Boolean
+
+    /** Proveedor por API listo para usar, o null si le falta configuración. */
+    fun apiProvider(id: String): CorrectionProvider? {
+        val s = settings.state.value
+        // Versión de prueba: Gemini y Azure contestan con respuestas fijas, sin red ni claves.
+        if (fixedAi(id)) return FixedProvider()
+        return when (id) {
+            ProviderId.GEMINI -> secrets.get(SecretStore.GEMINI_KEY)?.let { GeminiProvider(it, s.geminiModel) }
+            ProviderId.AZURE -> {
+                val key = secrets.get(SecretStore.AZURE_KEY)
+                if (key == null || s.azureEndpoint.isBlank() || s.azureDeployment.isBlank()) null
+                else AzureOpenAIProvider(s.azureEndpoint, s.azureDeployment, key, s.azureEffort)
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * Proveedor de texto para el "coach" de la conversación (pistas, traducciones, revisión):
+     * el de corrección por defecto si es una API; si no, la primera API configurada.
+     */
+    fun coachProvider(): Pair<String, CorrectionProvider>? {
+        val s = settings.state.value
+        val id = listOf(s.defaultProvider, ProviderId.GEMINI, ProviderId.AZURE)
+            .firstOrNull { it != ProviderId.SHARE && isConfigured(it) } ?: return null
+        return apiProvider(id)?.let { id to it }
+    }
+
+    /**
+     * Para explicar palabras y gramática (desgloses, «Más sobre esto», tocar una palabra, las tarjetas
+     * de sugerencias): un modelo más fuerte que el de corregir, porque un desglose inventado desvía el
+     * estudio (Ajustes › IA › Explicaciones). Azure si lo elegiste y está configurado; si no, Gemini
+     * con el modelo de explicaciones; si Gemini tampoco está, Azure. Sin ninguno, null.
+     */
+    fun explainProvider(): Pair<String, CorrectionProvider>? {
+        val o = currentExplainOption() ?: return null
+        val provider = when (o.providerId) {
+            ProviderId.AZURE -> apiProvider(ProviderId.AZURE)
+            ProviderId.GEMINI -> if (fixedAi(ProviderId.GEMINI)) FixedProvider() else secrets.get(SecretStore.GEMINI_KEY)?.let { GeminiProvider(it, o.model) }
+            else -> null
+        }
+        return provider?.let { o.providerId to it }
+    }
+
+    /** Lo elegido en Ajustes › IA › Explicaciones, o lo que haya configurado. */
+    private fun preferredExplainOption(): ExplainOption? {
+        val s = settings.state.value
+        val azureReady = isConfigured(ProviderId.AZURE)
+        return when {
+            s.explainProvider == ProviderId.AZURE && azureReady -> ExplainOption(ProviderId.AZURE, s.azureDeployment)
+            isConfigured(ProviderId.GEMINI) -> ExplainOption(ProviderId.GEMINI, s.explainModel)
+            azureReady -> ExplainOption(ProviderId.AZURE, s.azureDeployment)
+            else -> null
+        }
+    }
+
+    /** Los modelos registrados con los que se puede explicar, el elegido primero. */
+    fun explainOptions(): List<ExplainOption> {
+        val s = settings.state.value
+        return ExplainChoice.options(
+            preferred = preferredExplainOption(),
+            azureDeployment = s.azureDeployment.takeIf { isConfigured(ProviderId.AZURE) },
+            geminiModels = if (isConfigured(ProviderId.GEMINI)) listOf(s.explainModel, s.geminiModel, s.listenScriptModel) else emptyList(),
+        )
+    }
+
+    /** Con qué se explica ahora: el reemplazo si lo pediste (y sigue registrado), si no el elegido. */
+    fun currentExplainOption(): ExplainOption? =
+        explainOverride.value?.takeIf { it in explainOptions() } ?: preferredExplainOption()
+
+    /** El siguiente modelo registrado, para el botón «Probar con …». Null si no hay otro. */
+    fun explainAlternative(): ExplainOption? = ExplainChoice.next(explainOptions(), currentExplainOption())
+
+    /** Pasa al siguiente modelo registrado hasta cerrar la app; si da la vuelta, vuelve al elegido. */
+    fun useExplainAlternative(): ExplainOption? {
+        val alt = explainAlternative() ?: return null
+        explainOverride.value = alt.takeIf { it != preferredExplainOption() }
+        return alt
+    }
+
+    /**
+     * «Más sobre esto» y las tarjetas de sugerencias: primero el 한국어기초사전, sin IA; si no lo
+     * tiene, la explicación de la IA ya guardada. Null: hay que preguntarle a la IA. [meaning] (lo
+     * que dice tu lista) elige el homónimo y el sentido que estudias.
+     */
+    suspend fun knownExplanation(label: String, isGrammar: Boolean, meaning: String? = null): ItemExplanation? =
+        dictionaryExplanation(label, isGrammar, meaning) ?: explanations.get(ExplanationStore.key(label, isGrammar))
+
+    /** ¿El diccionario tiene esta palabra o gramática? Sin leer el detalle: para no pedírsela a la IA. */
+    suspend fun dictionaryCovers(label: String, isGrammar: Boolean): Boolean =
+        withContext(Dispatchers.Default) { runCatching { DictionaryExplain.covers(dictionary, label, isGrammar) }.getOrDefault(false) }
+
+    /**
+     * Lo que da el diccionario, o null si no tiene la palabra o la gramática. Si Kiwi ya está cargado
+     * (el repaso lo carga), los ejemplos son solo los que de verdad la usan; aquí no se carga a propósito.
+     */
+    suspend fun dictionaryExplanation(label: String, isGrammar: Boolean, meaning: String? = null): ItemExplanation? =
+        withContext(Dispatchers.Default) { runCatching { DictionaryExplain.explain(dictionary, label, isGrammar, meaning, kiwi.loadedOrNull()) }.getOrNull() }
+
+    /**
+     * «¿De qué partes se forma?» de una palabra nativa (꿈꾸다, 일으키다), que el diccionario no
+     * desglosa: la IA con el modelo de las explicaciones. Devuelve las partes, o null y por qué.
+     */
+    suspend fun askParts(word: String, sentence: String): Pair<String?, String?> {
+        val provider = explainProvider() ?: return null to "Para pedir las partes, configura Gemini o Azure en Ajustes › IA."
+        if (settings.usageToday(provider.first) >= settings.state.value.dailyLimit(provider.first)) return null to "Llegaste al límite diario de la IA."
+        return try {
+            val raw = provider.second.complete(CorrectionRequest(ConversationPrompts.word(word, sentence.ifBlank { word })))
+            settings.registerUse(provider.first)
+            (ConversationParser.word(raw, word).parts ?: "Es una palabra simple: no se forma de otras partes.") to null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: ProviderException) {
+            null to explainError(e, provider.first)
+        } catch (e: Exception) {
+            null to (e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /** Qué decir si falla el modelo de las explicaciones: sin cuota o sin acceso, dónde cambiarlo. */
+    fun explainError(e: ProviderException, providerId: String): String {
+        if (e.offline) return "Sin conexión."
+        val code = (e as? HttpProviderException)?.code
+        val name = currentExplainOption()?.label ?: settings.state.value.explainModel
+        return when {
+            providerId == ProviderId.GEMINI && code == 429 ->
+                "Se acabó por ahora la cuota gratis de $name. Reintenta más tarde o prueba con otro modelo."
+            code == 429 -> "$name llegó a su límite por ahora. Reintenta más tarde o prueba con otro modelo."
+            providerId == ProviderId.GEMINI && (code == 403 || code == 404) ->
+                "Tu clave de Gemini no puede usar $name: prueba con otro modelo o cámbialo en Ajustes › IA › Explicaciones."
+            code != null && code >= 500 -> "$name está saturado o falló (error $code). Suele pasar en un rato: reintenta o prueba con otro modelo."
+            else -> e.message ?: "Error de la IA."
+        }
+    }
+
+    /** ¿Este proveedor contesta con respuestas fijas? Solo en la versión de prueba y con el ajuste puesto. */
+    private fun fixedAi(id: String): Boolean =
+        allowFixedResponses && settings.state.value.fixedAi && (id == ProviderId.GEMINI || id == ProviderId.AZURE)
+
+    /** Chequeo barato para la UI (no descifra la clave). */
+    fun isConfigured(id: String): Boolean {
+        val s = settings.state.value
+        if (fixedAi(id)) return true
+        return when (id) {
+            ProviderId.SHARE -> true
+            ProviderId.GEMINI -> secrets.has(SecretStore.GEMINI_KEY)
+            ProviderId.AZURE -> secrets.has(SecretStore.AZURE_KEY) && s.azureEndpoint.isNotBlank() && s.azureDeployment.isNotBlank()
+            else -> false
+        }
+    }
+}

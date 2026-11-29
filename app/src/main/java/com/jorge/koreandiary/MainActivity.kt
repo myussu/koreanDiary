@@ -55,6 +55,11 @@ import com.jorge.koreandiary.ui.workbook.WorkbookListScreen
 import com.jorge.koreandiary.ui.workbook.WorkbookSessionScreen
 
 class MainActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        (application as KoreanDiaryApp).container.driveSync.request()
+    }
+
     @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

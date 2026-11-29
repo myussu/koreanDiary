@@ -10,6 +10,7 @@ plugins {
 val buildNumber = providers.environmentVariable("GITHUB_RUN_NUMBER").map { it.toInt() }.orElse(1).get()
 
 android {
+    sourceSets.getByName("main").kotlin.directories.add(rootProject.file("shared/src/diaryUi/kotlin").path)
     namespace = "com.jorge.koreandiary"
     compileSdk = 37
 
@@ -76,6 +77,7 @@ android {
 }
 
 dependencies {
+    implementation(libs.google.authorization)
     // Kiwi, el analizador de oraciones coreano (github.com/bab2min/Kiwi, Apache-2.0): el AAR oficial
     // del release, en el repo porque no está en Maven. El modelo no va: se baja desde Ajustes.
     implementation(files("libs/kiwi-android-v${libs.versions.kiwi.get()}.aar"))

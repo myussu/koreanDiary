@@ -1,15 +1,5 @@
 package com.jorge.koreandiary.ui.page
 
-import android.Manifest
-import android.content.ClipboardManager
-import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
-import android.os.SystemClock
-import android.util.DisplayMetrics
-import android.view.WindowManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,12 +51,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
@@ -74,13 +61,11 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jorge.koreandiary.AppContainer
-import com.jorge.koreandiary.BuildConfig
 import com.jorge.koreandiary.data.AnnotatedItem
 import com.jorge.koreandiary.data.db.Correction
 import com.jorge.koreandiary.data.CorrectionType
@@ -91,12 +76,9 @@ import com.jorge.koreandiary.ink.InkCanvas
 import com.jorge.koreandiary.ink.InkTool
 import com.jorge.koreandiary.ink.rememberInkScrollState
 import com.jorge.koreandiary.mascot.MascotMood
-import com.jorge.koreandiary.scene.SceneImageJob
-import com.jorge.koreandiary.scene.SceneImages
 import com.jorge.koreandiary.settings.ProviderId
 import com.jorge.koreandiary.ai.ReviewLevels
 import com.jorge.koreandiary.ui.AppButton
-import com.jorge.koreandiary.ui.AppMascot
 import com.jorge.koreandiary.ui.AppOutlinedButton
 import com.jorge.koreandiary.ui.AppTag
 import com.jorge.koreandiary.ui.ExplainRetryRow
@@ -125,11 +107,9 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
     val reaction by vm.mascotMood.collectAsStateWithLifecycle()
     var howToOpen by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    var imageDialog by remember { mutableStateOf(false) }
     val settings by container.settings.state.collectAsStateWithLifecycle()
     val paper = LocalPaperStyle.current
     val scheme = MaterialTheme.colorScheme
-    val context = LocalContext.current
     var tool by rememberSaveable { mutableStateOf(InkTool.PEN) }
     val density = LocalDensity.current
     // El renglón es una parte fija del ancho de la hoja, igual que la tinta (que se guarda relativa a
@@ -148,20 +128,16 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
     val strokeWidthPx = with(density) { settings.penWidthDp.dp.toPx() }
     // El último toque en la hoja (también el lápiz flotando sobre ella). No es estado: tocar no
     // recompone la pantalla; de él dependen la pantalla encendida y el descanso de la escena viva.
-    val lastTouch = remember { longArrayOf(SystemClock.uptimeMillis()) }
+    val lastTouch = remember { longArrayOf((System.nanoTime() / 1_000_000L)) }
     // Pantalla encendida mientras estás en la página: pensar qué escribir no debería apagarla. Pero
     // no para siempre: si pasa un buen rato sin tocar la hoja (dejaste el celular con la página
     // abierta), vuelve a apagarse sola como en cualquier app. Al tocar la hoja se queda otra vez.
-    val view = LocalView.current
     var screenAwake by remember { mutableStateOf(true) }
-    DisposableEffect(view, screenAwake) {
-        view.keepScreenOn = screenAwake
-        onDispose { view.keepScreenOn = false }
-    }
+    KeepPageAwake(screenAwake)
     LaunchedEffect(screenAwake) {
         if (!screenAwake) return@LaunchedEffect
         while (true) {
-            val left = lastTouch[0] + KEEP_SCREEN_ON_MS - SystemClock.uptimeMillis()
+            val left = lastTouch[0] + KEEP_SCREEN_ON_MS - (System.nanoTime() / 1_000_000L)
             if (left <= 0) break
             delay(left)
         }
@@ -171,9 +147,7 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.saveNow() }
     val inkScroll = rememberInkScrollState()
 
-    LaunchedEffect(vm) {
-        vm.shareIntents.collect { context.startActivity(it) }
-    }
+    val sharing = HandlePageShare(vm)
     val haptics = LocalHapticFeedback.current
     LaunchedEffect(vm) {
         vm.feedback.collect {
@@ -216,13 +190,12 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
     LaunchedEffect(sceneAwake) {
         if (!sceneAwake) return@LaunchedEffect
         while (true) {
-            val left = lastTouch[0] + SCENE_IDLE_MS - SystemClock.uptimeMillis()
+            val left = lastTouch[0] + SCENE_IDLE_MS - (System.nanoTime() / 1_000_000L)
             if (left <= 0) break
             delay(left)
         }
         sceneAwake = false
     }
-    val imageJobs by container.sceneImages.jobs.collectAsStateWithLifecycle()
     val header: @Composable () -> Unit = {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
@@ -235,10 +208,7 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
                 modifier = Modifier.weight(1f),
             )
             page?.let { AppTag(pageStatusLabel(it.status), accent = it.status == PageStatus.PENDING, fontSize = 12.sp) }
-            if (isScene && !SceneImages.PAUSED) {
-                val painting = page?.let { imageJobs[it.id] } == SceneImageJob.Painting
-                AppTextButton(onClick = { imageDialog = true }) { Text(if (painting) "Pintando…" else "Imagen") }
-            }
+            if (isScene && page != null) SceneImageActions(container, page.id, vm)
             AppTextButton(onClick = { confirmDelete = true }) { Text("Borrar") }
         }
     }
@@ -259,7 +229,7 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
             onAskExplainParts = vm::askExplainParts,
             onHowTo = { howToOpen = !howToOpen },
             mascot = if (settings.showMascot) {
-                { AppMascot(container.mascotPack, mascotMood, 36.dp, Modifier.padding(end = 6.dp)) }
+                { PageMascot(container, mascotMood, 36.dp, Modifier.padding(end = 6.dp)) }
             } else null,
         )
 
@@ -309,7 +279,7 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
                 while (true) {
                     // Solo mira (pasada inicial, sin consumir): el lienzo recibe todo igual.
                     awaitPointerEvent(PointerEventPass.Initial)
-                    lastTouch[0] = SystemClock.uptimeMillis()
+                    lastTouch[0] = (System.nanoTime() / 1_000_000L)
                     if (!sceneAwake) sceneAwake = true
                     if (!screenAwake) screenAwake = true
                 }
@@ -330,6 +300,12 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
                     active = sceneAwake,
                     custom = state.sceneCustom,
                 )
+            }
+            if (keyboardEntryAvailable && state.strokes.isEmpty()) {
+                page?.confirmedText?.takeIf(String::isNotBlank)?.let { text ->
+                    Text(text, modifier = Modifier.align(Alignment.TopStart).padding(20.dp),
+                        style = MaterialTheme.typography.bodyLarge, color = paper.ink)
+                }
             }
             InkCanvas(
                 strokes = state.strokes,
@@ -398,6 +374,7 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
                 AppTextButton(onClick = vm::redo, enabled = state.canRedo) { Text("Rehacer") }
             }
             val busy = state.phase is Phase.Busy
+            if (keyboardEntryAvailable && page != null) KeyboardEntry(vm, page.confirmedText.orEmpty(), !busy && state.phase == Phase.Writing)
             if (page?.status == PageStatus.PENDING) {
                 AppTextButton(onClick = vm::openPaste, enabled = !busy) { Text("Pegar") }
             }
@@ -437,10 +414,6 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
         }
     }
 
-    if (imageDialog && page != null) {
-        SceneImageDialog(container.sceneImages, page.id, vm, onDismiss = { imageDialog = false })
-    }
-
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -467,7 +440,7 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
                 onDismiss = vm::cancelConfirm,
             )
         }
-        Phase.AwaitingPaste -> PasteDialog(onSubmit = vm::submitPasted, onDismiss = vm::cancelConfirm)
+        Phase.AwaitingPaste -> if (!sharing) PasteDialog(onSubmit = vm::submitPasted, onDismiss = vm::cancelConfirm)
         else -> Unit
     }
 }
@@ -477,26 +450,6 @@ private const val SCENE_IDLE_MS = 30_000L
 
 /** Cuánto se mantiene la pantalla encendida sin que toques la hoja. */
 private const val KEEP_SCREEN_ON_MS = 5 * 60_000L
-
-/** Lado corto de la pantalla completa (con barras incluidas): el ancho del celular en vertical. */
-@Composable
-private fun rememberPaperWidth(): Dp {
-    val context = LocalContext.current
-    val density = LocalDensity.current
-    val configuration = LocalConfiguration.current
-    return remember(configuration, density) {
-        val wm = context.getSystemService(WindowManager::class.java)
-        val px = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = wm.maximumWindowMetrics.bounds
-            minOf(bounds.width(), bounds.height())
-        } else {
-            @Suppress("DEPRECATION")
-            val metrics = DisplayMetrics().also { wm.defaultDisplay.getRealMetrics(it) }
-            minOf(metrics.widthPixels, metrics.heightPixels)
-        }
-        with(density) { px.toDp() }
-    }
-}
 
 @Composable
 private fun SuggestionsBar(
@@ -642,9 +595,9 @@ private fun HowToSayPanel(
     onPaste: (String) -> Unit,
     onClose: () -> Unit,
 ) {
+    val pasteText = rememberPasteText()
     val scheme = MaterialTheme.colorScheme
     val focus = LocalFocusManager.current
-    val context = LocalContext.current
     var idea by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf(true) }
     var expanded by remember { mutableStateOf(true) }
@@ -663,13 +616,10 @@ private fun HowToSayPanel(
         focus.clearFocus()
         onAsk(idea)
     }
-    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) onDictate()
-    }
+    val requestDictation = rememberDictation(voice.listening, onDictate)
     fun dictate() {
         focus.clearFocus()
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (granted || voice.listening) onDictate() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        requestDictation()
     }
 
     // Si la ayuda no cabe, se desvanece abajo: se nota que sigue («Como lo diría un coreano»).
@@ -716,8 +666,7 @@ private fun HowToSayPanel(
                         modifier = Modifier.weight(1f),
                     )
                     AppOutlinedButton(onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let(onPaste)
+                        pasteText()?.let(onPaste)
                     }) { Text("Pegar") }
                 }
                 is HowTo.Error -> Text(state.message, color = scheme.error, style = MaterialTheme.typography.bodySmall)
@@ -913,7 +862,7 @@ private fun ConfirmDialog(
                 Text("Corrige lo que se haya leído mal antes de enviarlo.", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(value = text, onValueChange = { text = it }, modifier = Modifier.fillMaxWidth().testTag("confirmar_texto"), minLines = 3)
                 // Versión de prueba: un texto con los errores fijos (docs/PRUEBAS.md), sin escribir coreano.
-                if (BuildConfig.PRUEBA) {
+                if (pageTestTextEnabled) {
                     AppTextButton(onClick = { text = TEST_TEXT }, modifier = Modifier.testTag("texto_de_prueba")) { Text("Usar texto de prueba") }
                 }
                 Text("REVISAR CON", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 6.dp))
@@ -933,7 +882,7 @@ private const val TEST_TEXT = "어제 친구을 만나요. 공원에 갔어요."
 
 @Composable
 private fun PasteDialog(onSubmit: (String) -> Unit, onDismiss: () -> Unit) {
-    val context = LocalContext.current
+    val pasteText = rememberPasteText()
     var text by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -942,8 +891,7 @@ private fun PasteDialog(onSubmit: (String) -> Unit, onDismiss: () -> Unit) {
             Column {
                 Text("Copia toda la respuesta (el JSON) y pégala aquí.", style = MaterialTheme.typography.bodySmall)
                 AppTextButton(onClick = {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let { text = it }
+                    pasteText()?.let { text = it }
                 }) { Text("Pegar del portapapeles") }
                 OutlinedTextField(
                     value = text,

@@ -6,6 +6,10 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[lib]
+name = "diario_lapiz"
+crate-type = ["cdylib"]
+
 [dependencies]
 tiny_http = "0.12.0"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -20,6 +24,9 @@ windows = { version = "0.62.2", features = [
     "Foundation_Numerics",
     "UI_Input_Inking",
     "Win32_System_WinRT",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Input_Pointer",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.62.2"
 windows-collections = "0.3.2"

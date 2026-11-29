@@ -1,7 +1,5 @@
 package com.jorge.koreandiary.ui.page
 
-import android.content.Intent
-import android.os.SystemClock
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -16,7 +14,6 @@ import com.jorge.koreandiary.ai.ParseException
 import com.jorge.koreandiary.ai.Prompts
 import com.jorge.koreandiary.ai.ProviderException
 import com.jorge.koreandiary.ai.SceneSuggestionsParser
-import com.jorge.koreandiary.ai.ShareFlow
 import com.jorge.koreandiary.data.AnnotatedItem
 import com.jorge.koreandiary.data.ExplanationStore
 import com.jorge.koreandiary.data.ItemRef
@@ -32,7 +29,6 @@ import com.jorge.koreandiary.ink.InkSerializer
 import com.jorge.koreandiary.ink.HandwritingRecognizer
 import com.jorge.koreandiary.ink.InkStroke
 import com.jorge.koreandiary.ink.TextMatch
-import com.jorge.koreandiary.ink.renderPage
 import com.jorge.koreandiary.mascot.MascotMood
 import com.jorge.koreandiary.scene.MoodReading
 import com.jorge.koreandiary.scene.PendingScene
@@ -41,11 +37,10 @@ import com.jorge.koreandiary.scene.SceneDictionary
 import com.jorge.koreandiary.scene.art.CustomDrawing
 import com.jorge.koreandiary.scene.SceneElement
 import com.jorge.koreandiary.scene.SceneIdea
-import com.jorge.koreandiary.scene.SceneImage
-import com.jorge.koreandiary.scene.SceneImages
-import com.jorge.koreandiary.voice.KoreanSpeech
 import com.jorge.koreandiary.ink.strokesNear
 import com.jorge.koreandiary.settings.ProviderId
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -63,6 +58,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+/** El sistema presenta el texto y, para una página manuscrita, la hoja que se adjunta. */
+data class PageShare(val prompt: String, val strokes: List<InkStroke> = emptyList(), val width: Int = 0, val height: Int = 0, val lineHeight: Float = 0f)
 
 sealed interface Phase {
     data object Writing : Phase
@@ -151,7 +149,7 @@ data class PageUiState(
     val missing: Boolean = false,
 )
 
-class PageViewModel(private val c: AppContainer, private val pageId: Long) : ViewModel() {
+class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : ViewModel() {
 
     private val _state = MutableStateFlow(PageUiState())
     /** El diccionario de la escena con los dibujos de fábrica y los nuevos sumados. */
@@ -186,7 +184,7 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
     val explain: StateFlow<ExplainCard?> = _explain.asStateFlow()
     private var explainJob: Job? = null
 
-    private val _shareIntents = Channel<Intent>(Channel.BUFFERED)
+    private val _shareIntents = Channel<PageShare>(Channel.BUFFERED)
     val shareIntents = _shareIntents.receiveAsFlow()
 
     private val _feedback = Channel<Feedback>(Channel.CONFLATED)
@@ -259,6 +257,15 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
                     if (fresh.status == PageStatus.REVIEWED) "La revisión terminó mientras no estabas. Reescribe las correcciones y pulsa “Verificar”." else null,
                 )
             }
+            c.database.syncDao().observeSelection(pageId).collect { selection ->
+                saveMutex.withLock {
+                    val local = _state.value.page ?: return@withLock
+                    if (selection != null && local.suggestedItems != selection) {
+                        val fresh = c.diary.page(pageId) ?: return@withLock
+                        showPage(local.copy(suggestedItems = fresh.suggestedItems, sceneJson = fresh.sceneJson))
+                    }
+                }
+            }
         }
     }
 
@@ -325,7 +332,7 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
     /** Pone la página en pantalla con sus sugerencias, separando las gramáticas nuevas de la escena. */
     private suspend fun showPage(page: DiaryPage) {
         // Lo que sumó «Actualizar sugerencias» va primero, para que se vea.
-        val chips = loadSuggestions(page).sortedBy { if (it.ref in refreshed) 0 else 1 }
+        val chips = loadSuggestions(page)
         _state.update { it.copy(page = page, suggestions = chips.filterNot { c -> c.isNew }, newGrammar = chips.filter { c -> c.isNew }) }
         if (page.kind == PageKind.SCENE) {
             // Hasta que se lea la tinta, la escena parte del texto ya confirmado.
@@ -341,9 +348,6 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
             }
         }
     }
-
-    /** Lo sumado por «Actualizar sugerencias» en esta visita. */
-    private val refreshed = mutableSetOf<ItemRef>()
 
     private suspend fun loadSuggestions(page: DiaryPage): List<SuggestionChip> {
         val refs = ItemRef.decodeList(page.suggestedItems)
@@ -376,7 +380,8 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
                 }
             }
         }
-        return words + grammar + gaps
+        val chips = (words + grammar + gaps).associateBy { it.ref }
+        return refs.mapNotNull(chips::get)
     }
 
     // ---------- Trazos ----------
@@ -461,7 +466,7 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
      * Al salir de la página o de la app se guarda en el momento ([saveNow], `onCleared`).
      */
     private fun scheduleSave() {
-        val now = SystemClock.elapsedRealtime()
+        val now = System.nanoTime() / 1_000_000L
         if (dirtySince == 0L) dirtySince = now
         val wait = minOf(SAVE_DELAY_MS, (dirtySince + SAVE_MAX_WAIT_MS - now).coerceAtLeast(0L))
         saveJob?.cancel()
@@ -501,14 +506,11 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
             canvasWidth = if (w > 0f) w.toInt() else page.canvasWidth,
             updatedAt = System.currentTimeMillis(),
         )
-        if (inkChanged) {
-            c.diary.save(updated, inkJson)
-            savedStrokes = strokes
-        } else {
-            c.diary.save(updated)
-        }
-        _state.update { it.copy(page = updated) }
-        updated
+        val merged = c.diary.saveFromEditor(page, updated, inkChanged, inkJson) ?: return@withLock null
+        if (inkChanged) savedStrokes = strokes
+        if (merged.suggestedItems != updated.suggestedItems) showPage(merged)
+        else _state.update { it.copy(page = merged) }
+        merged
     }
 
     fun dismissMessage() = _state.update { it.copy(message = null) }
@@ -517,7 +519,8 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
 
     fun review() {
         if (_state.value.strokes.isEmpty()) {
-            _state.update { it.copy(message = "La página está vacía.") }
+            val text = _state.value.page?.confirmedText
+            if (!text.isNullOrBlank()) reviewTyped(text) else _state.update { it.copy(message = "La página está vacía.") }
             return
         }
         viewModelScope.launch {
@@ -542,6 +545,18 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
                 setPhase(Phase.Writing, HandwritingRecognizer.inkMessage(e) ?: "No se pudo reconocer la escritura: ${e.message ?: e.javaClass.simpleName}")
             }
         }
+    }
+
+    fun reviewTyped(text: String) {
+        recognizedForReview = null
+        setPhase(Phase.Confirm(text))
+    }
+
+    fun saveTypedDraft(text: String) = c.appScope.async(start = CoroutineStart.UNDISPATCHED) {
+        val draft = text.trim()
+        _state.update { it.copy(page = it.page?.copy(confirmedText = draft)) }
+        val updated = persist { it.copy(confirmedText = draft) }
+        if (updated != null) showPage(updated)
     }
 
     fun cancelConfirm() = setPhase(Phase.Writing)
@@ -685,7 +700,7 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
                 .firstOrNull { it != ProviderId.SHARE && c.isConfigured(it) }
             val api = providerId?.let { c.apiProvider(it) }
             if (providerId == null || api == null) {
-                _shareIntents.send(ShareFlow.textIntent(c.app, prompt))
+                _shareIntents.send(PageShare(prompt))
                 _howTo.value = HowTo.AwaitingPaste
                 return@launch
             }
@@ -790,7 +805,7 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
     fun refreshSuggestions() {
         val current = _state.value
         if (current.refreshing) return
-        if (current.strokes.isEmpty()) {
+        if (current.strokes.isEmpty() && current.page?.confirmedText.isNullOrBlank()) {
             _state.update { it.copy(message = "Escribe algo primero: las sugerencias se eligen según lo que llevas.") }
             return
         }
@@ -809,8 +824,11 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
             }
             _state.update { it.copy(refreshing = true) }
             val message = try {
-                if (!c.recognizer.isModelDownloaded()) c.recognizer.downloadModel()
-                val text = c.recognizer.recognizeLines(_state.value.strokes, lineHeight, width).joinToString("\n") { it.text }
+                val strokes = _state.value.strokes
+                val text = if (strokes.isEmpty()) _state.value.page?.confirmedText.orEmpty() else {
+                    if (!c.recognizer.isModelDownloaded()) c.recognizer.downloadModel()
+                    c.recognizer.recognizeLines(strokes, lineHeight, width).joinToString("\n") { it.text }
+                }
                 val page = _state.value.page
                 if (text.isBlank() || page == null) {
                     "No pude leer lo escrito todavía."
@@ -822,7 +840,7 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
                         wordCount = 30, grammarCount = 6, newWordsPerPage = 8, gapWordCount = 15, gapGrammarCount = 3,
                     )
                     // Con prioridad, si encajan: la lección reciente del workbook y lo que fallaste hace poco.
-                    val priority = c.study.priorityItems(now, c.workbook.recentLessonGrammar(now)).filterNot { it in already }
+                    val priority = c.study.priorityItems(now, c.driveSync.lessonGrammar(c.workbook.recentLessonGrammar(now))).filterNot { it in already }
                     val candidates = c.study.promptItems((priority + ItemRef.decodeList(pool.encode())).distinct().filterNot { it in already })
                     if (candidates.isEmpty()) {
                         "No hay más candidatos en tus listas por ahora."
@@ -837,7 +855,6 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
                         )
                         c.settings.registerUse(providerId)
                         val picked = SceneSuggestionsParser.parse(raw, candidates.map { it.ref }.toSet()).mapNotNull { ItemRef.parse(it) }
-                        refreshed += picked
                         addSuggested(picked)
                         val what = if (isScene) "tu escena" else "lo que escribes"
                         if (picked.isEmpty()) "La IA no encontró nada nuevo que encaje con $what."
@@ -948,7 +965,7 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
     private val _voice = MutableStateFlow(HowToVoice())
     val voice: StateFlow<HowToVoice> = _voice.asStateFlow()
     private var speechUsed = false
-    private val speech by lazy { speechUsed = true; KoreanSpeech(c.app) }
+    private val speech by lazy { speechUsed = true; c.pageSpeech() }
 
     /**
      * Dictar en español lo que quieres decir (permiso de micrófono ya concedido). Al terminar de
@@ -957,10 +974,11 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
     fun dictateHowTo() {
         if (_voice.value.listening) {
             speech.stopListening()
+            _voice.update { it.copy(listening = false) }
             return
         }
         if (!speech.recognitionAvailable()) {
-            _voice.value = HowToVoice(error = "Tu celular no tiene reconocimiento de voz: escríbelo.")
+            _voice.value = HowToVoice(error = "No hay reconocimiento de voz disponible. Puedes escribir tu idea.")
             return
         }
         _voice.value = HowToVoice(listening = true)
@@ -981,7 +999,7 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
         // revisión la cuenta (cada ítem se califica una sola vez por página, ver StudyRepository.applyCorrection).
         val page = _state.value.page ?: return
         val existing = ItemRef.decodeList(page.suggestedItems)
-        val merged = (existing + refs).distinct()
+        val merged = ((refs - existing.toSet()) + existing).distinct()
         if (merged.size == existing.size) return
         val updated = persist { it.copy(suggestedItems = merged.joinToString(",") { r -> "${r.type}:${r.id}" }) } ?: return
         showPage(updated)
@@ -1045,12 +1063,11 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
                 }
             } else {
                 val prompt = Prompts.correction(
-                    settings.profile, settings.level, settings.standardLevel, items, text, hasImage = true,
+                    settings.profile, settings.level, settings.standardLevel, items, text, hasImage = _state.value.strokes.isNotEmpty(),
                     scene = isScene, ideas = ideas, customScene = custom, recentErrors = recent,
                 )
-                val bitmap = renderPage(_state.value.strokes, width.toInt(), height.toInt(), lineHeight)
-                _shareIntents.send(ShareFlow.buildIntent(c.app, prompt, bitmap))
-                setPhase(Phase.AwaitingPaste, "El prompt también quedó copiado. Pégalo en el chat si no aparece.")
+                _shareIntents.send(PageShare(prompt, _state.value.strokes, width.toInt(), height.toInt(), lineHeight))
+                setPhase(Phase.AwaitingPaste, "Pega aquí la respuesta que te dé el chat.")
             }
         }
     }
@@ -1114,7 +1131,7 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
         _feedback.trySend(if (summary.corrections == 0) Feedback.SUCCESS else Feedback.TICK)
         val hint = if (summary.corrections > 0) " Reescribe las correcciones debajo y pulsa “Verificar”." else ""
         setPhase(Phase.Writing, parts.joinToString(" · ") + "." + hint)
-        if (summary.corrections == 0) maybePaintSceneImage()
+        if (summary.corrections == 0) c.onSceneFinished?.invoke(_state.value.page)
     }
 
     /**
@@ -1154,7 +1171,7 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
                     }
                 )
                 _feedback.trySend(if (ok == pending.size) Feedback.SUCCESS else Feedback.FAIL)
-                if (ok == pending.size) maybePaintSceneImage()
+                if (ok == pending.size) c.onSceneFinished?.invoke(_state.value.page)
                 val read = lines.joinToString(" / ") { it.text }.let { if (it.length > 160) "…" + it.takeLast(160) else it }
                 setPhase(Phase.Writing, "$ok de ${countOf(pending.size, "corrección", "correcciones")} bien ${if (ok == 1) "reescrita" else "reescritas"}. Leí: “$read”")
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1203,7 +1220,7 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
             if (left == 0) {
                 react(MascotMood.HAPPY)
                 _feedback.trySend(Feedback.SUCCESS)
-                maybePaintSceneImage()
+                c.onSceneFinished?.invoke(_state.value.page)
             }
         }
     }
@@ -1216,37 +1233,6 @@ class PageViewModel(private val c: AppContainer, private val pageId: Long) : Vie
 
     private fun setPhase(phase: Phase, message: String? = _state.value.message) =
         _state.update { it.copy(phase = phase, message = message) }
-
-    // ---------- Imagen de la escena ----------
-
-    /**
-     * La escena quedó terminada (revisada y sin correcciones pendientes): si tienes servidor y no
-     * tiene imagen, se pinta sola. Sin servidor no pasa nada: queda el botón «Imagen».
-     */
-    private fun maybePaintSceneImage() {
-        if (!isScene || SceneImages.PAUSED) return
-        val s = c.settings.state.value
-        if (!s.sceneImageAuto || !c.sceneImages.serverReady() || c.sceneImages.has(pageId)) return
-        val description = SceneData.parse(_state.value.page?.sceneJson).imagePrompt
-        if (description.isBlank()) return
-        c.sceneImages.paint(pageId, description)
-    }
-
-    /** «Pintar en mi servidor» (también para pintarla otra vez). */
-    fun paintSceneImage() {
-        c.sceneImages.paint(pageId, SceneData.parse(_state.value.page?.sceneJson).imagePrompt)
-    }
-
-    /** El texto para pegar en el chat de Gemini: la descripción de la revisión o, si no hay, tu texto. */
-    fun sceneImageChatPrompt(): String {
-        val page = _state.value.page
-        val text = page?.confirmedText?.takeIf { it.isNotBlank() } ?: page?.recognizedText.orEmpty()
-        return SceneImage.chatPrompt(SceneData.parse(page?.sceneJson).imagePrompt.ifBlank { null }, text)
-    }
-
-    fun importSceneImage(uri: android.net.Uri) = c.sceneImages.importFrom(pageId, uri)
-
-    fun removeSceneImage() = c.sceneImages.delete(pageId)
 
     @Volatile private var deleted = false
 

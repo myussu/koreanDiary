@@ -21,7 +21,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
@@ -29,8 +28,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 
@@ -168,10 +165,3 @@ fun Modifier.fadingEdges(scroll: ScrollableState, vertical: Boolean = false, wid
         if (scroll.canScrollForward) drawRect(gradient(Color.Transparent, Color.Black, length - edge, length), blendMode = BlendMode.DstOut)
         if (scroll.canScrollBackward) drawRect(gradient(Color.Black, Color.Transparent, 0f, edge), blendMode = BlendMode.DstOut)
     }
-
-/**
- * Los `testTag` como `resource-id` dentro de un diálogo: es otra ventana y no hereda lo de la raíz
- * (F9 de las pruebas). Va en el contenido de cada diálogo que tenga etiquetas.
- */
-@OptIn(ExperimentalComposeUiApi::class)
-fun Modifier.testIds(): Modifier = semantics { testTagsAsResourceId = true }

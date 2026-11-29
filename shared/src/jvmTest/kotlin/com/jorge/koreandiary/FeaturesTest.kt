@@ -75,9 +75,10 @@ class FeaturesTest {
                 step.aside?.let { a -> assertTrue("Recuadro vacío en «${step.title}»", a.buttons.isNotEmpty() || !a.text.isNullOrBlank()) }
             }
         }
-        // El diario tiene el recorrido del celular y el de la PC: cada versión salta al suyo.
+        // El recorrido de edición está disponible en los dos dispositivos.
         assertEquals("Diario", Features.flowFor("Diario", Platform.PHONE)?.title)
-        assertEquals("En la PC", Features.flowFor("Diario", Platform.DESKTOP)?.title)
+        assertEquals("Diario", Features.flowFor("Diario", Platform.DESKTOP)?.title)
+        assertEquals("Escenas", Features.flowFor("Escenas", Platform.DESKTOP)?.title)
         // Cada grupo de la lista tiene su recorrido (Progreso ya no es un grupo: está en Estudio › «Resumen»).
         val withFlow = Features.flows.map { it.group }.toSet()
         assertEquals(Features.groups.map { it.title }.toSet(), withFlow)

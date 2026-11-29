@@ -10,7 +10,14 @@ plugins {
 // En GitHub Actions el número de compilación va en la versión del instalador.
 val buildNumber = providers.environmentVariable("GITHUB_RUN_NUMBER").map { it.toInt() }.orElse(1).get()
 
+kotlin.sourceSets.named("main") { kotlin.srcDir(rootProject.file("shared/src/diaryUi/kotlin")) }
+
 dependencies {
+    implementation(files("libs/kiwi-java-v${libs.versions.kiwi.get()}-win-x64.jar"))
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.json)
+    implementation(libs.jna.platform)
     implementation(project(":shared"))
     implementation(compose.desktop.currentOs)
     implementation(libs.jetbrains.compose.runtime)
@@ -22,6 +29,42 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.jetbrains.compose.ui.test)
+}
+
+// El ZIP incluye el reconocedor WinRT. Las llamadas del diario usan stdin/stdout.
+val nativeProject = rootProject.file("desktop/prueba-reconocedor")
+val nativeTarget = layout.buildDirectory.dir("windows-ink")
+val windowsInk = tasks.register<Exec>("windowsInk") {
+    onlyIf { System.getProperty("os.name").startsWith("Windows") }
+    inputs.dir(nativeProject.resolve("src"))
+    inputs.files(nativeProject.resolve("Cargo.toml"), nativeProject.resolve("Cargo.lock"))
+    outputs.file(nativeTarget.map { it.file("release/prueba-reconocedor.exe") })
+    outputs.file(nativeTarget.map { it.file("release/diario_lapiz.dll") })
+    commandLine("cargo", "build", "--release", "--locked", "--manifest-path", nativeProject.resolve("Cargo.toml"),
+        "--target-dir", nativeTarget.get().asFile)
+}
+
+val drawingIndex = layout.buildDirectory.file("diary-assets/dibujos/index.txt")
+val indexDrawings = tasks.register("indexDrawings") {
+    val drawings = rootProject.file("app/src/main/assets/dibujos").listFiles { f -> f.extension == "json" }.orEmpty()
+    inputs.files(drawings)
+    outputs.file(drawingIndex)
+    doLast {
+        val file = outputs.files.singleFile
+        file.parentFile.mkdirs()
+        file.writeText(inputs.files.files.map { it.name }.sorted().joinToString("\n"))
+    }
+}
+
+tasks.processResources {
+    dependsOn(windowsInk, indexDrawings)
+    from(nativeTarget.map { it.file("release/prueba-reconocedor.exe") }) {
+        into("nativo")
+        rename { "tinta-windows.exe" }
+    }
+    from(nativeTarget.map { it.file("release/diario_lapiz.dll") }) { into("nativo") }
+    from(rootProject.file("app/src/main/assets")) { include("dictionary/**", "standard/**", "dibujos/**") }
+    from(drawingIndex) { into("dibujos") }
 }
 
 // La prueba de humo usa su propia carpeta de datos y deja capturas de la ventana en build/screens.

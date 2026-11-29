@@ -95,6 +95,12 @@ class SceneImages(
         return scaled
     }
 
+    fun onFinished(page: com.jorge.koreandiary.data.db.DiaryPage?) {
+        if (PAUSED || page == null || page.kind != com.jorge.koreandiary.data.db.PageKind.SCENE || !settings().sceneImageAuto || !serverReady() || has(page.id)) return
+        val prompt = SceneData.parse(page.sceneJson).imagePrompt
+        if (prompt.isNotBlank()) paint(page.id, prompt)
+    }
+
     /** Pinta la escena en tu servidor con la descripción que dio la IA al revisar. */
     fun paint(pageId: Long, description: String) {
         if (_jobs.value[pageId] == SceneImageJob.Painting) return

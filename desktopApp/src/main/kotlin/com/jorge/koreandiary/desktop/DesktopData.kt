@@ -7,6 +7,8 @@ import com.jorge.koreandiary.backup.BackupException
 import com.jorge.koreandiary.backup.BackupFormat
 import com.jorge.koreandiary.backup.BackupManifest
 import com.jorge.koreandiary.data.db.AppDatabase
+import com.jorge.koreandiary.settings.SettingsStore
+import org.json.JSONObject
 import java.io.File
 import java.util.zip.ZipFile
 
@@ -46,7 +48,7 @@ data class ImportResult(val manifest: BackupManifest, val pages: Int)
 /**
  * Importa la copia `.zip` que exporta el celular (Ajustes › Copia y actualizaciones → Exportar copia).
  * Se usa el mismo formato y las mismas validaciones que en Android ([BackupFormat]). Los ajustes
- * (`settings.json`) no se importan: las claves de API van cifradas con el Keystore del celular.
+ * de estudio y el tamaño del renglón también viajan. Las credenciales se guardan en cada dispositivo.
  */
 object BackupImporter {
 
@@ -92,6 +94,7 @@ object BackupImporter {
         }
         val db = File(staging, BackupFormat.DATABASE)
         if (!db.isFile) throw BackupException("La copia no trae una base de datos válida.")
+        readStudySettings(staging) // Validar antes de reemplazar la base.
         val pages = inspect(db)
         return ImportResult(manifest, pages)
     }
@@ -125,7 +128,21 @@ object BackupImporter {
             val from = File(staging, BackupFormat.FILES + dir)
             if (from.isDirectory) from.copyRecursively(to, overwrite = true)
         }
+        val prefs = readStudySettings(staging)
+        if (prefs.isNotEmpty()) SettingsStore().update { current ->
+            current.copy(
+                level = prefs["level"] as? String ?: current.level,
+                grammarLevels = prefs["grammarLevels"] as? String ?: current.grammarLevels,
+                profile = prefs["profile"] as? String ?: current.profile,
+                lineRatio = (prefs["lineRatio"] as? Number)?.toFloat()?.takeIf { it > 0 && it <= 1 } ?: current.lineRatio,
+            )
+        }
         staging.deleteRecursively()
+    }
+
+    private fun readStudySettings(staging: File): Map<String, Any> {
+        val file = File(staging, BackupFormat.SETTINGS)
+        return if (file.isFile) BackupFormat.decodeSettings(JSONObject(file.readText())) else emptyMap()
     }
 
     fun discard() {

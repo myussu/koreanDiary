@@ -1,8 +1,5 @@
 package com.jorge.koreandiary.kiwi
 
-import android.content.Context
-import android.util.Log
-import com.jorge.koreandiary.BuildConfig
 import com.jorge.koreandiary.dictionary.SentenceAnalyzer
 import java.io.File
 import java.io.IOException
@@ -30,7 +27,7 @@ import kotlinx.coroutines.withContext
  * mientras está cargado, así que se suelta solo tras [IDLE_MS] sin usarlo. Sin el modelo (o si este
  * celular no puede cargarlo), [analyzer] da null y todo sigue con el lematizador.
  */
-class KiwiService(private val context: Context, private val scope: CoroutineScope) {
+class KiwiService(private val storage: File, private val scope: CoroutineScope) {
 
     /** En qué está el modelo, para Ajustes. */
     sealed interface Install {
@@ -41,7 +38,7 @@ class KiwiService(private val context: Context, private val scope: CoroutineScop
         data class Failed(val message: String) : Install
     }
 
-    private val root get() = File(context.noBackupFilesDir, "kiwi")
+    private val root get() = File(storage, "kiwi")
     private val dir get() = File(root, VERSION)
 
     private val _install = MutableStateFlow(if (isInstalled()) Install.Ready(size(dir)) else Install.Missing)
@@ -77,9 +74,9 @@ class KiwiService(private val context: Context, private val scope: CoroutineScop
                     KiwiAnalyzer.load(dir)
                 } catch (e: Throwable) {
                     // UnsatisfiedLinkError (un celular de 32 bits) o el modelo roto: se avisa en Ajustes.
-                    Log.w(TAG, "No se pudo cargar Kiwi", e)
+                    java.util.logging.Logger.getLogger(TAG).log(java.util.logging.Level.WARNING, "No se pudo cargar Kiwi", e)
                     unusable = e.message ?: e.javaClass.simpleName
-                    _install.value = Install.Failed("No se pudo cargar el analizador en este celular: ${unusable}. Prueba «Quitar» y descargarlo otra vez.")
+                    _install.value = Install.Failed("No se pudo cargar el analizador en este dispositivo: ${unusable}. Prueba «Quitar» y descargarlo otra vez.")
                     null
                 }
             }?.also {
@@ -123,7 +120,7 @@ class KiwiService(private val context: Context, private val scope: CoroutineScop
                 _install.value = Install.Ready(size(dir))
             } catch (e: Throwable) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                Log.w(TAG, "Falló la descarga de Kiwi", e)
+                java.util.logging.Logger.getLogger(TAG).log(java.util.logging.Level.WARNING, "Falló la descarga de Kiwi", e)
                 staging.deleteRecursively()
                 _install.value = Install.Failed(message(e))
             } finally {
@@ -145,6 +142,15 @@ class KiwiService(private val context: Context, private val scope: CoroutineScop
         unusable = null
         _install.value = Install.Ready(size(dir))
         scope.launch { analyzer() }
+    }
+
+    /** Cierra los recursos nativos al cerrar o reemplazar el diario de Windows. */
+    suspend fun close() {
+        loadLock.withLock {
+            loaded?.close()
+            loaded = null
+        }
+        loader.close()
     }
 
     /** «Quitar»: suelta el analizador y borra el modelo (se puede volver a bajar). */
@@ -208,7 +214,7 @@ class KiwiService(private val context: Context, private val scope: CoroutineScop
         private const val TAG = "Kiwi"
         private const val READY = ".listo"
         const val IDLE_MS = 3 * 60_000L
-        val VERSION: String = BuildConfig.KIWI_VERSION
+        val VERSION: String = KiwiModel.VERSION
 
         fun size(dir: File): Long = dir.listFiles().orEmpty().sumOf { it.length() }
     }

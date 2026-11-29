@@ -1,7 +1,5 @@
 package com.jorge.koreandiary.scene
 
-import android.app.Application
-import android.util.Log
 import com.jorge.koreandiary.ai.ClaudeClient
 import com.jorge.koreandiary.ai.ClaudeCutOffException
 import com.jorge.koreandiary.ai.ClaudeProtocol
@@ -61,12 +59,15 @@ data class PendingThing(val thing: NewSceneThing, val context: String)
  * Vive en el `AppContainer`: dibujar tarda unos segundos y sigue aunque salgas de la página.
  */
 class SceneDrawings(
-    private val app: Application,
+    filesDir: File,
     private val scope: CoroutineScope,
     private val settings: SettingsStore,
     private val secrets: SecretStore,
+    private val factoryFiles: () -> List<String>,
+    private val readFactory: (String) -> String,
+    observations: CoroutineScope = scope,
 ) {
-    private val dir = File(app.filesDir, DIR)
+    private val dir = File(filesDir, DIR)
     private val pendingFile = File(dir, PENDING)
     private val lock = Mutex()
 
@@ -79,7 +80,7 @@ class SceneDrawings(
 
     /** Todos, para la escena y el diccionario: primero los tuyos (si una palabra es de los dos, gana el tuyo). */
     val all: StateFlow<List<CustomDrawing>> = combine(_saved, _factory) { own, f -> own.map { it.drawing } + f }
-        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+        .stateIn(observations, SharingStarted.Eagerly, emptyList())
 
     private val _pending = MutableStateFlow<List<PendingThing>>(emptyList())
     val pending: StateFlow<List<PendingThing>> = _pending.asStateFlow()
@@ -105,11 +106,11 @@ class SceneDrawings(
 
     /** Los de fábrica: uno roto se salta (lo cuida `FactoryDrawingsTest` antes de publicar). */
     private fun loadFactory() {
-        val names = runCatching { app.assets.list(FACTORY_DIR) }.getOrNull().orEmpty().filter { it.endsWith(".json") }
+        val names = factoryFiles().filter { it.endsWith(".json") }
         _factory.value = names.mapNotNull { name ->
             runCatching {
-                DrawingFormat.parseFactory(app.assets.open("$FACTORY_DIR/$name").bufferedReader().use { it.readText() })
-            }.onFailure { Log.w("SceneDrawings", "Dibujo de fábrica roto: $name", it) }.getOrNull()
+                DrawingFormat.parseFactory(readFactory(name))
+            }.onFailure { java.util.logging.Logger.getLogger("SceneDrawings").log(java.util.logging.Level.WARNING, "Dibujo de fábrica roto: $name", it) }.getOrNull()
         }.distinctBy { it.id }.sortedWith(compareBy(Collator.getInstance(Locale.forLanguageTag("es"))) { it.name })
     }
 
@@ -243,7 +244,7 @@ class SceneDrawings(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("SceneDrawings", "No se pudo revisar el dibujo; queda el primero.", e)
+            java.util.logging.Logger.getLogger("SceneDrawings").log(java.util.logging.Level.WARNING, "No se pudo revisar el dibujo; queda el primero.", e)
         }
         lock.withLock {
             drawing = if (replace != null) {
@@ -288,12 +289,11 @@ class SceneDrawings(
     }
 
     private fun savePending() {
-        val snapshot = _pending.value
         scope.launch(Dispatchers.IO) {
             lock.withLock {
                 dir.mkdirs()
                 val arr = JSONArray()
-                snapshot.forEach { arr.put(JSONObject().put("ko", it.thing.ko).put("es", it.thing.es).put("ctx", it.context)) }
+                _pending.value.forEach { arr.put(JSONObject().put("ko", it.thing.ko).put("es", it.thing.es).put("ctx", it.context)) }
                 pendingFile.writeText(arr.toString())
             }
         }

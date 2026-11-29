@@ -72,7 +72,7 @@ fun ScenesScreen(container: AppContainer, onBack: () -> Unit, onOpenPage: (Long)
 
         if (scenes.isEmpty()) {
             Text(
-                "Aún no hay escenas. Piensa en una playa, un café, una calle de noche… y escríbela con el S Pen.",
+                "Aún no hay escenas. Piensa en una playa, un café, una calle de noche… y descríbela en la hoja.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 12.dp),
             )

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,7 +29,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.content.ClipData
@@ -39,46 +37,12 @@ import android.content.Context
 import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.BuildConfig
 import com.jorge.koreandiary.CrashLog
-import com.jorge.koreandiary.data.db.ItemType
 import com.jorge.koreandiary.data.db.PageKind
-import com.jorge.koreandiary.data.db.PageStatus
-import com.jorge.koreandiary.data.db.PageSummary
-import com.jorge.koreandiary.scene.SceneData
 import kotlinx.coroutines.launch
 import com.jorge.koreandiary.mascot.MascotBrain
 import com.jorge.koreandiary.settings.ProviderId
-import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
-
-private val dateFormatter = DateTimeFormatter.ofPattern("EEEE d 'de' MMMM, HH:mm", Locale.forLanguageTag("es"))
-
-fun formatDate(millis: Long): String =
-    dateFormatter.format(Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()))
-        .replaceFirstChar { it.uppercase() }
-
-private val dayFormatter = DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", Locale.forLanguageTag("es"))
-private val dayYearFormatter = DateTimeFormatter.ofPattern("EEEE d 'de' MMMM 'de' yyyy", Locale.forLanguageTag("es"))
-
-/** "2026-11-05" → "Hoy", "Ayer" o "Martes 3 de noviembre" (con año si no es el actual). */
-fun relativeDay(isoDate: String, today: LocalDate): String {
-    val date = runCatching { LocalDate.parse(isoDate) }.getOrNull() ?: return isoDate
-    return when (date) {
-        today -> "Hoy"
-        today.minusDays(1) -> "Ayer"
-        else -> (if (date.year == today.year) dayFormatter else dayYearFormatter).format(date).replaceFirstChar { it.uppercase() }
-    }
-}
-
-fun pageStatusLabel(status: String) = when (status) {
-    PageStatus.DRAFT -> "Borrador"
-    PageStatus.PENDING -> "Esperando corrección"
-    PageStatus.REVIEWED -> "Revisada ✓"
-    else -> status
-}
 
 @Composable
 fun HomeScreen(
@@ -207,51 +171,7 @@ fun HomeScreen(
     }
 }
 
-/**
- * Crea una página de hoy con sus sugerencias (FSRS y lagunas, sin IA) y devuelve su id. Una escena
- * suma además 2 gramáticas nuevas un paso por encima de tu nivel, en su propio grupo: van también
- * en las sugeridas (si las usas cuentan como reconocidas) y en `sceneJson` para mostrarlas aparte.
- */
-suspend fun newPageWithSuggestions(container: AppContainer, kind: String): Long {
-    val s = container.settings.state.value
-    val now = System.currentTimeMillis()
-    val suggestions = container.suggestions.suggest(now, s.grammarLevelList, s.standardLevel)
-    if (kind != PageKind.SCENE) return container.diary.newPage(now, suggestions.encode(), kind)
-    val fresh = container.suggestions.newGrammarForScene(s.standardLevel, exclude = suggestions.gapGrammar.map { it.id }.toSet())
-    val items = (listOf(suggestions.encode()) + fresh.map { "${ItemType.STD_GRAMMAR}:${it.id}" })
-        .filter { it.isNotEmpty() }
-        .joinToString(",")
-    return container.diary.newPage(now, items, kind, SceneData(newGrammar = fresh.map { it.id }).toJson())
-}
-
 /** Tarjeta de una página en las listas del diario y de escenas. */
-@Composable
-fun PageSummaryCard(p: PageSummary, today: LocalDate, onClick: () -> Unit, leading: (@Composable () -> Unit)? = null) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
-        Row(Modifier.padding(start = if (leading != null) 10.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
-            leading?.invoke()
-            Column(Modifier.weight(1f).padding(14.dp)) {
-                Row {
-                    Text(relativeDay(p.date, today), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                    Text(
-                        pageStatusLabel(p.status),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (p.status == PageStatus.PENDING) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Text(
-                    p.preview?.takeIf { it.isNotBlank() } ?: "(sin texto reconocido)",
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-        }
-    }
-}
-
-/** La mascota saluda según tu racha y la hora. Toca el globo para ver la traducción. */
 @Composable
 private fun MascotGreeting(container: AppContainer, dates: List<LocalDate>) {
     val today = LocalDate.now()

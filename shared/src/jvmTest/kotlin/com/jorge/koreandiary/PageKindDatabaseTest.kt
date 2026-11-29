@@ -170,6 +170,27 @@ class PageKindDatabaseTest {
         }
     }
 
+    @Test
+    fun versionFourAssignsRepeatableIdentitiesToPagesAndReviews() = runBlocking {
+        suspend fun migrate() : Pair<String, String> {
+            var ids = "" to ""
+            withDatabaseFromSchema(4, {
+                execSQL("INSERT INTO entries VALUES (1, '2026-11-28', 5)")
+                execSQL("INSERT INTO pages (id,entryId,inkJson,canvasWidth,status,reviewedLineCount,suggestedItems,createdAt,updatedAt) VALUES (7,1,'[]',900,'borrador',0,'word:3',10,12)")
+                execSQL("INSERT INTO review_events (id,itemType,itemId,at,kind,rating,pageId) VALUES (4,'word',3,11,'correcto_sugerido',3,7)")
+            }) { db ->
+                val page = db.diaryDao().page(7)!!
+                val event = db.syncDao().events().single()
+                assertEquals("word:3", page.suggestedItems)
+                assertEquals(3, event.rating)
+                assertTrue(page.syncId.isNotEmpty() && event.syncId.isNotEmpty())
+                ids = page.syncId to event.syncId
+            }
+            return ids
+        }
+        assertEquals(migrate(), migrate())
+    }
+
     /** Arma una base con el esquema 1.json (el primero que tuvo el celular) y la abre con la versión actual. */
     @Test
     fun versionOneDatabaseOpensWithItsPagesAsDiary() = runBlocking {

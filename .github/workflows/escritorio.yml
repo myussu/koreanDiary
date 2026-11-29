@@ -8,6 +8,10 @@ on:
     paths:
       - "shared/**"
       - "desktopApp/**"
+      - "desktop/prueba-reconocedor/**"
+      - "app/src/main/assets/dictionary/**"
+      - "app/src/main/assets/standard/**"
+      - "app/src/main/assets/dibujos/**"
       - "gradle/**"
       - "*.gradle.kts"
       - "gradle.properties"

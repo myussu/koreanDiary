@@ -1,0 +1,168 @@
+package com.jorge.koreandiary.ui.page
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.unit.*
+import com.jorge.koreandiary.AppContainer
+import com.jorge.koreandiary.desktop.DesktopPaths
+import com.jorge.koreandiary.data.db.PageStatus
+import com.jorge.koreandiary.mascot.*
+import com.jorge.koreandiary.ui.*
+import com.jorge.koreandiary.voice.KoreanSpeech
+import com.sun.jna.platform.win32.Kernel32
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.jetbrains.skia.Image
+import java.awt.*
+import java.awt.datatransfer.*
+import java.awt.geom.Path2D
+import java.awt.image.BufferedImage
+import java.io.File
+import javax.imageio.ImageIO
+
+internal const val pageTestTextEnabled = false
+internal const val keyboardEntryAvailable = true
+internal fun AppContainer.pageSpeech() = KoreanSpeech()
+
+@Composable internal fun KeyboardEntry(vm: PageViewModel, text: String, enabled: Boolean) {
+    var open by remember { mutableStateOf(false) }
+    AppTextButton(onClick = { open = true }, enabled = enabled) { Text("Teclado") }
+    if (!open) return
+    var draft by remember { mutableStateOf(text) }
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
+    AlertDialog(onDismissRequest = { if (!saving) open = false }, title = { Text("Escribir con el teclado") }, text = {
+        Column {
+            OutlinedTextField(draft, { draft = it }, label = { Text("Texto en coreano") }, enabled = !saving,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp))
+            saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+    }, confirmButton = {
+        AppButton(onClick = { vm.reviewTyped(draft); open = false }, enabled = !saving && draft.isNotBlank()) { Text("Revisar texto") }
+    }, dismissButton = {
+        Row {
+            AppTextButton(onClick = { open = false }, enabled = !saving) { Text("Cancelar") }
+            if (vm.state.value.page?.status == PageStatus.DRAFT) AppTextButton(onClick = {
+                saving = true
+                val save = vm.saveTypedDraft(draft)
+                scope.launch {
+                    runCatching { save.await() }.onSuccess { open = false }.onFailure { saveError = it.message; saving = false }
+                }
+            }, enabled = !saving && draft.isNotBlank()) { Text(if (saving) "Guardando…" else "Guardar borrador") }
+        }
+    })
+}
+
+@Composable internal fun KeepPageAwake(awake: Boolean) {
+    DisposableEffect(awake) {
+        val continuous = Int.MIN_VALUE
+        if (awake) Kernel32.INSTANCE.SetThreadExecutionState(continuous or 2)
+        onDispose { if (awake) Kernel32.INSTANCE.SetThreadExecutionState(continuous) }
+    }
+}
+
+@Composable internal fun rememberPaperWidth() = 660.dp
+@Composable internal fun rememberPasteText(): () -> String? = {
+    runCatching { Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.stringFlavor) as? String }.getOrNull()
+}
+@Composable internal fun rememberDictation(listening: Boolean, onDictate: () -> Unit) = onDictate
+
+@Composable internal fun PageMascot(container: AppContainer, mood: MascotMood, size: Dp, modifier: Modifier) {
+    val paper = LocalPaperStyle.current
+    val custom by produceState<ImageBitmap?>(null, container, mood) {
+        value = withContext(Dispatchers.IO) {
+            val dir = File(DesktopPaths.files, "mascot")
+            val f = File(dir, mood.storedName + ".png").takeIf(File::isFile) ?: File(dir, "idle.png")
+            if (f.isFile) runCatching { Image.makeFromEncoded(f.readBytes()).use { it.toComposeImageBitmap() } }.getOrNull() else null
+        }
+    }
+    Mascot(mood, size, paper.ink, paper.background, MaterialTheme.colorScheme.secondary, modifier, custom)
+}
+
+@Composable internal fun SceneImageActions(container: AppContainer, pageId: Long, vm: PageViewModel) {
+    if (!remember(container, pageId) { container.sceneImages.file(pageId).isFile }) return
+    var open by remember { mutableStateOf(false) }
+    AppTextButton(onClick = { open = true }) { Text("Imagen") }
+    if (open) AlertDialog(onDismissRequest = { open = false }, title = { Text("Imagen de la escena") },
+        text = { SceneThumb(container.sceneImages, pageId, 320.dp, 360.dp) },
+        confirmButton = { AppTextButton(onClick = { open = false }) { Text("Cerrar") } })
+}
+
+@Composable internal fun HandlePageShare(vm: PageViewModel): Boolean {
+    var request by remember(vm) { mutableStateOf<PageShare?>(null) }
+    var info by remember(vm) { mutableStateOf("") }
+    fun copy(prompt: String) = runCatching {
+        Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(prompt), null)
+    }.fold({ "Texto copiado. Pégalo en tu chat." }, { "El portapapeles está ocupado. Vuelve a copiar el texto." })
+    LaunchedEffect(vm) { vm.shareIntents.collect { info = "Copia las instrucciones para enviarlas a tu chat."; request = it } }
+    val share = request ?: return false
+    AlertDialog(onDismissRequest = { request = null }, title = { Text("Compartir con un chat") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(info)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("ChatGPT" to "https://chatgpt.com/", "Claude" to "https://claude.ai/").forEach { (name, url) ->
+                        AppOutlinedButton(onClick = {
+                            info = copy(share.prompt)
+                            runCatching { Desktop.getDesktop().browse(java.net.URI(url)) }
+                                .onFailure { info = "Abre $name en tu navegador. " + info }
+                        }) { Text("Abrir $name") }
+                    }
+                }
+                if (share.strokes.isNotEmpty()) {
+                    Text("Guarda la hoja si quieres adjuntarla al mismo mensaje.")
+                    AppOutlinedButton(onClick = {
+                        val dialog = FileDialog(KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow as? Frame,
+                            "Guardar la hoja manuscrita", FileDialog.SAVE)
+                        try {
+                            dialog.file = "pagina.png"
+                            dialog.isVisible = true
+                            dialog.file?.let { name ->
+                                val target = File(dialog.directory, if (name.endsWith(".png", true)) name else "$name.png")
+                                info = runCatching { ImageIO.write(renderSheet(share), "png", target); "Imagen guardada en " + target.name }
+                                    .getOrElse { "No se pudo guardar la imagen: " + it.message }
+                            }
+                        } finally { dialog.dispose() }
+                    }) { Text("Guardar imagen…") }
+                }
+                Text("Cuando tengas la respuesta, vuelve a la página y pégala.")
+            }
+        }, confirmButton = { AppButton(onClick = { request = null }) { Text("Continuar") } },
+        dismissButton = { AppTextButton(onClick = { info = copy(share.prompt) }) { Text("Copiar texto") } })
+    return true
+}
+
+private fun renderSheet(share: PageShare): BufferedImage {
+    val width = share.width.coerceAtLeast(1)
+    val height = maxOf(share.height, ((share.strokes.maxOfOrNull { it.maxY } ?: 0f) + share.lineHeight).toInt(), 1)
+    val image = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
+    val g = image.createGraphics()
+    try {
+        g.color = java.awt.Color.WHITE
+        g.fillRect(0, 0, width, height)
+        g.color = java.awt.Color(0xd5dce6)
+        val step = share.lineHeight.coerceAtLeast(1f)
+        var y = step
+        while (y < height) { g.drawLine(0, y.toInt(), width, y.toInt()); y += step }
+        g.color = java.awt.Color(0x1a1a2e)
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        g.stroke = BasicStroke(5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+        for (stroke in share.strokes) {
+            val head = stroke.points.firstOrNull() ?: continue
+            if (stroke.points.size == 1) g.fillOval(head.x.toInt()-2, head.y.toInt()-2, 5, 5)
+            else {
+                val path = Path2D.Float()
+                path.moveTo(head.x, head.y)
+                stroke.points.drop(1).forEach { path.lineTo(it.x, it.y) }
+                g.draw(path)
+            }
+        }
+    } finally { g.dispose() }
+    return image
+}

@@ -1,8 +1,6 @@
 package com.jorge.koreandiary.ink
 
 import java.util.IdentityHashMap
-import android.graphics.Bitmap
-import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -137,10 +135,22 @@ fun InkCanvas(
     Box(
         modifier = modifier
             .onSizeChanged { viewport = it.height.toFloat() }
+            .pointerInput(scroll, lineHeightPx) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val change = awaitPointerEvent().changes.firstOrNull() ?: continue
+                        if (change.scrollDelta.y != 0f) {
+                            scroll.scrollBy(change.scrollDelta.y * lineHeightPx)
+                            change.consume()
+                        }
+                    }
+                }
+            }
             .pointerInput(tool, stylusOnly, lineHeightPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val isPen = down.type == PointerType.Stylus || down.type == PointerType.Eraser
+                    val downSample = nativePenSample(down.type, down.uptimeMillis)
+                    val isPen = down.type == PointerType.Stylus || down.type == PointerType.Eraser || downSample >= 0
 
                     // Insertar línea: un toque (con lápiz o dedo) sobre la línea elegida.
                     if (tool == InkTool.INSERT_LINE) {
@@ -170,14 +180,14 @@ fun InkCanvas(
                     // Dentro de la hoja: el gesto sigue llegando aunque el lápiz salga del lienzo, y un
                     // trazo que terminaba fuera del borde quedaba guardado con puntos fuera de la página.
                     fun page(p: Offset) = Offset(p.x.coerceIn(0f, size.width.toFloat()), (p.y + scroll.offset).coerceAtLeast(0f))
-                    var erasing = tool == InkTool.ERASER || down.type == PointerType.Eraser
+                    var erasing = tool == InkTool.ERASER || down.type == PointerType.Eraser || (downSample >= 0 && downSample and 2048 != 0)
                     var scrolling = false
                     live.clear()
                     if (erasing) {
                         currentOnErase(page(down.position))
                     } else {
                         val p = page(down.position)
-                        live.add(InkPoint(p.x, p.y, down.uptimeMillis, pressureOf(down.pressure, isPen)))
+                        live.add(InkPoint(p.x, p.y, down.uptimeMillis, pressureOf(down.pressure, isPen, downSample)))
                     }
                     liveVersion++
                     down.consume()
@@ -203,7 +213,8 @@ fun InkCanvas(
                             currentOnErase(page(change.position))
                         } else {
                             // Los puntos intermedios no traen presión: se interpola entre el último punto y el actual.
-                            val endPressure = pressureOf(change.pressure, isPen)
+                            val sample = nativePenSample(change.type, change.uptimeMillis)
+                            val endPressure = pressureOf(change.pressure, isPen, sample)
                             val startPressure = live.lastOrNull()?.p ?: endPressure
                             val history = change.historical
                             history.forEachIndexed { k, h ->
@@ -266,7 +277,11 @@ fun InkCanvas(
 }
 
 /** El dedo no mide presión real (suele dar siempre 1): se usa la media para que no salga grueso. */
-private fun pressureOf(raw: Float, isPen: Boolean): Float = if (isPen) raw.coerceIn(0f, 1f) else DEFAULT_PRESSURE
+private fun pressureOf(raw: Float, isPen: Boolean, sample: Int): Float = when {
+    sample >= 0 -> (sample and 2047) / 1024f
+    isPen -> raw.coerceIn(0f, 1f)
+    else -> DEFAULT_PRESSURE
+}
 
 /**
  * Forma lista para dibujar. Uniforme: un Path con trazo de ancho fijo. Con presión: el contorno
@@ -412,35 +427,3 @@ fun strokesNear(strokes: List<InkStroke>, point: Offset, radius: Float): Set<Int
             point.y >= s.minY - radius && point.y <= s.maxY + radius &&
             s.points.any { hypot(it.x - point.x, it.y - point.y) <= radius }
     }.toSet()
-
-/**
- * Dibuja la página entera (no solo lo visible) en un bitmap blanco con tinta oscura,
- * aunque uses modo oscuro: así la IA la lee mejor.
- */
-fun renderPage(strokes: List<InkStroke>, width: Int, minHeight: Int, lineHeight: Float): Bitmap {
-    val lastY = strokes.maxOfOrNull { it.maxY } ?: 0f
-    val height = maxOf(minHeight.toFloat(), lastY + lineHeight).toInt()
-    val bmp = Bitmap.createBitmap(width.coerceAtLeast(1), height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-    val canvas = android.graphics.Canvas(bmp)
-    canvas.drawColor(android.graphics.Color.WHITE)
-    val linePaint = Paint().apply { color = 0xFFD5DCE6.toInt(); strokeWidth = 1.5f }
-    var y = lineHeight
-    while (y < height) {
-        canvas.drawLine(0f, y, width.toFloat(), y, linePaint)
-        y += lineHeight
-    }
-    val inkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF1A1A2E.toInt()
-        style = Paint.Style.STROKE
-        strokeWidth = 5f
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    for (s in strokes) {
-        val path = android.graphics.Path()
-        s.points.firstOrNull()?.let { path.moveTo(it.x, it.y) }
-        s.points.drop(1).forEach { path.lineTo(it.x, it.y) }
-        canvas.drawPath(path, inkPaint)
-    }
-    return bmp
-}

@@ -1,0 +1,144 @@
+package com.jorge.koreandiary.sync
+
+import androidx.room3.withWriteTransaction
+import com.jorge.koreandiary.data.db.*
+import org.json.JSONArray
+import java.time.LocalDate
+
+/** Los lotes son inmutables. El orden de entrega, repetirlos o cerrar la app después de subirlos da el mismo resultado. */
+data class StudyEdit(val key: String, val body: String?, val revision: Long, val writer: String) {
+    fun encode() = array(key, body, revision, writer)
+
+    companion object {
+        fun decode(a: JSONArray) = StudyEdit(a.getString(0), a.textOrNull(1), a.getLong(2), a.getString(3))
+    }
+}
+
+class StudyExchange(
+    val db: AppDatabase,
+    private val device: String,
+    private val levels: () -> StudyLevels,
+    private val setLevels: (StudyLevels) -> Unit,
+    private val lessonForms: suspend () -> List<String>? = { null },
+) {
+    private val dao = db.syncDao()
+
+    suspend fun reconcile(incoming: List<StudyEdit> = emptyList(), checkpoint: DriveCheckpoint? = null) {
+        val lessons = lessonForms()?.let { JSONArray(it).toString() }
+        db.withWriteTransaction {
+            val projection = StudyProjection(db)
+            val prior = dao.all().associateBy { it.key }
+            val currentLevels = levels()
+            val local = projection.read(currentLevels).toMutableMap()
+            if (lessons != null) local["lessons/phone"] = lessons
+            if (prior.isEmpty()) local.putAll(projection.initialSeeds())
+            val records = prior.toMutableMap()
+            val changed = mutableSetOf<String>()
+            val written = mutableSetOf<String>()
+            val revision = if (prior.isEmpty()) 0L else maxOf(System.currentTimeMillis(), (prior.values.maxOf { it.revision }) + 1)
+            // Las semillas son permanentes. El resto compara la proyección, incluso si el registro remoto
+            // todavía no tiene una palabra o página local a la que enlazar.
+            for (k in local.keys + prior.keys) {
+                if (k.startsWith("seed/") && k !in local) continue
+                val before = prior[k]
+                val value = local[k]
+                if (value == before?.observed) continue
+                records[k] = StudyChange(k, value, revision, device, value, true)
+                written += k
+                if (k.startsWith("event/") || k.startsWith("seed/")) changed += k
+            }
+            for (edit in incoming) {
+                val old = records[edit.key]
+                if (old != null && (old.revision > edit.revision || old.revision == edit.revision && old.writer >= edit.writer)) continue
+                records[edit.key] = StudyChange(edit.key, edit.body, edit.revision, edit.writer, old?.observed, false)
+                written += edit.key
+                if (old?.body != edit.body) changed += edit.key
+            }
+            if (changed.isNotEmpty()) {
+                val updatedLevels = projection.apply(records, changed)
+                // Respetar una edición de ajustes ocurrida mientras se incorporaban los lotes.
+                if (updatedLevels != null && levels() == currentLevels && updatedLevels != currentLevels) setLevels(updatedLevels)
+                val after = projection.read(updatedLevels ?: currentLevels)
+                for ((k, r) in records.toMap()) {
+                    if (k.startsWith("seed/") || k.startsWith("lessons/")) continue
+                    if (r.observed != after[k]) {
+                        records[k] = r.copy(observed = after[k])
+                        written += k
+                    }
+                }
+            }
+            if (written.isNotEmpty()) dao.save(written.map(records::getValue))
+            if (checkpoint != null) dao.saveCheckpoint(checkpoint)
+        }
+    }
+
+    suspend fun outgoing() = dao.outgoing().map { StudyEdit(it.key, it.body, it.revision, it.writer) }
+    suspend fun acknowledge(batch: List<StudyEdit>) = db.withWriteTransaction {
+        batch.forEach { dao.acknowledge(it.key, it.revision, it.writer) }
+    }
+
+    suspend fun dailySelection(kind: String, date: String = LocalDate.now().toString()): SharedSelection? {
+        val saved = dao.dailySelection(date, kind)?.let(::JSONArray) ?: return null
+        val projection = StudyProjection(db)
+        projection.catalog()
+        return projection.selection(saved).takeIf { it.items.isNotEmpty() }
+    }
+
+    suspend fun sharedLessons(): List<String> = dao.record("lessons/phone")?.body?.let { JSONArray(it).strings() }.orEmpty()
+}
+
+data class DriveUser(val id: String, val email: String)
+data class DrivePage(val files: List<String>, val next: String?, val cursor: String? = null)
+
+interface StudyDrive {
+    fun user(): DriveUser
+    fun startCursor(): String
+    fun files(page: String?): DrivePage
+    fun changes(cursor: String): DrivePage
+    fun read(id: String): List<StudyEdit>
+    fun upload(edits: List<StudyEdit>)
+}
+
+class DriveFailure(val status: Int, message: String) : java.io.IOException(message)
+
+/** El cursor solo avanza en la transacción que guarda todos sus cambios. */
+suspend fun synchronizeStudy(exchange: StudyExchange, drive: StudyDrive, expectedAccount: String? = null): DriveUser {
+    val user = drive.user()
+    val dao = exchange.db.syncDao()
+    val saved = dao.checkpoint()
+    require((expectedAccount == null || expectedAccount == user.id) && (saved == null || saved.account == user.id)) {
+        "Esta base está vinculada a otra cuenta. Conecta la misma cuenta de Google que usaste con este diario."
+    }
+    var cursor = saved?.cursor.orEmpty()
+    suspend fun fullScan(): String {
+        val mark = drive.startCursor()
+        var page: String? = null
+        do {
+            val result = drive.files(page)
+            exchange.reconcile(result.files.flatMap(drive::read))
+            page = result.next
+        } while (page != null)
+        return mark
+    }
+    if (cursor.isEmpty()) cursor = fullScan()
+    var rescanned = false
+    while (true) {
+        val result = try { drive.changes(cursor) } catch (e: DriveFailure) {
+            if (e.status != 410 || rescanned) throw e
+            rescanned = true
+            cursor = fullScan()
+            continue
+        }
+        cursor = result.next ?: requireNotNull(result.cursor) { "Drive no devolvió el punto de continuación." }
+        exchange.reconcile(result.files.flatMap(drive::read), DriveCheckpoint(account = user.id, cursor = cursor, lastSync = saved?.lastSync ?: 0))
+        if (result.next == null) break
+    }
+    while (true) {
+        val batch = exchange.outgoing()
+        if (batch.isEmpty()) break
+        drive.upload(batch)
+        exchange.acknowledge(batch)
+    }
+    dao.saveCheckpoint(DriveCheckpoint(account = user.id, cursor = cursor, lastSync = System.currentTimeMillis()))
+    return user
+}

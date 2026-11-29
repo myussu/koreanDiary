@@ -42,6 +42,21 @@ struct Linea {
 
 fn main() {
     let rec = Reconocedor::nuevo();
+    if std::env::args().nth(1).as_deref() == Some("--diario") {
+        // El editor llama por tuberías privadas. No abre servidor, navegador ni ventana de prueba.
+        let result = if std::env::args().nth(2).as_deref() == Some("modelo") {
+            rec.reconocedores().map(|names| json!({"coreano": elegir_coreano(&names)}))
+        } else {
+            let mut request = String::new();
+            std::io::stdin().take(MAX_CUERPO as u64 + 1).read_to_string(&mut request)
+                .map_err(|e| e.to_string()).and_then(|_| {
+                    if request.len() > MAX_CUERPO { Err("La página supera el tamaño del reconocedor".into()) }
+                    else { reconocer(&rec, &request) }
+                })
+        };
+        println!("{}", result.unwrap_or_else(|e| json!({"error": e})));
+        return;
+    }
     let servidor = match Server::http("127.0.0.1:0") {
         Ok(s) => s,
         Err(e) => {
@@ -157,7 +172,7 @@ fn reconocer(rec: &Reconocedor, cuerpo: &str) -> Result<Value, String> {
         }
     }
     let total = ms(inicio);
-    println!(
+    eprintln!(
         "Reconocidas {} línea(s), {} trazo(s), modo {}, {:.0} ms",
         lineas.len(),
         trazos.len(),

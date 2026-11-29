@@ -1,6 +1,5 @@
 package com.jorge.koreandiary.data
 
-import android.content.Context
 import com.jorge.koreandiary.ai.ExplainParser
 import com.jorge.koreandiary.ai.ItemExplanation
 import com.jorge.koreandiary.data.standard.GrammarKeys
@@ -17,8 +16,8 @@ import java.io.File
  * así no hace falta una migración de la base. Lleva una versión ([VERSION]): las guardadas con
  * otra se descartan y se vuelven a pedir.
  */
-class ExplanationStore(context: Context) {
-    private val file = File(context.filesDir, "explanations/cache.json")
+class ExplanationStore(filesDir: File) {
+    private val file = File(filesDir, "explanations/cache.json")
     private val mutex = Mutex()
     private var cache: MutableMap<String, ItemExplanation>? = null
 
@@ -35,7 +34,7 @@ class ExplanationStore(context: Context) {
                 file.parentFile?.mkdirs()
                 val tmp = File(file.parentFile, "cache.json.tmp")
                 tmp.writeText(json.toString())
-                tmp.renameTo(file)
+                java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
             }
         }
     }

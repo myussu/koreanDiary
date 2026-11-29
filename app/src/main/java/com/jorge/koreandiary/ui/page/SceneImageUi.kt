@@ -7,63 +7,24 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jorge.koreandiary.scene.SceneImageJob
+import com.jorge.koreandiary.scene.SceneData
+import com.jorge.koreandiary.scene.SceneImage
 import com.jorge.koreandiary.scene.SceneImages
 import com.jorge.koreandiary.ui.AppButton
 import com.jorge.koreandiary.ui.AppOutlinedButton
 import com.jorge.koreandiary.ui.AppTextButton
-
-/**
- * La imagen de la escena de fondo, muy suave y recortada a la forma de la hoja, detrás de la escena
- * viva y de la tinta.
- */
-@Composable
-fun SceneImageBackground(images: SceneImages, pageId: Long, dark: Boolean, modifier: Modifier = Modifier) {
-    val version by images.version.collectAsStateWithLifecycle()
-    val bitmap by produceState<ImageBitmap?>(null, pageId, version) { value = images.full(pageId, 1600) }
-    val b = bitmap ?: return
-    Image(
-        b,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        alpha = if (dark) 0.18f else 0.14f,
-        modifier = modifier.fillMaxSize(),
-    )
-}
-
-/** Miniatura de la escena (lista de escenas y la ventana de la imagen); nada si no tiene. */
-@Composable
-fun SceneThumb(images: SceneImages, pageId: Long, width: Dp = 48.dp, height: Dp = 72.dp) {
-    val version by images.version.collectAsStateWithLifecycle()
-    val thumb by produceState<ImageBitmap?>(null, pageId, version) { value = images.thumbnail(pageId) }
-    val t = thumb ?: return
-    Image(
-        t,
-        contentDescription = "Imagen de la escena",
-        contentScale = ContentScale.Crop,
-        modifier = Modifier.size(width, height).border(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    )
-}
 
 /**
  * «Imagen»: pintarla en tu servidor, o traerla del chat de Gemini (copiar el prompt, pegarlo allá y
@@ -127,3 +88,19 @@ private fun sharePrompt(context: Context, text: String) {
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
     context.startActivity(Intent.createChooser(send, "Pegar en Gemini"))
 }
+
+/** «Pintar en mi servidor» (también para pintarla otra vez). */
+fun PageViewModel.paintSceneImage() {
+    c.sceneImages.paint(pageId, SceneData.parse(state.value.page?.sceneJson).imagePrompt)
+}
+
+/** El texto para pegar en el chat de Gemini: la descripción de la revisión o, si no hay, tu texto. */
+fun PageViewModel.sceneImageChatPrompt(): String {
+    val page = state.value.page
+    val text = page?.confirmedText?.takeIf { it.isNotBlank() } ?: page?.recognizedText.orEmpty()
+    return SceneImage.chatPrompt(SceneData.parse(page?.sceneJson).imagePrompt.ifBlank { null }, text)
+}
+
+fun PageViewModel.importSceneImage(uri: android.net.Uri) = c.sceneImages.importFrom(pageId, uri)
+
+fun PageViewModel.removeSceneImage() = c.sceneImages.delete(pageId)

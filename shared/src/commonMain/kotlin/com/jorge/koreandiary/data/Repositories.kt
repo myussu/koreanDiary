@@ -1078,6 +1078,25 @@ class DiaryRepository(private val db: AppDatabase) {
     /** Guarda los datos de la página sin tocar su tinta (un cambio de estado, de sugerencias, de escena). */
     suspend fun save(page: DiaryPage) = diary.updatePage(page.withoutInk())
 
+    /** La selección puede haber llegado de Drive mientras el editor serializaba la tinta. */
+    suspend fun saveFromEditor(before: DiaryPage, edited: DiaryPage, inkChanged: Boolean, ink: String?): DiaryPage? = db.withWriteTransaction {
+        val stored = diary.page(edited.id) ?: return@withWriteTransaction null
+        val items = if (stored.suggestedItems == before.suggestedItems) edited.suggestedItems else {
+            val added = ItemRef.decodeList(edited.suggestedItems) - ItemRef.decodeList(before.suggestedItems).toSet()
+            (added + ItemRef.decodeList(stored.suggestedItems)).distinct().joinToString(",") { it.type + ":" + it.id }
+        }
+        var scene = edited.sceneJson
+        if (edited.kind == PageKind.SCENE && before.sceneJson != stored.sceneJson) {
+            val fresh = com.jorge.koreandiary.scene.SceneData.parse(stored.sceneJson).newGrammar
+            val local = com.jorge.koreandiary.scene.SceneData.parse(scene)
+            if (local.newGrammar != fresh) scene = local.copy(newGrammar = fresh).toJson()
+        }
+        val merged = edited.copy(suggestedItems = items, sceneJson = scene).withoutInk()
+        diary.updatePage(merged)
+        if (inkChanged) writeInk(edited.id, ink)
+        merged
+    }
+
     /**
      * Guarda la página y su tinta juntas, o nada. [inkJson] null = la página quedó sin trazos: se
      * borra su fila de tinta, que es como la racha sabe que está vacía (ver `PageInk`).

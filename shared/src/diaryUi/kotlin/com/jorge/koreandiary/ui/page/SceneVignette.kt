@@ -1,10 +1,5 @@
 package com.jorge.koreandiary.ui.page
 
-import android.graphics.RuntimeShader
-import android.os.Build
-import android.provider.Settings
-import android.util.Log
-import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.tween
@@ -29,18 +24,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.RenderEffect
-import androidx.compose.ui.graphics.ShaderBrush
-import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import com.jorge.koreandiary.scene.MoodReading
 import com.jorge.koreandiary.scene.SceneElement
 import com.jorge.koreandiary.scene.SceneMaterial
 import com.jorge.koreandiary.scene.SceneMoods
-import com.jorge.koreandiary.scene.SceneShaders
 import com.jorge.koreandiary.scene.art.Mark
 import com.jorge.koreandiary.scene.art.SceneArt
 import com.jorge.koreandiary.scene.art.CustomDrawing
@@ -74,10 +63,7 @@ fun SceneVignette(
     active: Boolean = true,
     custom: List<CustomDrawing> = emptyList(),
 ) {
-    val context = LocalContext.current
-    val motionOn = remember {
-        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
-    }
+    val motionOn = sceneMotionEnabled()
     // Entrada suave de cada elemento nuevo (los que ya estaban no vuelven a aparecer).
     val appear = remember { mutableStateMapOf<String, Animatable<Float, AnimationVector1D>>() }
     LaunchedEffect(elements) {
@@ -164,7 +150,7 @@ private const val WAKE_ON_CHANGE_MS = 8_000L
 private const val SCENE_FPS = 15
 
 /** Cuánto se ve la capa de los dibujos: deja ver la tinta y el papel. */
-private const val ART_OPACITY = 0.72f
+internal const val ART_OPACITY = 0.72f
 
 // ---------- Los dibujos a pincel ----------
 
@@ -202,7 +188,7 @@ private fun ArtLayer(
  */
 @Composable
 internal fun MarksCanvas(marks: State<List<Mark>>, dark: Boolean, modifier: Modifier) {
-    val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) remember(dark) { watercolorEffect(dark) } else null
+    val effect = if (sceneShadersAvailable) remember(dark) { watercolorEffect(dark) } else null
     // Sin filtro, el pigmento se ajusta a mano: un poco más de cuerpo en papel oscuro, como hace el filtro.
     val alphaScale = if (effect != null) 1f else ART_OPACITY * (if (dark) 1.3f else 1f)
     val paths = remember { ArrayList<Path>() }
@@ -223,23 +209,11 @@ internal fun MarksCanvas(marks: State<List<Mark>>, dark: Boolean, modifier: Modi
     }
 }
 
-/** El filtro de acuarela como efecto de capa; null si no compila en este celular. */
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun watercolorEffect(dark: Boolean): RenderEffect? = try {
-    val shader = RuntimeShader(SceneShaders.source(SceneMaterial.WATERCOLOR))
-    runCatching { shader.setFloatUniform("uAlpha", ART_OPACITY) }
-    runCatching { shader.setFloatUniform("uDark", if (dark) 1f else 0f) }
-    android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
-} catch (e: RuntimeException) {
-    Log.w("SceneVignette", "No compiló el filtro de acuarela; los dibujos van sin filtro.", e)
-    null
-}
-
 // ---------- La luz del tono ----------
 
 @Composable
 private fun MoodLight(layers: List<MoodLayer>, time: FloatState, dark: Boolean, unit: Float, modifier: Modifier) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    if (sceneShadersAvailable) {
         val shaders = remember { HashMap<String, MoodShader?>() }
         // Se compila una vez por tono; si falla queda null y se usa el degradado.
         layers.forEach { l -> if (!shaders.containsKey(l.reading.id)) shaders[l.reading.id] = MoodShader.create() }
@@ -267,46 +241,6 @@ private fun MoodLight(layers: List<MoodLayer>, time: FloatState, dark: Boolean, 
             if (a <= 0.001f) continue
             val c = ScenePalette.mood(layer.reading.id).first.copy(alpha = a)
             drawRect(Brush.verticalGradient(listOf(Color.Transparent, c), startY = size.height * 0.2f, endY = size.height))
-        }
-    }
-}
-
-/** El sombreador del tono, su pincel y los uniformes que este celular no reconoce (se saltan). */
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private class MoodShader private constructor(val shader: RuntimeShader) {
-    val brush = ShaderBrush(shader)
-    private val missing = HashSet<String>()
-
-    private inline fun safe(name: String, set: () -> Unit) {
-        if (name in missing) return
-        try {
-            set()
-        } catch (e: IllegalArgumentException) {
-            missing += name
-        }
-    }
-
-    fun set(
-        w: Float, h: Float, edge: Float, time: Float, alpha: Float, kind: Int,
-        dark: Boolean, intensity: Float, speed: Float, color: Color, color2: Color,
-    ) {
-        safe("uSize") { shader.setFloatUniform("uSize", w, h) }
-        safe("uEdge") { shader.setFloatUniform("uEdge", edge) }
-        safe("uTime") { shader.setFloatUniform("uTime", time) }
-        safe("uAlpha") { shader.setFloatUniform("uAlpha", alpha) }
-        safe("uKind") { shader.setFloatUniform("uKind", kind.toFloat()) }
-        safe("uDark") { shader.setFloatUniform("uDark", if (dark) 1f else 0f) }
-        safe("uParam") { shader.setFloatUniform("uParam", intensity, speed, 0f, 0f) }
-        safe("uColor") { shader.setColorUniform("uColor", color.toArgb()) }
-        safe("uColor2") { shader.setColorUniform("uColor2", color2.toArgb()) }
-    }
-
-    companion object {
-        fun create(): MoodShader? = try {
-            MoodShader(RuntimeShader(SceneShaders.source(SceneMaterial.MOOD)))
-        } catch (e: RuntimeException) {
-            Log.w("SceneVignette", "No compiló el sombreador del tono; uso un degradado.", e)
-            null
         }
     }
 }

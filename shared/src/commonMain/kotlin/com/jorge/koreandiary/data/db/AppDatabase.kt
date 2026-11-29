@@ -26,6 +26,8 @@ import androidx.sqlite.execSQL
         Correction::class,
         Sentence::class,
         PendingWord::class,
+        StudyChange::class,
+        DriveCheckpoint::class,
     ],
     // Al cambiar una entidad (tabla, columna, índice): subir VERSION y agregar
     // AutoMigration(from = N, to = N + 1) en autoMigrations. Sin eso, la app instalada no abre su base.
@@ -38,6 +40,7 @@ import androidx.sqlite.execSQL
         AutoMigration(from = 2, to = 3),
         // 4: page_ink (la tinta sale de pages a su propia tabla).
         AutoMigration(from = 3, to = 4, spec = InkToItsOwnTable::class),
+        AutoMigration(from = 4, to = 5, spec = StudyIdentities::class),
     ],
     // El esquema de cada versión queda en shared/schemas (ver room3 { } en shared/build.gradle.kts) y va al repo.
     exportSchema = true,
@@ -48,13 +51,23 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun studyDao(): StudyDao
     abstract fun memoryDao(): MemoryDao
     abstract fun diaryDao(): DiaryDao
+    abstract fun syncDao(): StudySyncDao
 
     companion object {
         /** Versión del esquema (`PRAGMA user_version`). Una copia más nueva no se puede importar. */
-        const val VERSION = 4
+        const val VERSION = 5
 
         /** Archivo de la base. La copia de seguridad (`backup/`) lo copia y lo reemplaza con este nombre. */
         const val FILE_NAME = "korean_diary.db"
+    }
+}
+
+/** Dos copias de la misma base anterior a Drive obtienen las mismas identidades. */
+class StudyIdentities : AutoMigrationSpec {
+    override suspend fun onPostMigrate(connection: SQLiteConnection) {
+        connection.execSQL("UPDATE pages SET syncId = 'p-' || createdAt || '-' || id || '-' || kind")
+        connection.execSQL("""UPDATE review_events SET syncId = 'r-' || at || '-' || id || '-' || itemType || '-' || itemId ||
+            '-' || kind || '-' || ifnull(rating, 0) || '-' || ifnull(pageId, 0)""")
     }
 }
 

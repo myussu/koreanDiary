@@ -137,8 +137,6 @@ class HandwritingRecognizer {
     }
 }
 
-data class RecognizedLine(val line: Int, val text: String, val alternatives: List<String>)
-
 suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { cont ->
     addOnSuccessListener { cont.resume(it) }
     addOnFailureListener { cont.resumeWithException(it) }

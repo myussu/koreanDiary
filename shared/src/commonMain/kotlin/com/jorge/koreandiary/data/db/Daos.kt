@@ -61,7 +61,7 @@ interface StudyDao {
     @Query("SELECT EXISTS (SELECT 1 FROM words) OR EXISTS (SELECT 1 FROM grammar_points)")
     fun observeHasItems(): Flow<Boolean>
 
-    @Query("SELECT id FROM words")
+    @Query("SELECT id FROM words ORDER BY baseForm")
     suspend fun allWordIds(): List<Long>
 
     @Query("SELECT baseForm FROM words")
@@ -78,7 +78,7 @@ interface StudyDao {
      * detectaste en tus diarios, que ya sabes que usas, y la que elegiste agregar desde el workbook o
      * desde «Para agregar» (estándar).
      */
-    @Query("SELECT id FROM grammar_points WHERE level IN (:levels) OR source IN ('diario', 'laguna', 'workbook', 'estandar')")
+    @Query("SELECT id FROM grammar_points WHERE level IN (:levels) OR source IN ('diario', 'laguna', 'workbook', 'estandar') ORDER BY pattern")
     suspend fun grammarIdsForLevels(levels: List<String>): List<Long>
 
     @Insert

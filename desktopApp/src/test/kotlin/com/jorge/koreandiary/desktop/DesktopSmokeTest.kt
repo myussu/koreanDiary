@@ -1,5 +1,13 @@
 package com.jorge.koreandiary.desktop
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import com.jorge.koreandiary.ink.HandwritingRecognizer
+import com.jorge.koreandiary.settings.SettingsStore
+import com.jorge.koreandiary.data.db.PageKind
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
@@ -65,7 +73,8 @@ class DesktopSmokeTest {
         val phoneDb = File(DesktopPaths.dataDir, "celular/${AppDatabase.FILE_NAME}").apply { parentFile.mkdirs() }
         seed(phoneDb)
         val zip = File(DesktopPaths.dataDir, "copia.zip")
-        writeBackup(zip, phoneDb, mapOf("files/workbook/s1/session.json" to "{}"))
+        val settings = BackupFormat.encodeSettings(mapOf("level" to "2B", "profile" to "Lima", "lineRatio" to 0.14f, "grammarLevels" to "base,2B"))
+        writeBackup(zip, phoneDb, mapOf("files/workbook/s1/session.json" to "{}", BackupFormat.SETTINGS to settings.toString()))
 
         val result = BackupImporter.prepare(zip)
         assertEquals(1, result.pages)
@@ -80,6 +89,10 @@ class DesktopSmokeTest {
         } finally {
             db.close()
         }
+        val prefs = SettingsStore().state.value
+        assertEquals("2B", prefs.level)
+        assertEquals("base,2B", prefs.grammarLevels)
+        assertEquals(0.14f, prefs.lineRatio, 0.0001f)
         assertTrue(File(DesktopPaths.files, "workbook/s1/session.json").isFile)
         assertTrue("La carpeta de preparación queda limpia", !DesktopPaths.staging.exists())
     }
@@ -98,6 +111,15 @@ class DesktopSmokeTest {
         } catch (e: BackupException) {
             assertTrue(e.message!!.contains("no es una copia"))
         }
+    }
+
+    @Test
+    fun ajustesOfreceConectarDriveEnUnaPcNueva() = runComposeUiTest {
+        setContent { KoreanDiaryTheme(false) { DiaryApp(chooseZip = { null }) } }
+        onNodeWithText("Ajustes").performClick()
+        onNodeWithText("Conectar con Google").assertExists()
+        onNodeWithText("Sincronización con Google Drive").assertExists()
+        screenshot("sincronizacion-drive")
     }
 
     @Test
@@ -134,7 +156,7 @@ class DesktopSmokeTest {
                 waitUntil(timeoutMillis = 15_000) { onAllNodesWithText("DIARIO").fetchSemanticsNodes().isEmpty() }
                 // El campo también contiene «racha»: se busca la línea por su texto propio.
                 onNodeWithText("Cuenta para la racha", substring = true).assertExists()
-                onAllNodesWithText("solo en celular").fetchSemanticsNodes().let { assertTrue(it.isNotEmpty()) }
+                assertTrue(onAllNodesWithText("solo en celular").fetchSemanticsNodes().isEmpty())
                 waitForIdle()
                 screenshot("funciones-busqueda")
 
@@ -147,11 +169,146 @@ class DesktopSmokeTest {
         }
     }
 
+    @Test
+    fun escribeUnaPaginaYReabreLaTinta() {
+        runComposeUiTest {
+            mainClock.autoAdvance = false
+            setContent { KoreanDiaryTheme(false) { DiaryApp { null } } }
+            onNodeWithText("Nueva página").performClick()
+            waitForText("Teclado")
+            onNodeWithTag("hoja").performTouchInput { swipe(Offset(30f, 35f), Offset(140f, 60f), 200) }
+            onNodeWithText("Deshacer").performClick()
+            onNodeWithText("Rehacer").performClick()
+            mainClock.advanceTimeBy(600)
+            onNodeWithText("‹ Diario").performClick()
+            waitForText("Sin texto todavía")
+            onNodeWithText("Sin texto todavía").performClick()
+            waitForText("Abrir página")
+            onNodeWithText("Abrir página").performClick()
+            waitForText("Teclado")
+            onNodeWithText("Teclado").performClick()
+            waitForText("Escribir con el teclado")
+            onNode(hasSetTextAction()).performTextInput(text)
+            waitForText("Guardar borrador")
+            onNodeWithText("Guardar borrador").performClick()
+            waitUntil(timeoutMillis = 15_000) {
+                mainClock.advanceTimeBy(32)
+                onAllNodesWithText("Escribir con el teclado").fetchSemanticsNodes().isEmpty()
+            }
+            mainClock.advanceTimeBy(600)
+            onNodeWithText("‹ Diario").performClick()
+            waitForText(text)
+        }
+        val db = openDatabase()
+        try {
+            runBlocking {
+                assertEquals(text, db.diaryDao().page(1)?.confirmedText)
+                assertTrue(InkSerializer.fromJson(db.diaryDao().ink(1), 1000f).isNotEmpty())
+            }
+        } finally { db.close() }
+    }
+
+    @Test
+    fun creaUnaEscenaLaRevisaYAbreElCatalogo() {
+        SettingsStore().update { it.copy(fixedAi = true) }
+        runComposeUiTest {
+            mainClock.autoAdvance = false
+            setContent { KoreanDiaryTheme(false) { DiaryApp { null } } }
+            onNodeWithText("Escenas").performClick()
+            waitForText("Nueva escena")
+            onNodeWithText("Nueva escena").performClick()
+            waitForText("Teclado")
+            onNodeWithText("Teclado").performClick()
+            waitForText("Escribir con el teclado")
+            onNode(hasSetTextAction()).performTextInput("어제 친구을 만나요. 공원에 갔어요.")
+            waitForText("Revisar texto")
+            onNodeWithText("Revisar texto").performClick()
+            waitForText("Gemini")
+            onNodeWithText("Gemini").performClick()
+            waitForText("Revisada ✓")
+            mainClock.advanceTimeBy(600)
+            screenshot("escena-revisada")
+            onNodeWithText("‹ Escenas").performClick()
+            waitForText("Dibujos")
+            onNodeWithText("Dibujos").performClick()
+            waitForText("Dibujos de la escena")
+            screenshot("escena-dibujos")
+        }
+        val db = openDatabase()
+        try {
+            runBlocking {
+                val page = db.diaryDao().page(1)!!
+                assertEquals(PageKind.SCENE, page.kind)
+                assertEquals(PageStatus.REVIEWED, page.status)
+                assertTrue(page.suggestedItems.isNotBlank())
+            }
+        } finally { db.close() }
+    }
+
+    @Test
+    fun revisaSinClavePegandoLaRespuestaDeUnChat() {
+        runComposeUiTest {
+            mainClock.autoAdvance = false
+            setContent { KoreanDiaryTheme(false) { DiaryApp { null } } }
+            onNodeWithText("Nueva página").performClick()
+            waitForText("Teclado")
+            onNodeWithText("Teclado").performClick()
+            waitForText("Escribir con el teclado")
+            onNode(hasSetTextAction()).performTextInput(text)
+            mainClock.advanceTimeBy(100)
+            onNodeWithText("Revisar texto").performClick()
+            waitForText("Compartir con un chat")
+            onNodeWithText("Compartir con un chat").performClick()
+            waitForText("Continuar")
+            onNodeWithText("Abrir Claude").assertExists()
+            onNodeWithText("Continuar").performClick()
+            waitForText("Pega la respuesta del chat")
+            mainClock.advanceTimeBy(600)
+            val response = """{"oraciones":[{"n":1,"texto":"오늘은 친구를 만났어요","tiempo":"pasado"}],"correcciones":[],"usados":[],"mejoras":[]}"""
+            onNode(hasSetTextAction()).performTextInput(response)
+            mainClock.advanceTimeBy(100)
+            onNodeWithText("Procesar").performClick()
+            waitForText("Revisada ✓")
+        }
+    }
+
+    @Test
+    fun conectaElLapizAlLienzoDeEstaVentana() {
+        org.junit.Assume.assumeTrue(System.getProperty("os.name").startsWith("Windows"))
+        var attached = false
+        java.awt.EventQueue.invokeAndWait {
+            val frame = java.awt.Frame()
+            try {
+                frame.add(java.awt.Canvas())
+                frame.pack()
+                attached = com.jorge.koreandiary.ink.WindowsPen.attach(frame)
+            } finally { frame.dispose() }
+        }
+        assertTrue("El puente de presión debe conectarse al lienzo de Windows", attached)
+    }
+
+    @Test
+    fun reconoceTintaConWindowsCuandoElIdiomaEstaInstalado() = runBlocking {
+        org.junit.Assume.assumeTrue(System.getProperty("os.name").startsWith("Windows"))
+        val recognizer = HandwritingRecognizer()
+        org.junit.Assume.assumeTrue(recognizer.isModelDownloaded())
+        val strokes = listOf(circle(75f, 42f, 18f, 0), line(50f, 85f, 100f, 85f, 550), line(75f, 85f, 75f, 106f, 700))
+        val result = recognizer.recognizeLines(strokes, 155f, 1000f)
+        assertTrue(result.any { it.line == 0 && it.text.any { c -> c in '가'..'힣' } })
+    }
+
+    private fun androidx.compose.ui.test.ComposeUiTest.waitForText(label: String) {
+        waitUntil(timeoutMillis = 20_000) {
+            mainClock.advanceTimeBy(32)
+            onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
     // ---------- Ayudas ----------
 
     private fun androidx.compose.ui.test.ComposeUiTest.screenshot(name: String) {
         val dir = File(System.getProperty("koreandiary.screens") ?: "build/screens").apply { mkdirs() }
-        val image = onRoot().captureToImage().toAwtImage()
+        val image = onAllNodes(isRoot())[0].captureToImage().toAwtImage()
         ImageIO.write(image, "png", File(dir, "$name.png"))
     }
 

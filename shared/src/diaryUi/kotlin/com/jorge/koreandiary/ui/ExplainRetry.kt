@@ -8,11 +8,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.jorge.koreandiary.KoreanDiaryApp
 
 /**
  * Cuando falla la IA de las explicaciones (saturada, sin cuota, sin acceso al modelo): «Reintentar»
@@ -23,7 +21,7 @@ import com.jorge.koreandiary.KoreanDiaryApp
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExplainRetryRow(onRetry: () -> Unit, modifier: Modifier = Modifier) {
-    val container = (LocalContext.current.applicationContext as KoreanDiaryApp).container
+    val container = currentDiaryContainer()
     val override by container.explainOverride.collectAsStateWithLifecycle()
     val settings by container.settings.state.collectAsStateWithLifecycle()
     val alternative = remember(override, settings) { container.explainAlternative() }

@@ -109,6 +109,8 @@ data class ReviewEvent(
     /** Calificación FSRS 1–4, o null si el evento no cuenta como repaso. */
     val rating: Int?,
     val pageId: Long?,
+    @ColumnInfo(defaultValue = "''") val syncId: String = java.util.UUID.randomUUID().toString(),
+    val originPage: String? = null,
 )
 
 @Entity(tableName = "entries", indices = [Index(value = ["date"], unique = true)])
@@ -160,6 +162,7 @@ data class DiaryPage(
     val kind: String = PageKind.DIARY,
     /** Solo escenas: `scene.SceneData` en JSON (gramáticas nuevas, ideas dichas). Versión 3 del esquema. */
     val sceneJson: String? = null,
+    @ColumnInfo(defaultValue = "''") val syncId: String = java.util.UUID.randomUUID().toString(),
 )
 
 /**

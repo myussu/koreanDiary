@@ -76,6 +76,7 @@ enum class SettingsGroup(val label: String) {
     SCENES("Escenas"),
     TALK("Hablar y escuchar"),
     BACKUP("Copia y actualizaciones"),
+    SYNC("Sincronización"),
 }
 
 /**
@@ -96,8 +97,8 @@ fun SettingsScreen(
     val scroll = rememberScrollState()
     LaunchedEffect(group) { scroll.scrollTo(0) }
     var profile by remember { mutableStateOf(s.profile) }
-    var level by remember { mutableStateOf(s.level) }
-    var grammarLevels by remember { mutableStateOf(s.grammarLevels) }
+    var level by remember(s.level) { mutableStateOf(s.level) }
+    var grammarLevels by remember(s.grammarLevels) { mutableStateOf(s.grammarLevels) }
     var model by remember { mutableStateOf(s.geminiModel) }
     var limit by remember { mutableStateOf(s.geminiDailyLimit.toString()) }
     var azureEndpoint by remember { mutableStateOf(s.azureEndpoint) }
@@ -131,7 +132,8 @@ fun SettingsScreen(
     }
 
     // Guardar también al salir con el gesto o botón "atrás" del sistema, no solo con los botones.
-    DisposableEffect(Unit) { onDispose { save() } }
+    val saveLatest by androidx.compose.runtime.rememberUpdatedState { save() }
+    DisposableEffect(Unit) { onDispose { saveLatest() } }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -531,6 +533,7 @@ fun SettingsScreen(
                 }
             }
 
+            if (group == SettingsGroup.SYNC) com.jorge.koreandiary.sync.AndroidDrivePanel(container)
             if (group == SettingsGroup.BACKUP) {
                 Section("Copia de seguridad") {
                     BackupSettings(container, beforeExport = ::save)

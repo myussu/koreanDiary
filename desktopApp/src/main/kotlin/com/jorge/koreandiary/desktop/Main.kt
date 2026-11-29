@@ -1,5 +1,6 @@
 package com.jorge.koreandiary.desktop
 
+import androidx.compose.runtime.*
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -13,9 +14,14 @@ import java.io.File
 
 fun main() = application {
     val state = rememberWindowState(width = 1200.dp, height = 820.dp)
-    Window(onCloseRequest = ::exitApplication, title = "Korean Diary", state = state) {
+    var closing by remember { mutableStateOf(false) }
+    Window(onCloseRequest = { closing = true }, title = "Korean Diary", state = state) {
+        LaunchedEffect(window) {
+            withFrameNanos { }
+            com.jorge.koreandiary.ink.WindowsPen.attach(window)
+        }
         KoreanDiaryTheme(dark = isSystemInDarkTheme()) {
-            DiaryApp(chooseZip = { chooseZip(window) })
+            DiaryApp(closing = closing, onClosed = ::exitApplication, chooseZip = { chooseZip(window) })
         }
     }
 }
