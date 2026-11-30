@@ -160,6 +160,7 @@ agrega el detalle del aviso o el logcat.
 ### Estudio
 
 - [ ] «Importar» con un TXT de gramática (`Unit 1: V-고 싶다 | A/V-(으)니까`): entra a «Gramática».
+- [ ] «Importar» › «Leer respuesta» con un JSON copiado de un chat con barras de Markdown (`{ "palabras": \[ { "forma_base": "가다", "tipo": "verbo" } \], "gramatica": \[\] }`): lo lee igual. Uno roto de verdad avisa en una o dos líneas («JSON inválido: … (carácter N, cerca de «…»)»), sin repetir el texto entero.
 - [ ] Pestañas Resumen, Vocabulario, Gramática, Por revisar y Para agregar.
 - [ ] Diccionario: revisar una página (respuestas fijas) agrega a la lista las palabras que existen (con significado del diccionario) y manda a «Por revisar» las que no. Importar una lista con una palabra inventada dice «… no están en el diccionario: quedaron en «Por revisar».». Ajustes › General › Fuentes nombra el 한국어기초사전.
 - [ ] Tocar un ítem de la lista abre su memoria, tus oraciones y lo que te corrigieron.
