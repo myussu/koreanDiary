@@ -28,6 +28,8 @@ import com.jorge.koreandiary.progress.VocabTest
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.test.ComposeUiTest
+import kotlin.time.Duration.Companion.minutes
 import com.jorge.koreandiary.backup.BackupException
 import com.jorge.koreandiary.backup.BackupFormat
 import com.jorge.koreandiary.backup.BackupManifest
@@ -130,7 +132,7 @@ class DesktopSmokeTest {
     }
 
     @Test
-    fun ajustesOfreceConectarDriveEnUnaPcNueva() = runComposeUiTest {
+    fun ajustesOfreceConectarDriveEnUnaPcNueva() = uiTest {
         setContent { KoreanDiaryTheme(false) { DiaryApp(chooseZip = { null }) } }
         onNodeWithText("Ajustes").performClick()
         onNodeWithText("Conectar con Google").assertExists()
@@ -159,7 +161,7 @@ class DesktopSmokeTest {
         val toolkit = Toolkit.getDefaultToolkit()
         toolkit.addAWTEventListener(listener, AWTEvent.WINDOW_EVENT_MASK)
         try {
-            runComposeUiTest {
+            uiTest {
                 setContent { KoreanDiaryTheme(false) { DiaryApp(chooseZip = { null }) } }
                 onNodeWithText("Ajustes").performClick()
                 repeat(2) { before ->
@@ -180,7 +182,7 @@ class DesktopSmokeTest {
     fun ventanaConUnaPagina() {
         seed(DesktopPaths.database)
         for (dark in listOf(false, true)) {
-            runComposeUiTest {
+            uiTest {
                 setContent { KoreanDiaryTheme(dark = dark) { DiaryApp(chooseZip = { null }) } }
                 waitUntil(timeoutMillis = 15_000) { onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
                 onAllNodesWithText(text)[0].performClick()
@@ -196,14 +198,14 @@ class DesktopSmokeTest {
     @Test
     fun listaDeFunciones() {
         for (dark in listOf(false, true)) {
-            runComposeUiTest {
+            uiTest {
                 setContent { KoreanDiaryTheme(dark = dark) { DiaryApp(chooseZip = { null }) } }
                 onNodeWithContentDescription("Qué puede hacer la app").performClick()
                 waitUntil(timeoutMillis = 15_000) { onAllNodesWithText("Qué puede hacer la app").fetchSemanticsNodes().isNotEmpty() }
                 onNodeWithText("En la PC funcionan ${Features.countOn(Platform.DESKTOP)} de ${Features.total}", substring = true).assertExists()
                 waitForIdle()
                 screenshot(if (dark) "funciones-oscuro" else "funciones-claro")
-                if (dark) return@runComposeUiTest
+                if (dark) return@uiTest
 
                 onNode(hasSetTextAction()).performTextInput("escenas racha")
                 waitUntil(timeoutMillis = 15_000) { onAllNodesWithText("ESCENAS").fetchSemanticsNodes().isNotEmpty() }
@@ -225,7 +227,7 @@ class DesktopSmokeTest {
 
     @Test
     fun escribeUnaPaginaYReabreLaTinta() {
-        runComposeUiTest {
+        uiTest {
             mainClock.autoAdvance = false
             setContent { KoreanDiaryTheme(false) { DiaryApp { null } } }
             onNodeWithText("Nueva página").performClick()
@@ -265,7 +267,7 @@ class DesktopSmokeTest {
     @Test
     fun creaUnaEscenaLaRevisaYAbreElCatalogo() {
         SettingsStore().update { it.copy(fixedAi = true) }
-        runComposeUiTest {
+        uiTest {
             mainClock.autoAdvance = false
             setContent { KoreanDiaryTheme(false) { DiaryApp { null } } }
             onNodeWithText("Escenas").performClick()
@@ -301,7 +303,7 @@ class DesktopSmokeTest {
 
     @Test
     fun revisaSinClavePegandoLaRespuestaDeUnChat() {
-        runComposeUiTest {
+        uiTest {
             mainClock.autoAdvance = false
             setContent { KoreanDiaryTheme(false) { DiaryApp { null } } }
             onNodeWithText("Nueva página").performClick()
@@ -342,7 +344,7 @@ class DesktopSmokeTest {
                 }
             } finally { db.close() }
         }
-        runComposeUiTest {
+        uiTest {
             // Con el reloj automático (no como en las pruebas de la hoja): performScrollTo() desplaza con una
             // animación y, con el reloj detenido, no termina nunca.
             setContent { KoreanDiaryTheme(false) { DiaryApp { null } } }
@@ -467,7 +469,7 @@ class DesktopSmokeTest {
                 runBlocking { db.studyDao().insertWord(Word(baseForm = "우유", type = "sustantivo", meaning = "leche", source = "import")) }
             } finally { db.close() }
         }
-        runComposeUiTest {
+        uiTest {
             setContent { KoreanDiaryTheme(false) { DiaryApp { null } } }
             waitForText("Estudio")
             onNodeWithText("Estudio").performClick()
@@ -517,6 +519,14 @@ class DesktopSmokeTest {
         val result = recognizer.recognizeLines(strokes, 155f, 1000f)
         assertTrue(result.any { it.line == 0 && it.text.any { c -> c in '가'..'힣' } })
     }
+
+    /**
+     * Una prueba de la ventana, con más tiempo que el minuto de fábrica de [runComposeUiTest]. La de
+     * Escenas dibuja la escena viva cuadro por cuadro en software (unos 44 s en una PC de escritorio) y
+     * en Actions la primera paga además el arranque en frío: el 2026-11-30 pasó el minuto en un ejecutor
+     * lento con el mismo código que antes había pasado en 25 s.
+     */
+    private fun uiTest(block: suspend ComposeUiTest.() -> Unit) = runComposeUiTest(testTimeout = 5.minutes, block = block)
 
     private fun androidx.compose.ui.test.ComposeUiTest.waitForText(label: String, substring: Boolean = false) {
         waitUntil(timeoutMillis = 20_000) {
