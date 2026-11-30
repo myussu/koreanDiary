@@ -16,6 +16,8 @@
     <!-- Recordatorio diario -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Mandar las tarjetas del workbook a AnkiDroid (su proveedor de notas, mazos y audio) -->
+    <uses-permission android:name="com.ichi2.anki.permission.READ_WRITE_DATABASE" />
 
     <!-- Android 11+: ver el reconocimiento de voz y la voz del sistema (práctica de correcciones) -->
     <queries>
@@ -25,6 +27,8 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <!-- AnkiDroid: las tarjetas del workbook y «Sincronizar AnkiDroid» -->
+        <package android:name="com.ichi2.anki" />
     </queries>
 
     <!--

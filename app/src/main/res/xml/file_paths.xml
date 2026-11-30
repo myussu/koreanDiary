@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="shared" path="shared/" />
+    <!-- El audio de las tarjetas de Anki: AnkiDroid lo copia a su colección desde aquí. -->
+    <cache-path name="anki_audio" path="anki_audio/" />
     <!-- Fotos del workbook: la cámara escribe aquí y se comparten con un chat desde aquí. -->
     <files-path name="workbook_photos" path="workbook_photos/" />
     <!-- Fotos de versiones anteriores, que aún no se mudaron a workbook_photos/. -->

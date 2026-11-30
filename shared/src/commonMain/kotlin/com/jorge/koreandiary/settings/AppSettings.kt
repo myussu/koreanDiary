@@ -84,6 +84,10 @@ data class AppSettings(
     val reminderMinute: Int = 0,
     /** Última gramática de la lección elegida en el workbook ("" = que la IA la detecte). */
     val lessonGrammar: String = "",
+    /** Mazo de Anki para las palabras del workbook; "" = `Coreano::<nivel>::Words`, como los mazos de Jorge. */
+    val ankiWordDeck: String = "",
+    /** Mazo de Anki para las oraciones; "" = `Coreano::<nivel>::Sentences`. */
+    val ankiSentenceDeck: String = "",
     /** Conversación: modelo de la Live API de Gemini (usa la misma clave que Gemini). */
     val voiceModel: String = "gemini-3.8-live",
     /** Voz prediseñada de Gemini (Kore, Puck, Charon...). */
@@ -131,6 +135,12 @@ data class AppSettings(
     }
 
     val grammarLevelList get() = grammarLevels.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** El mazo de Anki de las palabras ([words]) o de las oraciones: el elegido o el de tu nivel. */
+    fun ankiDeck(words: Boolean): String =
+        (if (words) ankiWordDeck else ankiSentenceDeck).trim().ifEmpty {
+            "Coreano::" + level.trim().ifEmpty { "3A" } + if (words) "::Words" else "::Sentences"
+        }
 
     /** Nivel 1–6 del estándar del 국립국어원 a partir del nivel del libro ("3A" → 3). */
     val standardLevel: Int get() = level.firstOrNull { it.isDigit() }?.digitToInt()?.coerceIn(1, 6) ?: 3

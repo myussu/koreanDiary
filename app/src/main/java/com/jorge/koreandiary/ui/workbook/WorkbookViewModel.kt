@@ -13,6 +13,10 @@ import com.jorge.koreandiary.ai.ShareFlow
 import com.jorge.koreandiary.ai.WorkbookHints
 import com.jorge.koreandiary.ai.WorkbookParser
 import com.jorge.koreandiary.ai.WorkbookReview
+import com.jorge.koreandiary.anki.AnkiMiner
+import com.jorge.koreandiary.anki.SentenceProposal
+import com.jorge.koreandiary.anki.WordProposal
+import com.jorge.koreandiary.anki.WorkbookCards
 import com.jorge.koreandiary.data.ItemSource
 import com.jorge.koreandiary.data.db.GrammarPoint
 import com.jorge.koreandiary.settings.ProviderId
@@ -29,6 +33,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.YearMonth
 
 /** Paso del workbook: pistas de la página o revisión de lo escrito. */
 enum class WorkbookStage { HINTS, REVIEW }
@@ -50,7 +55,34 @@ data class WorkbookUiState(
     val focus: String? = null,
     /** Tu lista de gramática, para el buscador del selector. */
     val myGrammar: List<GrammarPoint> = emptyList(),
+    /** Las tarjetas de la página para Anki. */
+    val anki: AnkiState = AnkiState(),
 )
+
+/** Las tarjetas para Anki de una página: qué se propone, qué está marcado y qué ya tiene Anki. */
+data class AnkiState(
+    /** Ya se armaron (con las pistas; las respuestas entran cuando se revisan). */
+    val ready: Boolean = false,
+    val installed: Boolean = false,
+    val permitted: Boolean = false,
+    val words: List<WordProposal> = emptyList(),
+    val sentences: List<SentenceProposal> = emptyList(),
+    /** Marcadas para mandar ([WorkbookCards.key]). */
+    val selected: Set<String> = emptySet(),
+    /** Las que ya están en Anki: de antes o mandadas desde esta página. */
+    val inAnki: Set<String> = emptySet(),
+    val wordDeck: String = "",
+    val sentenceDeck: String = "",
+    /** Mandando: en qué va. */
+    val sending: String? = null,
+    /** Se mandó algo en esta visita: se ofrece sincronizar AnkiDroid. */
+    val sent: Boolean = false,
+    /** Tipos de nota de Maru que AnkiDroid no tiene: se pregunta antes de crearlos. */
+    val missingTypes: List<String> = emptyList(),
+) {
+    /** Marcadas y que todavía no están en Anki. */
+    val toSend: Int get() = selected.count { it !in inAnki }
+}
 
 class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long) : ViewModel() {
 
@@ -88,6 +120,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 )
             }
             hints?.let { refreshPageGrammar(it) }
+            refreshAnki()
         }
     }
 
@@ -164,6 +197,8 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
     fun setProvider(id: String) = _state.update { it.copy(provider = id) }
 
     fun dismissMessage() = _state.update { it.copy(message = null) }
+
+    fun showMessage(text: String) = _state.update { it.copy(message = text) }
 
     /** Foto de la cámara o la galería. Al guardarla, se pide el paso correspondiente. */
     fun onPhoto(stage: WorkbookStage, source: Uri) {
@@ -298,6 +333,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                     it.copy(session = updated, hints = hints, busy = null, message = "$exercisesNote$vocabNote$grammarNote")
                 }
                 refreshPageGrammar(hints)
+                refreshAnki()
             }
             WorkbookStage.REVIEW -> {
                 val review = WorkbookParser.parseReview(raw)
@@ -323,6 +359,142 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 val ok = review.items.count { it.status == com.jorge.koreandiary.ai.ReviewStatus.OK }
                 _state.update {
                     it.copy(session = updated, review = review, busy = null, message = "$ok de ${review.items.size} respuestas bien.$fsrsNote")
+                }
+                refreshAnki()
+            }
+        }
+    }
+
+    // ---------- Tarjetas para Anki ----------
+
+    private val miner = AnkiMiner(c)
+    private var ankiJob: Job? = null
+
+    /**
+     * Arma las tarjetas de la página sin pedir nada a la IA: con lo que trajeron las pistas y la revisión, el
+     * diccionario y el analizador. Marca las que ya están en Anki y preselecciona el resto según su origen.
+     */
+    private fun refreshAnki() {
+        val st = _state.value
+        val hints = st.hints ?: return
+        val session = st.session ?: return
+        ankiJob?.cancel()
+        ankiJob = viewModelScope.launch {
+            // Sin AnkiDroid no se arma nada: armarlas carga el analizador (Kiwi) en cada página.
+            if (!withContext(Dispatchers.IO) { miner.droid.installed() }) {
+                _state.update { it.copy(anki = AnkiState(ready = true, installed = false)) }
+                return@launch
+            }
+            val settings = c.settings.state.value
+            val source = WorkbookCards.source(settings.level, hints.unit)
+            val month = YearMonth.now().toString()
+            val analyzer = c.kiwi.analyzer()
+            val (words, sentences) = withContext(Dispatchers.Default) {
+                WorkbookCards.words(hints, c.dictionary, c.catalog, analyzer, source, month) to
+                    WorkbookCards.sentences(hints, st.review, session.focus, c.dictionary, analyzer, source, month)
+            }
+            val permitted = miner.droid.permitted()
+            val inAnki = session.ankiSent + miner.alreadyInAnki(words.map { it.card }, sentences.map { it.card })
+            val keys = words.map { WorkbookCards.key(it.card) } + sentences.map { WorkbookCards.key(it.card) }
+            val preselected = words.filter { it.preselected }.map { WorkbookCards.key(it.card) } +
+                sentences.filter { it.preselected }.map { WorkbookCards.key(it.card) }
+            _state.update { s ->
+                // Lo que ya marcaste o desmarcaste se respeta; lo nuevo (las respuestas recién revisadas) llega con su marca.
+                val before = s.anki.words.map { WorkbookCards.key(it.card) } + s.anki.sentences.map { WorkbookCards.key(it.card) }
+                val kept = s.anki.selected.filter { it in keys }
+                val fresh = preselected.filter { it !in before }
+                s.copy(
+                    anki = s.anki.copy(
+                        ready = true,
+                        installed = true,
+                        permitted = permitted,
+                        words = words,
+                        sentences = sentences,
+                        selected = (if (s.anki.ready) kept + fresh else preselected).toSet() - inAnki,
+                        inAnki = inAnki,
+                        wordDeck = settings.ankiDeck(words = true),
+                        sentenceDeck = settings.ankiDeck(words = false),
+                    )
+                )
+            }
+        }
+    }
+
+    fun toggleAnki(key: String) = _state.update { st ->
+        val a = st.anki
+        if (key in a.inAnki || a.sending != null) st
+        else st.copy(anki = a.copy(selected = if (key in a.selected) a.selected - key else a.selected + key))
+    }
+
+    /** Respuesta al pedido del permiso de AnkiDroid. */
+    fun onAnkiPermission(granted: Boolean) {
+        if (granted) {
+            refreshAnki()
+        } else {
+            _state.update {
+                it.copy(message = "Sin ese permiso la app no puede escribir en AnkiDroid. Si lo negaste dos veces, dalo en los ajustes de Android: Apps › esta app › Permisos.")
+            }
+        }
+    }
+
+    /** Los mazos de Anki. Vacío o igual al de tu nivel = el de tu nivel (sigue a tu nivel si lo cambias). */
+    fun setAnkiDecks(words: String, sentences: String) {
+        c.settings.update { s ->
+            val base = s.copy(ankiWordDeck = "", ankiSentenceDeck = "")
+            val w = words.trim().trim(':').trim()
+            val t = sentences.trim().trim(':').trim()
+            s.copy(
+                ankiWordDeck = if (w.isEmpty() || w == base.ankiDeck(words = true)) "" else w,
+                ankiSentenceDeck = if (t.isEmpty() || t == base.ankiDeck(words = false)) "" else t,
+            )
+        }
+        val s = c.settings.state.value
+        _state.update { it.copy(anki = it.anki.copy(wordDeck = s.ankiDeck(words = true), sentenceDeck = s.ankiDeck(words = false))) }
+    }
+
+    fun dismissMissingTypes() = _state.update { it.copy(anki = it.anki.copy(missingTypes = emptyList())) }
+
+    /** Manda lo marcado. [createMissing]: crear los tipos de nota de Maru si AnkiDroid no los tiene. */
+    fun sendToAnki(createMissing: Boolean = false) {
+        val a = _state.value.anki
+        if (a.sending != null) return
+        val words = a.words.map { it.card }.filter { WorkbookCards.key(it).let { k -> k in a.selected && k !in a.inAnki } }
+        val sentences = a.sentences.map { it.card }.filter { WorkbookCards.key(it).let { k -> k in a.selected && k !in a.inAnki } }
+        if (words.isEmpty() && sentences.isEmpty()) return
+        viewModelScope.launch {
+            _state.update { it.copy(anki = it.anki.copy(sending = "Preparando…", missingTypes = emptyList()), message = null) }
+            try {
+                val outcome = miner.send(words, sentences, a.wordDeck, a.sentenceDeck, createMissing) { step ->
+                    _state.update { it.copy(anki = it.anki.copy(sending = step)) }
+                }
+                when (outcome) {
+                    is AnkiMiner.Outcome.MissingTypes ->
+                        _state.update { it.copy(anki = it.anki.copy(sending = null, missingTypes = outcome.names)) }
+                    is AnkiMiner.Outcome.Sent -> {
+                        val session = _state.value.session
+                        if (session != null && outcome.keys.isNotEmpty()) {
+                            val updated = session.copy(ankiSent = session.ankiSent + outcome.keys)
+                            saveSession(updated)
+                            _state.update { it.copy(session = updated) }
+                        }
+                        _state.update {
+                            it.copy(
+                                anki = it.anki.copy(
+                                    sending = null,
+                                    sent = it.anki.sent || outcome.words + outcome.sentences > 0,
+                                    inAnki = it.anki.inAnki + outcome.keys,
+                                    selected = it.anki.selected - outcome.keys,
+                                ),
+                                message = outcome.message,
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(anki = it.anki.copy(sending = null), message = "No se pudo mandar a AnkiDroid: ${e.message ?: e.javaClass.simpleName}")
                 }
             }
         }

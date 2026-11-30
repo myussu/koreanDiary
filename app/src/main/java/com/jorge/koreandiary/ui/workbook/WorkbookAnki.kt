@@ -1,0 +1,251 @@
+package com.jorge.koreandiary.ui.workbook
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.jorge.koreandiary.anki.SentenceOrigin
+import com.jorge.koreandiary.anki.SentenceProposal
+import com.jorge.koreandiary.anki.WordProposal
+import com.jorge.koreandiary.anki.WorkbookCards
+import com.jorge.koreandiary.ui.AppButton
+import com.jorge.koreandiary.ui.AppOutlinedButton
+import com.jorge.koreandiary.ui.AppTextButton
+
+/**
+ * «Tarjetas para Anki»: las palabras de la página (con la oración donde aparecen) y las oraciones (tus respuestas
+ * corregidas; las respuestas modelo y los ejemplos de las pistas, si los quieres), en el formato de Maru y con
+ * audio. Se mandan a AnkiDroid, que las sube a AnkiWeb al sincronizar.
+ */
+@Composable
+internal fun AnkiSection(
+    state: AnkiState,
+    reviewed: Boolean,
+    hasExercises: Boolean,
+    /** Pistas leídas antes de las tarjetas: les falta el inglés y las oraciones de las palabras. */
+    staleHints: Boolean,
+    /** Revisión de antes de las tarjetas: las respuestas no traen su traducción. */
+    staleReview: Boolean,
+    enabled: Boolean,
+    onToggle: (String) -> Unit,
+    onRereadHints: () -> Unit,
+    onRereview: () -> Unit,
+    onPermission: () -> Unit,
+    onSend: () -> Unit,
+    onSync: () -> Unit,
+    onDecks: (String, String) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    var editingDecks by rememberSaveable { mutableStateOf(false) }
+    var showHintExamples by rememberSaveable { mutableStateOf(false) }
+    val busy = state.sending != null || !enabled
+    Column(
+        Modifier.fillMaxWidth().border(1.dp, scheme.outlineVariant).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            "Palabras de la página con la oración donde aparecen y oraciones para entender la gramática, " +
+                "en el formato de Maru y con audio. Van a tu AnkiDroid.",
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+        )
+        if (!state.ready) {
+            Text("Armando las tarjetas…", style = MaterialTheme.typography.bodySmall)
+            return@Column
+        }
+        if (!state.installed) {
+            Text(
+                "Instala AnkiDroid en este celular para mandarlas a tu mazo.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            return@Column
+        }
+        if (staleHints || staleReview) {
+            Text(
+                "Esta página se leyó antes de las tarjetas para Anki: le falta el inglés (significados, oraciones de la página y " +
+                    "traducciones). Cada botón es un pedido a la IA con la misma foto.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            // Uno debajo del otro: juntos no caben en un celular angosto.
+            if (staleHints) AppOutlinedButton(onClick = onRereadHints, enabled = !busy) { Text("Pedir pistas otra vez") }
+            if (staleReview) AppOutlinedButton(onClick = onRereview, enabled = !busy) { Text("Revisar otra vez") }
+        }
+
+        // Los mazos: los de tu nivel, o los que elijas.
+        if (editingDecks) {
+            var words by rememberSaveable(state.wordDeck) { mutableStateOf(state.wordDeck) }
+            var sentences by rememberSaveable(state.sentenceDeck) { mutableStateOf(state.sentenceDeck) }
+            OutlinedTextField(words, { words = it }, label = { Text("Mazo de las palabras") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(sentences, { sentences = it }, label = { Text("Mazo de las oraciones") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Text(
+                "Vacío = el de tu nivel. «::» arma submazos, como en Anki.",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AppButton(onClick = { onDecks(words, sentences); editingDecks = false }) { Text("Guardar") }
+                AppTextButton(onClick = { editingDecks = false }) { Text("Cancelar") }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("MAZOS", style = MaterialTheme.typography.labelMedium)
+                    Text(state.wordDeck, style = MaterialTheme.typography.bodySmall)
+                    Text(state.sentenceDeck, style = MaterialTheme.typography.bodySmall)
+                }
+                AppTextButton(onClick = { editingDecks = true }, enabled = !busy) { Text("Cambiar") }
+            }
+        }
+
+        if (state.words.isNotEmpty()) {
+            Text("PALABRAS", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
+            state.words.forEach { p ->
+                val key = WorkbookCards.key(p.card)
+                WordRow(p, checked = key in state.selected, inAnki = key in state.inAnki, enabled = !busy) { onToggle(key) }
+            }
+        }
+
+        val (hintExamples, mainSentences) = state.sentences.partition { it.origin == SentenceOrigin.HINT }
+        if (state.sentences.isNotEmpty()) {
+            Text("ORACIONES", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
+        }
+        mainSentences.forEach { p ->
+            val key = WorkbookCards.key(p.card)
+            SentenceRow(p, checked = key in state.selected, inAnki = key in state.inAnki, enabled = !busy) { onToggle(key) }
+        }
+        if (hasExercises && !reviewed) {
+            Text(
+                "Tus respuestas, ya corregidas, se suman aquí cuando las revises.",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+        if (hintExamples.isNotEmpty()) {
+            AppTextButton(onClick = { showHintExamples = !showHintExamples }) {
+                Text(if (showHintExamples) "Ocultar los ejemplos de las pistas" else "Ejemplos de las pistas (${hintExamples.size})")
+            }
+            // Los marcados se ven aunque la lista esté cerrada: no se manda nada que no se vea.
+            hintExamples.filter { showHintExamples || WorkbookCards.key(it.card) in state.selected }.forEach { p ->
+                val key = WorkbookCards.key(p.card)
+                SentenceRow(p, checked = key in state.selected, inAnki = key in state.inAnki, enabled = !busy) { onToggle(key) }
+            }
+        }
+
+        state.sending?.let {
+            LinearProgressIndicator(Modifier.fillMaxWidth(), color = scheme.primary, trackColor = scheme.surfaceContainerHighest)
+            Text(it, style = MaterialTheme.typography.bodySmall)
+        }
+        if (!state.permitted) {
+            Text(
+                "La app necesita permiso para escribir en AnkiDroid.",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+            AppButton(onClick = onPermission, enabled = !busy) { Text("Permitir acceso a AnkiDroid") }
+        } else {
+            val n = state.toSend
+            AppButton(onClick = onSend, enabled = !busy && n > 0) {
+                Text(
+                    when (n) {
+                        0 -> "Enviar a Anki"
+                        1 -> "Enviar 1 a Anki"
+                        else -> "Enviar $n a Anki"
+                    }
+                )
+            }
+        }
+        if (state.sent) {
+            Text(
+                "Para verlas en la PC, AnkiDroid tiene que sincronizar con AnkiWeb.",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+            AppOutlinedButton(onClick = onSync, enabled = state.sending == null) { Text("Sincronizar AnkiDroid") }
+        }
+    }
+}
+
+@Composable
+private fun WordRow(p: WordProposal, checked: Boolean, inAnki: Boolean, enabled: Boolean, onToggle: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val card = p.card
+    CheckRow(checked = checked || inAnki, enabled = enabled && !inAnki, onToggle = onToggle) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(card.word, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            val tags = listOf(card.pos, card.level).filter { it.isNotBlank() }.joinToString(" · ")
+            if (tags.isNotEmpty()) Text(tags, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+        }
+        val meaning = listOf(card.meaningEn, card.meaningEs).filter { it.isNotBlank() }.joinToString(" · ")
+        if (meaning.isNotEmpty()) Text(meaning, style = MaterialTheme.typography.bodySmall)
+        if (card.sentence.isNotBlank()) Text(highlight(card.sentence, card.surface, scheme.primary), fontSize = 15.sp)
+        if (card.sentence.isNotBlank() && card.translation.isNotBlank()) {
+            Text(card.translation, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
+        if (inAnki) Text("ya en Anki", style = MaterialTheme.typography.labelSmall, color = scheme.secondary)
+    }
+}
+
+@Composable
+private fun SentenceRow(p: SentenceProposal, checked: Boolean, inAnki: Boolean, enabled: Boolean, onToggle: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    CheckRow(checked = checked || inAnki, enabled = enabled && !inAnki, onToggle = onToggle) {
+        Text(p.card.sentence, fontSize = 16.sp)
+        if (p.card.translation.isNotBlank()) {
+            Text(p.card.translation, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
+        Text(
+            p.origin.label + if (inAnki) " · ya en Anki" else "",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (inAnki) scheme.secondary else scheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun CheckRow(checked: Boolean, enabled: Boolean, onToggle: () -> Unit, content: @Composable () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox) { onToggle() }
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
+        Column(Modifier.weight(1f).padding(start = 8.dp)) { content() }
+    }
+}
+
+/** La oración con la palabra resaltada, como queda en la tarjeta. */
+private fun highlight(sentence: String, surface: String, color: Color): AnnotatedString = buildAnnotatedString {
+    val at = if (surface.isBlank()) -1 else sentence.indexOf(surface)
+    if (at < 0) {
+        append(sentence)
+        return@buildAnnotatedString
+    }
+    append(sentence.substring(0, at))
+    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = color)) { append(surface) }
+    append(sentence.substring(at + surface.length))
+}

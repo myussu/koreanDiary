@@ -1,5 +1,6 @@
 package com.jorge.koreandiary.ui.workbook
 
+import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.BitmapFactory
@@ -67,6 +68,8 @@ import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.ai.ReviewStatus
 import com.jorge.koreandiary.ai.WorkbookExercise
 import com.jorge.koreandiary.ai.WorkbookReviewItem
+import com.jorge.koreandiary.anki.AnkiDroid
+import com.jorge.koreandiary.anki.WorkbookCards
 import com.jorge.koreandiary.ui.AppButton
 import com.jorge.koreandiary.ui.AppOutlinedButton
 import com.jorge.koreandiary.ui.AppTag
@@ -145,6 +148,37 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
     fun pickPhoto(stage: WorkbookStage) {
         pendingStage = stage
         gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+    val ankiPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        vm.onAnkiPermission(granted)
+    }
+    fun syncAnki() {
+        try {
+            context.startActivity(AnkiDroid.syncIntent())
+        } catch (e: ActivityNotFoundException) {
+            vm.showMessage("No se pudo abrir AnkiDroid para sincronizar. Ábrelo y sincroniza desde ahí.")
+        }
+    }
+
+    if (state.anki.missingTypes.isNotEmpty()) {
+        val names = state.anki.missingTypes.joinToString(" ni ") { "«$it»" }
+        AlertDialog(
+            onDismissRequest = vm::dismissMissingTypes,
+            title = { Text("Falta el formato de Maru en AnkiDroid") },
+            text = {
+                Text(
+                    "AnkiDroid no tiene $names. Si lo usas en la PC con Maru, sincroniza AnkiDroid para que llegue y vuelve a enviar: " +
+                        "así no queda repetido. Si nunca lo usaste, se crea aquí igual al de Maru."
+                )
+            },
+            confirmButton = { AppButton(onClick = { vm.sendToAnki(createMissing = true) }) { Text("Crearlo y enviar") } },
+            dismissButton = {
+                Row {
+                    AppTextButton(onClick = { vm.dismissMissingTypes(); syncAnki() }) { Text("Sincronizar") }
+                    AppTextButton(onClick = vm::dismissMissingTypes) { Text("Cancelar") }
+                }
+            },
+        )
     }
 
     if (confirmDelete) {
@@ -264,6 +298,25 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                 state.review?.items?.filter { it.number !in hints.exercises.map { e -> e.number } }?.forEach { item ->
                     Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { ReviewBlock(item) } }
                 }
+            }
+
+            if (hints.vocab.isNotEmpty() || hints.exercises.isNotEmpty()) {
+                StepHeader("Tarjetas para Anki")
+                AnkiSection(
+                    state = state.anki,
+                    reviewed = state.review != null,
+                    hasExercises = hints.exercises.isNotEmpty(),
+                    staleHints = WorkbookCards.hintsLackCardData(hints),
+                    staleReview = WorkbookCards.reviewLacksCardData(state.review),
+                    enabled = state.busy == null,
+                    onToggle = vm::toggleAnki,
+                    onRereadHints = { vm.request(WorkbookStage.HINTS) },
+                    onRereview = { vm.request(WorkbookStage.REVIEW) },
+                    onPermission = { ankiPermission.launch(AnkiDroid.PERMISSION) },
+                    onSend = { vm.sendToAnki() },
+                    onSync = ::syncAnki,
+                    onDecks = vm::setAnkiDecks,
+                )
             }
         }
         Spacer(Modifier.height(16.dp))

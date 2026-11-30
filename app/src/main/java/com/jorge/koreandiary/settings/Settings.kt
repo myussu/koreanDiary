@@ -55,6 +55,8 @@ class SettingsStore(context: Context) {
         reminderHour = prefs.getInt("reminderHour", 20),
         reminderMinute = prefs.getInt("reminderMinute", 0),
         lessonGrammar = prefs.getString("lessonGrammar", "") ?: "",
+        ankiWordDeck = prefs.getString("ankiWordDeck", "") ?: "",
+        ankiSentenceDeck = prefs.getString("ankiSentenceDeck", "") ?: "",
         voiceModel = prefs.getString("voiceModel", "gemini-3.8-live") ?: "gemini-3.8-live",
         voiceName = prefs.getString("voiceName", "Kore") ?: "Kore",
         voiceTurnMode = prefs.getString("voiceTurnMode", "ptt") ?: "ptt",
@@ -112,6 +114,8 @@ class SettingsStore(context: Context) {
             .putInt("reminderHour", s.reminderHour)
             .putInt("reminderMinute", s.reminderMinute)
             .putString("lessonGrammar", s.lessonGrammar)
+            .putString("ankiWordDeck", s.ankiWordDeck)
+            .putString("ankiSentenceDeck", s.ankiSentenceDeck)
             .putString("voiceModel", s.voiceModel)
             .putString("voiceName", s.voiceName)
             .putString("voiceTurnMode", s.voiceTurnMode)

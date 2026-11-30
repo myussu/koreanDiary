@@ -79,20 +79,27 @@ object SilenceSplitter {
     private const val MIN_SILENCE_MS = 240
 
     /** Rangos en bytes de cada parte. [weights]: largo esperado de cada una (p. ej. sílabas). */
-    fun split(audio: PcmAudio, weights: List<Int>): List<IntRange> {
+    fun split(audio: PcmAudio, weights: List<Int>): List<IntRange> =
+        atPauses(audio, weights) ?: proportional(audio.data.size and 1.inv(), weights)
+
+    /**
+     * Como [split], pero null si no encuentra una pausa entre cada parte, en vez de repartir el audio a ojo.
+     * Para las tarjetas de Anki: mejor una tarjeta sin audio que con el de otra palabra.
+     */
+    fun atPauses(audio: PcmAudio, weights: List<Int>): List<IntRange>? {
         val parts = weights.size
         val total = audio.data.size and 1.inv()
         if (parts <= 1 || total < 4) return listOf(0 until total)
         val frameBytes = (audio.rate * FRAME_MS / 1000) * 2
         val frames = total / frameBytes
-        if (frames < parts * 2) return proportional(total, weights)
+        if (frames < parts * 2) return null
 
         val rms = DoubleArray(frames) { f -> rms(audio.data, f * frameBytes, frameBytes) }
         val sorted = rms.sorted()
         val floor = sorted[(frames * 0.10).toInt().coerceIn(0, frames - 1)]
         val loud = sorted[(frames * 0.90).toInt().coerceIn(0, frames - 1)]
         // Sin contraste entre voz y silencio no hay pausas que buscar.
-        if (loud < 200 || loud <= floor * 1.5) return proportional(total, weights)
+        if (loud < 200 || loud <= floor * 1.5) return null
         val threshold = floor + (loud - floor) * 0.12
 
         // Silencios internos (sin contar el inicio ni el final).
@@ -109,7 +116,7 @@ object SilenceSplitter {
                 start = -1
             }
         }
-        if (gaps.size < parts - 1) return proportional(total, weights)
+        if (gaps.size < parts - 1) return null
 
         // Dónde debería caer cada corte, en frames, según el peso de cada parte.
         val sum = weights.sumOf { it.coerceAtLeast(1) }.toDouble()
@@ -142,8 +149,8 @@ object SilenceSplitter {
                 }
             }
         }
-        var j = (0 until n).maxByOrNull { best[cuts - 1][it] } ?: return proportional(total, weights)
-        if (best[cuts - 1][j] == Double.NEGATIVE_INFINITY) return proportional(total, weights)
+        var j = (0 until n).maxByOrNull { best[cuts - 1][it] } ?: return null
+        if (best[cuts - 1][j] == Double.NEGATIVE_INFINITY) return null
         val chosen = IntArray(cuts)
         for (k in cuts - 1 downTo 0) {
             chosen[k] = gaps[j].mid
