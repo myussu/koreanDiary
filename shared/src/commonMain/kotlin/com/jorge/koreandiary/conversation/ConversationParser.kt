@@ -5,6 +5,7 @@ import com.jorge.koreandiary.ai.CorrectionResponse
 import com.jorge.koreandiary.ai.UsedItemDto
 import com.jorge.koreandiary.ai.ParseException
 import com.jorge.koreandiary.ai.extractJsonObject
+import com.jorge.koreandiary.ai.invalidJson
 import org.json.JSONObject
 
 data class Hint(val key: String, val half: String, val full: String, val spanish: String)
@@ -68,7 +69,7 @@ object ConversationParser {
     private fun obj(raw: String): JSONObject = try {
         JSONObject(extractJsonObject(raw))
     } catch (e: org.json.JSONException) {
-        throw ParseException("JSON inválido: ${e.message}")
+        throw invalidJson(e)
     }
 
     private fun JSONObject.text(key: String): String? =

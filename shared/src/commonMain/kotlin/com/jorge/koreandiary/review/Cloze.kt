@@ -3,6 +3,7 @@ package com.jorge.koreandiary.review
 import com.jorge.koreandiary.ai.ParseException
 import com.jorge.koreandiary.ai.Prompts
 import com.jorge.koreandiary.ai.extractJsonObject
+import com.jorge.koreandiary.ai.invalidJson
 import com.jorge.koreandiary.data.standard.GrammarKeys
 import com.jorge.koreandiary.srs.Fsrs
 import org.json.JSONObject
@@ -491,7 +492,7 @@ object Cloze {
         val json = try {
             JSONObject(extractJsonObject(raw))
         } catch (e: org.json.JSONException) {
-            throw ParseException("JSON inválido: ${e.message}")
+            throw invalidJson(e)
         }
         return json.optString("traduccion").trim().takeIf { it.isNotEmpty() && it != "null" }
             ?: throw ParseException("La respuesta no trae la traducción.")
@@ -510,7 +511,7 @@ object Cloze {
         val json = try {
             JSONObject(extractJsonObject(raw))
         } catch (e: org.json.JSONException) {
-            throw ParseException("JSON inválido: ${e.message}")
+            throw invalidJson(e)
         }
         val arr = json.optJSONArray("items")
         val byCode = HashMap<String, JSONObject>()

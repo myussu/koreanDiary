@@ -10,8 +10,12 @@ import org.json.JSONObject
 
 class ParseException(message: String) : Exception(message)
 
-/** Saca el primer objeto JSON balanceado de un texto (tolera ```json, texto antes o después). */
-internal fun extractJsonObject(raw: String): String {
+/**
+ * Saca el primer objeto JSON balanceado de un texto (tolera ```json, texto antes o después y las barras
+ * de Markdown, ver [withoutMarkdownEscapes]).
+ */
+internal fun extractJsonObject(pasted: String): String {
+    val raw = withoutMarkdownEscapes(pasted)
     val start = raw.indexOf('{')
     if (start < 0) throw ParseException("No se encontró ningún objeto JSON en la respuesta.")
     var depth = 0
@@ -39,6 +43,62 @@ internal fun extractJsonObject(raw: String): String {
     throw ParseException("El JSON está incompleto: falta cerrar llaves.")
 }
 
+/**
+ * Un chat que muestra el JSON como texto con formato (Markdown) y no en un bloque de código lo copia con
+ * una barra delante de algunos signos: `\[`, `\]`, `\_`, `\*`… JSON no las admite y no se podía leer
+ * (pedido por Jorge el 2026-11-30: una lista de otra IA para «Importar» fallaba en el carácter 14, el
+ * primer `\[`). Se quitan esas barras, dentro y fuera de los textos. Lo que JSON sí escapa (`\"`, `\\`,
+ * `\/`, `\n`, `\u00e9`…) queda igual, así que un JSON válido sale idéntico.
+ */
+internal fun withoutMarkdownEscapes(text: String): String {
+    if ('\\' !in text) return text
+    val out = StringBuilder(text.length)
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+        val next = text.getOrNull(i + 1)
+        if (c == '\\' && next != null) {
+            when (next) {
+                // Escapes de JSON (y \' que acepta org.json): van de a dos, así «\\[» sigue siendo una barra y un corchete.
+                in JSON_ESCAPES -> {
+                    out.append(c).append(next)
+                    i += 2
+                    continue
+                }
+                in MARKDOWN_ESCAPED -> {
+                    out.append(next)
+                    i += 2
+                    continue
+                }
+            }
+        }
+        out.append(c)
+        i++
+    }
+    return out.toString()
+}
+
+private const val JSON_ESCAPES = "\"\\/bfnrtu'"
+
+/** Los signos que Markdown escapa con una barra (CommonMark), menos los que JSON también escapa. */
+private const val MARKDOWN_ESCAPED = "!#$%&()*+,-.:;<=>?@[]^_`{|}~"
+
+/**
+ * «JSON inválido: …» con lo que dijo org.json, sin el texto entero que el de Android pega al final (en el
+ * celular el aviso tapaba la pantalla) y con un trozo de dónde falló.
+ */
+internal fun invalidJson(e: Exception): ParseException {
+    val message = e.message.orEmpty()
+    val android = Regex("^(.*?) at character (\\d+) of (.*)$", RegexOption.DOT_MATCHES_ALL).find(message)
+    val detail = if (android == null) message.take(160) else {
+        val (what, at, text) = android.destructured
+        val p = at.toInt().coerceIn(0, text.length)
+        val near = text.substring((p - 12).coerceAtLeast(0), (p + 12).coerceAtMost(text.length)).replace(Regex("\\s+"), " ").trim()
+        "$what (carácter $at, cerca de «$near»)"
+    }
+    return ParseException("JSON inválido: $detail")
+}
+
 private fun JSONObject.str(key: String): String? =
     if (isNull(key)) null else optString(key).trim().takeIf { it.isNotEmpty() && it != "null" }
 
@@ -57,7 +117,7 @@ object CorrectionParser {
         val json = try {
             JSONObject(extractJsonObject(raw))
         } catch (e: org.json.JSONException) {
-            throw ParseException("JSON inválido: ${e.message}")
+            throw invalidJson(e)
         }
         val sentences = json.optJSONArray("oraciones").mapObjects { o ->
             val text = o.str("texto") ?: return@mapObjects null
@@ -155,7 +215,7 @@ object ExplainParser {
         val json = try {
             JSONObject(extractJsonObject(raw))
         } catch (e: org.json.JSONException) {
-            throw ParseException("JSON inválido: ${e.message}")
+            throw invalidJson(e)
         }
         val items = json.optJSONArray("items").mapObjects { fromJson(it) }
         if (items.isEmpty()) throw ParseException("La respuesta no trae explicaciones.")
@@ -220,7 +280,7 @@ object HowToSayParser {
         val json = try {
             JSONObject(extractJsonObject(raw))
         } catch (e: org.json.JSONException) {
-            throw ParseException("JSON inválido: ${e.message}")
+            throw invalidJson(e)
         }
         val mine = phrase(json.optJSONObject("tu")) ?: throw ParseException("La respuesta no trae la frase.")
         // Si "nat" es igual a "tu" (aunque la IA no haya puesto null), se muestra una sola.
@@ -249,7 +309,7 @@ object SceneSuggestionsParser {
         val json = try {
             JSONObject(extractJsonObject(raw))
         } catch (e: org.json.JSONException) {
-            throw ParseException("JSON inválido: ${e.message}")
+            throw invalidJson(e)
         }
         val arr = json.optJSONArray("items") ?: return emptyList()
         return (0 until arr.length())
@@ -319,7 +379,7 @@ object WorkbookParser {
     private fun parseObject(raw: String): JSONObject = try {
         JSONObject(extractJsonObject(raw))
     } catch (e: org.json.JSONException) {
-        throw ParseException("JSON inválido: ${e.message}")
+        throw invalidJson(e)
     }
 
     /** true, "true", "sí" o 1. */
@@ -349,7 +409,7 @@ object ImportParser {
         val json = try {
             JSONObject(extractJsonObject(raw))
         } catch (e: org.json.JSONException) {
-            throw ParseException("JSON inválido: ${e.message}")
+            throw invalidJson(e)
         }
         val words = json.optJSONArray("palabras").mapObjects { o ->
             val base = o.str("forma_base") ?: return@mapObjects null
