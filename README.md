@@ -14,11 +14,13 @@ https://github.com/myussu/koreanDiary/releases/tag/latest
 
 Desde la versión 0.1.4 la app se actualiza sola: al abrirla consulta `version.json` del release `latest` y, si hay una compilación más nueva, muestra un aviso en el inicio (también en Ajustes → Actualizaciones). La primera vez pide el permiso “Instalar apps desconocidas”; después, en Android 12 o superior, instala sin más confirmaciones. El APK se verifica con SHA-256 antes de instalarlo.
 
-## Probar Diario y Escenas en Windows
+## Diario, Escenas y Estudio en Windows
 
 Descomprime **KoreanDiary-windows.zip** completo y abre **KoreanDiary.exe** dentro de la carpeta **KoreanDiary**. El programa incluye Java. Tus páginas se guardan en `%APPDATA%\KoreanDiary`, por lo que puedes reemplazar la carpeta del programa al recibir otro ZIP.
 
 En **Nueva página** o **Escenas → Nueva escena** puedes escribir con el lápiz, el ratón o **Teclado**. Para que Windows lea tu letra, activa **Escritura a mano** en las opciones del idioma coreano. **Ajustes** permite elegir el proveedor de corrección y descargar el analizador Kiwi. Con **Compartir con un chat** puedes copiar la consulta y pegar la respuesta sin configurar una clave.
+
+**Estudio** es el mismo del celular: tu lista por pestañas (**Resumen**, **Vocabulario**, **Gramática**, **Por revisar** y **Para agregar**), **Tu nivel** con la **Prueba de vocabulario**, **Importar** (un TXT de gramática o la respuesta de un chat) y el **Repaso rápido**, que respondes en el recuadro con el lápiz o el ratón, o con **Teclado**. **Escuchar** usa la voz coreana de Windows, si está instalada.
 
 **Importar copia del celular** trae las páginas manuscritas y los archivos de una copia exportada desde Android. Puedes conectar Drive en una PC nueva o en una donde ya importaste tu copia.
 
@@ -34,9 +36,9 @@ En **Nueva página** o **Escenas → Nueva escena** puedes escribir con el lápi
 
 1. En el celular, actualiza desde **Ajustes → Copia y actualizaciones → Buscar actualización**. Abre **Ajustes → Sincronización → Conectar con Google**, elige tu cuenta y espera a que aparezca **Última sincronización**.
 2. En Windows, descarga el ZIP, descomprímelo completo y abre **KoreanDiary/KoreanDiary.exe**. En **Ajustes → Sincronización con Google Drive → Conectar con Google**, selecciona el JSON de escritorio la primera vez y autoriza la misma cuenta en el navegador. [Descargar Windows](https://github.com/myussu/koreanDiary/releases/tag/escritorio)
-3. Para comprobarlo, repasa una palabra en el celular y abre una página nueva en la PC. Después de sincronizar, ambas apps comparten la memoria de estudio y la selección del día para el mismo tipo de página. **Sincronizar ahora** permite comprobarlo enseguida.
+3. Para comprobarlo, haz un **Repaso rápido** en el celular y abre **Estudio** en la PC (o al revés). Después de sincronizar, ambas apps muestran la misma lista, el mismo nivel y la misma memoria de cada palabra, y comparten la selección del día para el mismo tipo de página. **Sincronizar ahora** permite comprobarlo enseguida.
 
-El estudio se guarda primero en cada equipo. Android también sincroniza en segundo plano cuando el sistema lo permite. Si Windows estaba cerrado, recupera los cambios al volver a abrirlo. Viajan las palabras, gramática, pendientes, niveles de estudio, calificaciones, gramática reciente del workbook y sugerencias de cada página. Los textos del diario, la tinta, las imágenes, el audio y las claves de IA permanecen en cada equipo. La copia ZIP sigue disponible para trasladar el diario completo.
+El estudio se guarda primero en cada equipo. Android también sincroniza en segundo plano cuando el sistema lo permite. Windows sincroniza mientras está abierto (al cambiar algo, cada dos minutos y al volver a su ventana) y, si estaba cerrado, recupera los cambios al abrirlo. Viajan las palabras, gramática, pendientes, niveles de estudio, la prueba de vocabulario, calificaciones, gramática reciente del workbook y sugerencias de cada página. Los textos del diario, la tinta, las imágenes, el audio y las claves de IA permanecen en cada equipo: por eso en Estudio «Tus oraciones» muestra las de las páginas escritas en ese equipo. La copia ZIP sigue disponible para trasladar el diario completo.
 
 ## Primeros pasos en la app
 

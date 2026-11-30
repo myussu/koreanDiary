@@ -11,12 +11,20 @@ import com.jorge.koreandiary.data.db.PageKind
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.hasTestTag
+import com.jorge.koreandiary.data.db.EventKind
+import com.jorge.koreandiary.data.db.PendingWord
+import com.jorge.koreandiary.data.db.Word
+import com.jorge.koreandiary.progress.VocabTest
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.v2.runComposeUiTest
@@ -42,9 +50,17 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import java.awt.EventQueue
+import java.awt.Toolkit
+import java.awt.AWTEvent
+import java.awt.event.AWTEventListener
+import java.awt.event.WindowEvent
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import javax.imageio.ImageIO
+import javax.swing.JDialog
+import javax.swing.JFileChooser
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -120,6 +136,44 @@ class DesktopSmokeTest {
         onNodeWithText("Conectar con Google").assertExists()
         onNodeWithText("Sincronización con Google Drive").assertExists()
         screenshot("sincronizacion-drive")
+    }
+
+    @Test
+    fun conectarDrivePermiteCancelarYVolverAElegirUnArchivo() {
+        val invalid = File(DesktopPaths.dataDir, "cliente-web.json").apply { writeText("""{"web":{}}""") }
+        val opened = AtomicInteger()
+        // Solo responde al selector abierto por esta prueba, dentro de su propio proceso.
+        val listener = AWTEventListener { event ->
+            if (event.id != WindowEvent.WINDOW_OPENED) return@AWTEventListener
+            val dialog = (event as WindowEvent).window as? JDialog ?: return@AWTEventListener
+            if (dialog.title != "Elige el cliente OAuth de escritorio de Google") return@AWTEventListener
+            val chooser = dialog.contentPane.components.filterIsInstance<JFileChooser>().single()
+            val attempt = opened.incrementAndGet()
+            EventQueue.invokeLater {
+                if (attempt == 1) chooser.cancelSelection() else {
+                    chooser.selectedFile = invalid
+                    chooser.approveSelection()
+                }
+            }
+        }
+        val toolkit = Toolkit.getDefaultToolkit()
+        toolkit.addAWTEventListener(listener, AWTEvent.WINDOW_EVENT_MASK)
+        try {
+            runComposeUiTest {
+                setContent { KoreanDiaryTheme(false) { DiaryApp(chooseZip = { null }) } }
+                onNodeWithText("Ajustes").performClick()
+                repeat(2) { before ->
+                    waitForText("Conectar con Google")
+                    onNodeWithText("Conectar con Google").performMouseInput { click() }
+                    waitUntil(timeoutMillis = 15_000) { opened.get() > before }
+                }
+                waitForText("Ese JSON debe ser de tipo «Aplicación de escritorio».")
+                onNodeWithText("‹ Volver").performClick()
+                waitForText("Nueva página")
+            }
+        } finally {
+            toolkit.removeAWTEventListener(listener)
+        }
     }
 
     @Test
@@ -272,6 +326,173 @@ class DesktopSmokeTest {
         }
     }
 
+    /**
+     * Estudio entero en la ventana de la PC: importar la lista (TXT pegado y la respuesta de un chat),
+     * «Por revisar» con la palabra que suena igual, la prueba de vocabulario, «Para agregar» y una
+     * tarjeta del repaso rápido respondida con el teclado. Lo repasado queda en la base y la prueba, en
+     * los ajustes de la PC (es lo que después viaja por Drive).
+     */
+    @Test
+    fun estudioImportaRepasaYGuardaLaPruebaDeVocabulario() {
+        SettingsStore().update { it.copy(fixedAi = true, level = "2A", grammarLevels = "base,2A") }
+        openDatabase().let { db ->
+            try {
+                runBlocking {
+                    db.studyDao().insertPendingWord(PendingWord(baseForm = "설겆이", type = "sustantivo", meaning = null, pageId = null, createdAt = 1))
+                }
+            } finally { db.close() }
+        }
+        runComposeUiTest {
+            // Con el reloj automático (no como en las pruebas de la hoja): performScrollTo() desplaza con una
+            // animación y, con el reloj detenido, no termina nunca.
+            setContent { KoreanDiaryTheme(false) { DiaryApp { null } } }
+            waitForText("Estudio")
+            onNodeWithText("Estudio").performClick()
+            waitForText("Importar")
+            waitForText("Vocabulario (0)")
+
+            // Importar: la gramática en TXT, pegada, y dos palabras con la respuesta de un chat.
+            onNodeWithText("Importar").performClick()
+            waitForText("Leer texto pegado")
+            onNodeWithText("Texto de la lista de gramática").performScrollTo()
+                .performTextInput("Unit 1: A/V-(으)면서 | V-고 싶다\nUnit 2: N-(이)라서")
+            mainClock.advanceTimeBy(100)
+            onNodeWithText("Leer texto pegado").performScrollTo().performClick()
+            waitForText("3 puntos de gramática", substring = true)
+            onNodeWithText("Guardar").performScrollTo().performClick()
+            waitForText("Guardado: 0 palabras y 3 puntos de gramática", substring = true)
+            val chat = "{\"palabras\":[{\"forma_base\":\"먹다\",\"tipo\":\"verbo\",\"significado\":\"comer\"}," +
+                "{\"forma_base\":\"학교\",\"tipo\":\"sustantivo\",\"significado\":\"escuela\"}],\"gramatica\":[]}"
+            onNodeWithText("Respuesta JSON del chat").performScrollTo().performTextInput(chat)
+            mainClock.advanceTimeBy(100)
+            onNodeWithText("Leer respuesta").performScrollTo().performClick()
+            waitForText("2 palabras", substring = true)
+            onNodeWithText("Guardar").performScrollTo().performClick()
+            waitForText("Guardado: 2 palabras", substring = true)
+            onNodeWithText("‹ Estudio").performScrollTo().performClick()
+            waitForText("Vocabulario (2)")
+            waitForText("Gramática (3)")
+            // «Tu nivel» ya calculó (mientras calcula no muestra el botón de la prueba).
+            waitForText("Prueba de vocabulario")
+            screenshot("estudio-resumen")
+
+            // Vocabulario: al tocar una palabra, su memoria y «Corregir» / «Quitar de mi lista».
+            onNodeWithText("Vocabulario (2)").performClick()
+            waitForText("학교")
+            onNodeWithText("학교").performClick()
+            waitForText("Quitar de mi lista")
+            screenshot("estudio-vocabulario")
+
+            // Por revisar: la palabra escrita como suena trae la del diccionario.
+            onNodeWithText("Por revisar (1)").performClick()
+            waitForText("Usar «설거지»")
+            onNodeWithText("Usar «설거지»").performClick()
+            waitForText("Vocabulario (3)")
+            waitForText("Por revisar (0)")
+
+            // Resumen: la prueba corta de vocabulario, seis niveles.
+            onNodeWithText("Resumen").performClick()
+            waitForText("Prueba de vocabulario")
+            onNodeWithText("Prueba de vocabulario").performScrollTo().performClick()
+            for (level in 1..5) {
+                waitForText("Nivel $level de 6: toca las que conoces")
+                waitUntil(timeoutMillis = 20_000) {
+                    mainClock.advanceTimeBy(32)
+                    onAllNodesWithText("Preparando…").fetchSemanticsNodes().isEmpty()
+                }
+                onNodeWithText("Siguiente nivel").performClick()
+            }
+            waitForText("Nivel 6 de 6: toca las que conoces")
+            onNodeWithText("Listo").performClick()
+            waitForText("Repetir la prueba")
+
+            // Para agregar: la gramática del estándar que falta; «Ya lo sé» la suma como conocida.
+            onNodeWithText("Para agregar").performClick()
+            waitForText("Ya lo sé")
+            onAllNodesWithText("Ya lo sé")[0].performClick()
+            waitForText("Gramática (4)")
+
+            // Repaso rápido: con el teclado. Una respuesta mal, la respuesta, y lo que trae la tarjeta cerrada.
+            onNodeWithText("Resumen").performClick()
+            waitForText("Repaso rápido")
+            onNodeWithText("Repaso rápido").performScrollTo().performClick()
+            waitForText("Comprobar")
+            onNodeWithText("Teclado").performClick()
+            waitForText("A mano")
+            onNode(hasSetTextAction()).performTextInput("x")
+            mainClock.advanceTimeBy(100)
+            onNodeWithText("Comprobar").performClick()
+            waitForText("La mía también vale")
+            onNodeWithText("Ver respuesta").performClick()
+            waitForText("Desglosar")
+            onNodeWithText("Desglosar").performClick()
+            waitForText("CÓMO SUENA")
+            onNodeWithText("Más sobre esto").performClick()
+            waitUntil(timeoutMillis = 20_000) {
+                mainClock.advanceTimeBy(32)
+                onAllNodes(hasTestTag("repaso_mas")).fetchSemanticsNodes().isNotEmpty() &&
+                    onAllNodesWithText("Buscando la explicación…").fetchSemanticsNodes().isEmpty()
+            }
+            mainClock.advanceTimeBy(300)
+            screenshot("estudio-repaso")
+            onNodeWithText("‹ Estudio").performClick()
+            waitForText("Importar")
+        }
+        // La prueba quedó en los ajustes de la PC y la tarjeta vista, en el repaso (vuelve pronto).
+        val test = VocabTest.decode(SettingsStore().state.value.vocabTest)
+        assertEquals((1..6).toSet(), test?.known?.keys)
+        val db = openDatabase()
+        try {
+            runBlocking {
+                val events = db.syncDao().events()
+                assertEquals(1, events.count { it.kind == EventKind.QUICK_REVIEW && it.rating == 1 })
+                assertEquals(1, events.count { it.kind == EventKind.DECLARED })
+                assertEquals(listOf("먹다", "설거지", "학교"), db.studyDao().allWords().map { it.baseForm }.sorted())
+                assertEquals(4, db.studyDao().allGrammar().size)
+            }
+        } finally { db.close() }
+    }
+
+    /**
+     * En la PC la respuesta del repaso rápido se escribe a mano en el recuadro y la lee Windows (solo
+     * si tiene la escritura a mano coreana, como en esta PC; en Actions se salta). Lo leído sale en «LEÍ».
+     */
+    @Test
+    fun repasoRapidoLeeLaRespuestaEscritaAMano() {
+        org.junit.Assume.assumeTrue(System.getProperty("os.name").startsWith("Windows"))
+        org.junit.Assume.assumeTrue(runBlocking { HandwritingRecognizer().isModelDownloaded() })
+        SettingsStore().update { it.copy(fixedAi = true) }
+        openDatabase().let { db ->
+            try {
+                runBlocking { db.studyDao().insertWord(Word(baseForm = "우유", type = "sustantivo", meaning = "leche", source = "import")) }
+            } finally { db.close() }
+        }
+        runComposeUiTest {
+            setContent { KoreanDiaryTheme(false) { DiaryApp { null } } }
+            waitForText("Estudio")
+            onNodeWithText("Estudio").performClick()
+            waitForText("Repaso rápido")
+            onNodeWithText("Repaso rápido").performScrollTo().performClick()
+            waitForText("Comprobar")
+            // «우»: un círculo, una raya y un palito, como en la prueba del reconocedor.
+            onNodeWithTag("repaso_recuadro").performTouchInput {
+                fun stroke(points: List<Offset>) {
+                    down(points.first())
+                    points.drop(1).forEach { moveTo(it) }
+                    up()
+                }
+                val h = height.toFloat()
+                stroke((0..24).map { k -> val a = k * Math.PI * 2 / 24; Offset((80 + h * 0.14 * cos(a)).toFloat(), (h * 0.3 + h * 0.14 * sin(a)).toFloat()) })
+                stroke((0..8).map { k -> Offset(80 - h * 0.25f + h * 0.5f * k / 8, h * 0.6f) })
+                stroke((0..8).map { k -> Offset(80f, h * 0.6f + h * 0.3f * k / 8) })
+            }
+            onNodeWithText("Comprobar").performClick()
+            waitUntil(timeoutMillis = 40_000) { onAllNodesWithText("LEÍ").fetchSemanticsNodes().isNotEmpty() }
+            waitForIdle()
+            screenshot("estudio-repaso-a-mano")
+        }
+    }
+
     @Test
     fun conectaElLapizAlLienzoDeEstaVentana() {
         org.junit.Assume.assumeTrue(System.getProperty("os.name").startsWith("Windows"))
@@ -297,10 +518,10 @@ class DesktopSmokeTest {
         assertTrue(result.any { it.line == 0 && it.text.any { c -> c in '가'..'힣' } })
     }
 
-    private fun androidx.compose.ui.test.ComposeUiTest.waitForText(label: String) {
+    private fun androidx.compose.ui.test.ComposeUiTest.waitForText(label: String, substring: Boolean = false) {
         waitUntil(timeoutMillis = 20_000) {
             mainClock.advanceTimeBy(32)
-            onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
+            onAllNodesWithText(label, substring = substring).fetchSemanticsNodes().isNotEmpty()
         }
     }
 

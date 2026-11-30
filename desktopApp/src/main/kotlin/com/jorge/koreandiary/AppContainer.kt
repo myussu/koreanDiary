@@ -10,6 +10,7 @@ import com.jorge.koreandiary.sync.*
 import com.jorge.koreandiary.dictionary.KoreanDictionary
 import com.jorge.koreandiary.ink.HandwritingRecognizer
 import com.jorge.koreandiary.kiwi.KiwiService
+import com.jorge.koreandiary.pronunciation.SoundAlike
 import com.jorge.koreandiary.scene.SceneDrawings
 import com.jorge.koreandiary.scene.SceneImages
 import com.jorge.koreandiary.settings.*
@@ -47,11 +48,19 @@ class AppContainer(val database: AppDatabase) : DiaryAi {
     val workbook = ImportedLessons(File(DesktopPaths.files, "workbook"))
     val driveAuth = WindowsDriveAuthorization(secrets)
     val driveSync = StudySync(database, File(DesktopPaths.dataDir, "drive-link.json"), "desktop", driveAuth, services,
-        { settings.state.value.let { StudyLevels(it.level, it.grammarLevels) } },
-        { levels -> settings.update { it.copy(level = levels.level, grammarLevels = levels.grammar) } })
+        { settings.state.value.let { StudyLevels(it.level, it.grammarLevels, it.vocabTest) } },
+        { levels -> settings.update { it.copy(level = levels.level, grammarLevels = levels.grammar, vocabTest = levels.vocabTest) } })
+    /** «Suena como»: la palabra del diccionario que se escribió como suena (para «Por revisar»). */
+    val soundAlike by lazy { SoundAlike(dictionary) }
     init {
         services.launch {
-            settings.state.map { it.level to it.grammarLevels }.distinctUntilChanged().drop(1).collect { driveSync.request() }
+            settings.state.map { Triple(it.level, it.grammarLevels, it.vocabTest) }.distinctUntilChanged().drop(1).collect { driveSync.request() }
+        }
+        // La lista del diccionario (~51.000 entradas) se carga ya: el repaso rápido y «Por revisar» no esperan.
+        services.launch { runCatching { dictionary.warmUp() } }
+        // Si cambias en Ajustes quién explica, vale lo que elegiste, no el modelo de «Probar con …» (como en el celular).
+        services.launch {
+            settings.state.map { it.explainProvider to it.explainModel }.distinctUntilChanged().drop(1).collect { explainOverride.value = null }
         }
     }
     val openPages = CopyOnWriteArraySet<suspend () -> Unit>()

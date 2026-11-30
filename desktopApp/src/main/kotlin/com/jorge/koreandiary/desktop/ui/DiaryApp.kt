@@ -13,6 +13,9 @@ import com.jorge.koreandiary.ui.LocalPaperStyle
 import com.jorge.koreandiary.ui.paperFor
 import com.jorge.koreandiary.ui.ScenesScreen
 import com.jorge.koreandiary.ui.SceneDrawingsScreen
+import com.jorge.koreandiary.ui.ImportScreen
+import com.jorge.koreandiary.ui.QuickReviewScreen
+import com.jorge.koreandiary.ui.StudyScreen
 import com.jorge.koreandiary.ui.newPageWithSuggestions
 import com.jorge.koreandiary.ui.page.PageScreen
 import kotlinx.coroutines.runBlocking
@@ -21,6 +24,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -58,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,7 +90,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private enum class Screen { HOME, SCENES, DRAWINGS, SETTINGS, PAGE }
+private enum class Screen { HOME, SCENES, DRAWINGS, SETTINGS, PAGE, STUDY, QUICK_REVIEW, IMPORT }
 
 @Composable
 fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, chooseZip: () -> File?) {
@@ -97,6 +102,7 @@ fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, chooseZip: () 
     var pageId by remember { mutableLongStateOf(0L) }
     var pageBack by remember { mutableStateOf(Screen.HOME) }
     var settingsBack by remember { mutableStateOf(Screen.HOME) }
+    var drawingsBack by remember { mutableStateOf(Screen.SCENES) }
 
     fun openPage(id: Long) {
         pageBack = screen
@@ -114,6 +120,11 @@ fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, chooseZip: () 
     // «?»: la lista de lo que puede hacer la app, en lugar de las páginas.
     var showFeatures by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    // Al volver a la ventana se pide sincronizar, como al volver a la app en el celular: lo repasado
+    // allá llega antes de abrir una página o Estudio aquí. Sin Drive conectado no hace nada.
+    val focused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(focused, container) { if (focused) container?.driveSync?.request() }
 
     LaunchedEffect(closing, busy) {
         if (closing && !busy) {
@@ -183,12 +194,35 @@ fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, chooseZip: () 
             LocalPaperStyle provides paperFor(scheme.background.luminance() < .5f, settings.darkPaper)) {
             Surface(Modifier.fillMaxSize(), color = scheme.background) {
                 when (screen) {
-                    Screen.SCENES -> ScenesScreen(c, { screen = Screen.HOME }, ::openPage, { screen = Screen.DRAWINGS })
-                    Screen.DRAWINGS -> SceneDrawingsScreen(c, { screen = Screen.SCENES }, {
-                        settingsBack = Screen.DRAWINGS
+                    Screen.SCENES -> ScenesScreen(c, { screen = Screen.HOME }, ::openPage, { drawingsBack = Screen.SCENES; screen = Screen.DRAWINGS })
+                    // Dibujos y Ajustes se abren uno desde el otro: si ya se vino del otro, se vuelve a él
+                    // (sin esto, «‹» saltaría entre los dos para siempre).
+                    Screen.DRAWINGS -> SceneDrawingsScreen(c, { screen = drawingsBack }, {
+                        if (drawingsBack != Screen.SETTINGS) settingsBack = Screen.DRAWINGS
                         screen = Screen.SETTINGS
                     })
-                    Screen.SETTINGS -> DiarySettings(c) { screen = settingsBack }
+                    Screen.SETTINGS -> DiarySettings(c, onBack = { screen = settingsBack }, onOpenDrawings = {
+                        if (settingsBack != Screen.DRAWINGS) drawingsBack = Screen.SETTINGS
+                        screen = Screen.DRAWINGS
+                    })
+                    Screen.STUDY -> StudyColumn {
+                        StudyScreen(
+                            c,
+                            onBack = { screen = Screen.HOME },
+                            onImport = { screen = Screen.IMPORT },
+                            onSettings = { settingsBack = Screen.STUDY; screen = Screen.SETTINGS },
+                            onQuickReview = { screen = Screen.QUICK_REVIEW },
+                        )
+                    }
+                    // Un ViewModel por vez que se abre: cada repaso arma su propia sesión.
+                    Screen.QUICK_REVIEW -> key(c) {
+                        val owner = remember { object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() } }
+                        DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
+                        CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                            StudyColumn { QuickReviewScreen(c) { screen = Screen.STUDY } }
+                        }
+                    }
+                    Screen.IMPORT -> StudyColumn { ImportScreen(c) { screen = Screen.STUDY } }
                     Screen.PAGE -> key(c, pageId) {
                         val owner = remember { object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() } }
                         DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
@@ -234,6 +268,7 @@ fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, chooseZip: () 
                         }
                     }, enabled = !busy) { Text("Nueva página") }
                     AppOutlinedButton(onClick = { screen = Screen.SCENES }, enabled = !busy) { Text("Escenas") }
+                    AppOutlinedButton(onClick = { screen = Screen.STUDY }, enabled = !busy) { Text("Estudio") }
                     AppOutlinedButton(onClick = { settingsBack = Screen.HOME; screen = Screen.SETTINGS }, enabled = !busy) { Text("Ajustes") }
                     if (streak > 0) Text("Racha: $streak " + if (streak == 1) "día" else "días", Modifier.padding(10.dp))
                 }
@@ -284,6 +319,17 @@ fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, chooseZip: () 
             confirmButton = { AppButton(onClick = { pending = null; applyImport(result) }) { Text("Reemplazar") } },
             dismissButton = { AppTextButton(onClick = { BackupImporter.discard(); pending = null }) { Text("Cancelar") } },
         )
+    }
+}
+
+/**
+ * Estudio, el repaso rápido e Importar están pensados para el ancho de un celular: en la ventana de
+ * la PC van en una columna centrada, para que las filas y el recuadro de escribir no se estiren.
+ */
+@Composable
+private fun StudyColumn(content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) { content() }
     }
 }
 

@@ -132,6 +132,102 @@ class DriveStudyTest {
         } }
     }
 
+    /**
+     * Estudio entero entre el celular y la PC: la lista (palabras, gramática y «Por revisar»), el nivel,
+     * la prueba de vocabulario y lo que se repasa en cualquiera de los dos, con la app real de cada lado
+     * (`StudyRepository`): el repaso rápido, «Ya lo sé», «Corregir» y «Quitar de mi lista».
+     */
+    @Test fun theWholeStudyScreenTravelsBothWays() = runBlocking {
+        Device("phone-a").use { phone -> Device("desktop-b").use { pc ->
+            val cloud = Cloud()
+            val catalog = com.jorge.koreandiary.data.standard.StandardCatalog { emptyList() }
+            val onPhone = com.jorge.koreandiary.data.StudyRepository(phone.db, catalog)
+            val onPc = com.jorge.koreandiary.data.StudyRepository(pc.db, catalog)
+            suspend fun sync() {
+                synchronizeStudy(phone.exchange, cloud)
+                synchronizeStudy(pc.exchange, cloud)
+                synchronizeStudy(phone.exchange, cloud)
+            }
+            // El celular trae todo; la PC empieza vacía, con el nivel de fábrica y sin prueba.
+            phone.word("먹다")
+            phone.word("이난")
+            phone.db.studyDao().insertGrammar(GrammarPoint(unit = 4, level = "3A", pattern = "-(으)면서",
+                variants = "-으면서 | -면서", appliesTo = "V", meaning = "a la vez que", source = "import"))
+            phone.db.studyDao().insertPendingWord(PendingWord(baseForm = "설겆이", type = "sustantivo", meaning = null, pageId = null, createdAt = 50))
+            val firstTest = com.jorge.koreandiary.progress.VocabTest(1_000, mapOf(1 to 1f, 2 to 0.8f, 3 to 0.4f), listOf("가구", "경치")).encode()
+            phone.levels = StudyLevels("4A", "base,4A", firstTest)
+            sync()
+            assertEquals(listOf("먹다", "이난"), pc.db.studyDao().allWords().map { it.baseForm }.sorted())
+            val grammar = pc.db.studyDao().allGrammar().single()
+            assertEquals("-(으)면서", grammar.pattern)
+            assertEquals("a la vez que", grammar.meaning)
+            assertEquals(4, grammar.unit)
+            assertEquals("설겆이", pc.db.syncDao().pendingWords().single().baseForm)
+            assertEquals(StudyLevels("4A", "base,4A", firstTest), pc.levels)
+
+            // En la PC: el repaso rápido, «Ya lo sé» de la gramática, «Corregir» una palabra y descartar la pendiente.
+            val eat = pc.db.studyDao().findWord("먹다")!!.id
+            onPc.applyQuickReview(com.jorge.koreandiary.data.ItemRef(ItemType.WORD, eat).code, Fsrs.Rating.GOOD, 5_000)
+            onPc.addStandard(com.jorge.koreandiary.data.ItemRef(ItemType.GRAMMAR, grammar.id), known = true, now = 6_000)
+            assertEquals(com.jorge.koreandiary.data.WordFix.RENAMED, onPc.correctWord(pc.db.studyDao().findWord("이난")!!.id, "올해"))
+            onPc.rejectPendingWord(pc.db.studyDao().findPendingWord("설겆이")!!)
+            sync()
+            val phoneEat = phone.db.studyDao().findWord("먹다")!!.id
+            assertEquals(pc.db.memoryDao().get(ItemType.WORD, eat)!!.copy(itemId = phoneEat), phone.db.memoryDao().get(ItemType.WORD, phoneEat))
+            val phoneGrammar = phone.db.studyDao().allGrammar().single().id
+            assertEquals(pc.db.memoryDao().get(ItemType.GRAMMAR, grammar.id)!!.copy(itemId = phoneGrammar), phone.db.memoryDao().get(ItemType.GRAMMAR, phoneGrammar))
+            assertEquals(listOf("먹다", "올해"), phone.db.studyDao().allWords().map { it.baseForm }.sorted())
+            assertTrue(phone.db.syncDao().pendingWords().isEmpty())
+
+            // De vuelta en el celular: otro repaso de la misma palabra y «Quitar de mi lista».
+            onPhone.applyQuickReview(com.jorge.koreandiary.data.ItemRef(ItemType.WORD, phoneEat).code, Fsrs.Rating.AGAIN, 5_000 + Fsrs.DAY_MS)
+            onPhone.removeWord(phone.db.studyDao().findWord("올해")!!.id)
+            sync()
+            val memory = pc.db.memoryDao().get(ItemType.WORD, eat)!!
+            assertEquals(2, memory.reps)
+            assertEquals(1, memory.lapses)
+            assertEquals(phone.db.memoryDao().get(ItemType.WORD, phoneEat)!!.dueAt, memory.dueAt)
+            assertEquals(listOf("먹다"), pc.db.studyDao().allWords().map { it.baseForm })
+
+            // La PC repite la prueba de vocabulario y sube de nivel: vale lo último, en los dos.
+            val secondTest = com.jorge.koreandiary.progress.VocabTest(9_000, mapOf(1 to 1f, 2 to 1f, 3 to 0.7f), listOf("경치")).encode()
+            pc.levels = pc.levels.copy(level = "4B", vocabTest = secondTest)
+            sync()
+            assertEquals(StudyLevels("4B", "base,4A", secondTest), phone.levels)
+            assertEquals(phone.levels, pc.levels)
+            assertTrue(pc.exchange.outgoing().isEmpty() && phone.exchange.outgoing().isEmpty())
+        } }
+    }
+
+    /** Un equipo que todavía no hizo la prueba de vocabulario no borra la del otro, ni al conectarse después. */
+    @Test fun aDeviceWithoutTheVocabTestNeverErasesIt() = runBlocking {
+        Device("phone-a").use { phone -> Device("desktop-b").use { pc ->
+            val cloud = Cloud()
+            phone.word("가다")
+            pc.word("가다")
+            // Los dos ya estaban vinculados antes de que la prueba viajara.
+            synchronizeStudy(phone.exchange, cloud)
+            synchronizeStudy(pc.exchange, cloud)
+            val test = com.jorge.koreandiary.progress.VocabTest(2_000, mapOf(1 to 0.9f), listOf("가구")).encode()
+            phone.levels = phone.levels.copy(vocabTest = test)
+            // La PC sincroniza primero, sin prueba: no manda nada que la borre.
+            synchronizeStudy(pc.exchange, cloud)
+            synchronizeStudy(phone.exchange, cloud)
+            synchronizeStudy(pc.exchange, cloud)
+            assertEquals(test, pc.levels.vocabTest)
+            assertEquals(test, phone.levels.vocabTest)
+            // La PC pierde el ajuste (una copia vieja restaurada): lo recupera del registro, no lo borra.
+            pc.levels = pc.levels.copy(vocabTest = "")
+            synchronizeStudy(pc.exchange, cloud)
+            synchronizeStudy(phone.exchange, cloud)
+            assertEquals(test, pc.levels.vocabTest)
+            assertEquals(test, phone.levels.vocabTest)
+            // Un texto que no es una prueba no pisa la que hay.
+            pc.exchange.reconcile(listOf(StudyEdit("levels/vocab", "[\"no es una prueba\"]", Long.MAX_VALUE, "zzz")))
+            assertEquals(test, pc.levels.vocabTest)
+        } }
+    }
+
     @Test fun dailyPicksAreIndependentOfLocalRowNumbers() = runBlocking {
         Device("phone").use { phone -> Device("desktop").use { pc ->
             val forms = listOf("가다","먹다","오다","보다","놀다","살다","타다","찾다","읽다","듣다")

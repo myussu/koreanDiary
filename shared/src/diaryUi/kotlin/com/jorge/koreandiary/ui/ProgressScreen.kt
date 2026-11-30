@@ -14,12 +14,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -30,7 +30,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jorge.koreandiary.AppContainer
-import com.jorge.koreandiary.conversation.ConversationMath
 import com.jorge.koreandiary.data.db.ItemType
 import com.jorge.koreandiary.mascot.MascotBrain
 import com.jorge.koreandiary.progress.HeatDay
@@ -45,16 +44,16 @@ private const val WEEKS = 14
 private val shortDate = DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("es"))
 
 /**
- * Constancia, memoria y lo que más cuesta, todo calculado en el celular (sin IA). Va en Estudio ›
- * «Resumen», debajo de «Tu nivel» (antes era la pantalla Progreso).
+ * Constancia, memoria y lo que más cuesta, todo calculado en el equipo (sin IA). Va en Estudio ›
+ * «Resumen», debajo de «Tu nivel» (antes era la pantalla Progreso). Se compila en el celular y en la PC.
  */
 @Composable
 fun ProgressSummary(container: AppContainer) {
     val days by container.diary.pagesPerDay.collectAsStateWithLifecycle(emptyList())
     val states by container.study.memoryStates.collectAsStateWithLifecycle(emptyList())
     val tenses by container.diary.tenseCounts.collectAsStateWithLifecycle(emptyList())
-    val conversations by container.conversations.sessions.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { container.conversations.refresh() }
+    // Los minutos hablados: solo donde hay conversación por voz (el celular); en la PC, nada.
+    val talk = talkSummary(container)
     val today = LocalDate.now()
 
     val perDay = remember(days) {
@@ -79,16 +78,11 @@ fun ProgressSummary(container: AppContainer) {
             StatBox("Páginas", perDay.values.sum(), "en ${perDay.size} días", Modifier.weight(1f))
         }
 
-        if (conversations.isNotEmpty()) {
+        if (talk != null) {
             // La conversación no suma a la racha: solo se muestra el tiempo hablado.
-            val talk = remember(conversations, today) { ConversationMath.stats(conversations, today) }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SectionLabel("Conversación")
-                Text(
-                    "Hoy ${ConversationMath.format(talk.secondsToday)} · en total ${ConversationMath.format(talk.secondsTotal)} " +
-                        "en ${talk.sessions} ${if (talk.sessions == 1) "sesión" else "sesiones"} (${talk.days} ${if (talk.days == 1) "día" else "días"})",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                Text(talk, style = MaterialTheme.typography.bodyMedium)
             }
         }
 
@@ -205,7 +199,9 @@ private fun heatColor(pages: Int): Color {
 @Composable
 private fun Heatmap(grid: List<List<HeatDay>>, today: LocalDate) {
     val scheme = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth()) {
+    // Las celdas son cuadradas y crecen con el ancho: en una ventana ancha (la PC, el celular en
+    // horizontal) el calendario se queda del tamaño que tiene en un celular en vertical.
+    Row(Modifier.widthIn(max = 440.dp).fillMaxWidth()) {
         // Peso 0.6 y proporción 0.6: cada etiqueta mide lo mismo de alto que una celda, en cualquier ancho.
         Column(Modifier.weight(0.6f)) {
             listOf("L", "", "X", "", "V", "", "D").forEach { label ->

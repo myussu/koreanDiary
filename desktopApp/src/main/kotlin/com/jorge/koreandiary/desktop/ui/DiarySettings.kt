@@ -12,11 +12,12 @@ import androidx.compose.ui.unit.dp
 import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.ink.HandwritingRecognizer
 import com.jorge.koreandiary.kiwi.KiwiService
+import com.jorge.koreandiary.scene.SceneDrawings
 import com.jorge.koreandiary.settings.*
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun DiarySettings(c: AppContainer, onBack: () -> Unit) {
+internal fun DiarySettings(c: AppContainer, onBack: () -> Unit, onOpenDrawings: () -> Unit = {}) {
     val saved by c.settings.state.collectAsState()
     var draft by remember(c) { mutableStateOf(saved) }
     LaunchedEffect(saved.level, saved.grammarLevels) { draft = draft.copy(level = saved.level, grammarLevels = saved.grammarLevels) }
@@ -46,8 +47,9 @@ internal fun DiarySettings(c: AppContainer, onBack: () -> Unit) {
             AppButton(onClick = {
                 message = runCatching {
                     keys.filterValues { it.isNotBlank() }.forEach { (id, value) -> c.secrets.put(id, value) }
-                    c.settings.update { draft }
-                    c.explainOverride.value = null
+                    // Lo que esta pantalla no edita se conserva como está ahora: la prueba de vocabulario
+                    // (pudo llegar por Drive con Ajustes abierto) y el renglón de la hoja.
+                    c.settings.update { now -> draft.copy(vocabTest = now.vocabTest, lineRatio = now.lineRatio) }
                     keys.clear()
                     "Ajustes guardados."
                 }.getOrElse { "No se pudieron guardar los ajustes: " + it.message }
@@ -70,53 +72,115 @@ internal fun DiarySettings(c: AppContainer, onBack: () -> Unit) {
             if (!link.connected && c.driveAuth.configured) AppTextButton(onClick = {
                 runCatching { chooseDriveClient() }.onFailure { c.driveSync.report(it.message.orEmpty()) }
             }, enabled = !authorizing) { Text("Cambiar cliente de Google…") }
+            // Los mismos grupos que en el celular, para que «Ajustes › IA» o «Ajustes › Escritura» de los
+            // avisos lleven al mismo lugar en las dos versiones. Aquí van todos en una sola página.
             HorizontalDivider()
-            Text("Estudio y escritura", style = MaterialTheme.typography.titleMedium)
+            Text("General", style = MaterialTheme.typography.titleMedium)
             Field("Nivel actual", draft.level) { draft = draft.copy(level = it) }
             Field("Niveles de gramática a sugerir (separados por coma)", draft.grammarLevels) { draft = draft.copy(grammarLevels = it) }
             Field("Mi perfil para las correcciones", draft.profile) { draft = draft.copy(profile = it) }
+            Check("Mostrar la mascota", draft.showMascot) { draft = draft.copy(showMascot = it) }
+            HorizontalDivider()
+            Text("Escritura", style = MaterialTheme.typography.titleMedium)
             Text(voicePack)
             Choices("Grosor del lápiz", listOf("fino" to "Fino", "medio" to "Medio", "grueso" to "Grueso"), draft.penWidth) { draft = draft.copy(penWidth = it) }
             Check("Usar la presión del lápiz", draft.penPressure) { draft = draft.copy(penPressure = it) }
-            Check("Mostrar la mascota", draft.showMascot) { draft = draft.copy(showMascot = it) }
             val install by c.kiwi.install.collectAsState()
-            Text("Analizador de oraciones (Kiwi)", style = MaterialTheme.typography.titleMedium)
+            // Mismos nombres que en el celular (Ajustes › Escritura): la lista de funciones vale para los dos.
+            Text("Analizador de oraciones", style = MaterialTheme.typography.labelLarge)
             when (val state = install) {
                 is KiwiService.Install.Downloading -> Text("Descargando: " + state.done / 1048576 + " de " + state.total / 1048576 + " MB")
-                KiwiService.Install.Unpacking -> Text("Preparando el modelo…")
-                is KiwiService.Install.Ready -> AppOutlinedButton(onClick = c.kiwi::remove) { Text("Quitar el modelo instalado") }
+                KiwiService.Install.Unpacking -> Text("Preparando el analizador…")
+                is KiwiService.Install.Ready -> {
+                    Text("Listo: Kiwi " + KiwiService.VERSION + " en esta PC. Tocar una palabra, el repaso rápido, la escena viva, «Revisar» y «Desglosar» miran la oración entera.")
+                    AppOutlinedButton(onClick = c.kiwi::remove) { Text("Quitar") }
+                }
                 is KiwiService.Install.Failed -> {
                     Text(state.message)
                     AppOutlinedButton(onClick = { if (c.kiwi.isInstalled()) c.kiwi.retry() else c.kiwi.download() }) { Text("Reintentar") }
                 }
-                KiwiService.Install.Missing -> AppOutlinedButton(onClick = c.kiwi::download) { Text("Descargar Kiwi (84 MB)") }
+                KiwiService.Install.Missing -> AppOutlinedButton(onClick = c.kiwi::download) { Text("Descargar analizador (84 MB)") }
             }
             HorizontalDivider()
-            Text("Corrección y explicaciones", style = MaterialTheme.typography.titleMedium)
+            Text("IA", style = MaterialTheme.typography.titleMedium)
             val apis = listOf(ProviderId.GEMINI to "Gemini", ProviderId.AZURE to "Azure OpenAI")
             Choices("Revisar con", listOf(ProviderId.SHARE to "Compartir con un chat") + apis, draft.defaultProvider) { draft = draft.copy(defaultProvider = it) }
-            Choices("Explicar con", apis, draft.explainProvider) { draft = draft.copy(explainProvider = it) }
             Check("Usar respuestas fijas de prueba (Gemini y Azure, sin conexión)", draft.fixedAi) { draft = draft.copy(fixedAi = it) }
             Field("Modelo de Gemini", draft.geminiModel) { draft = draft.copy(geminiModel = it) }
-            Field("Modelo de Gemini para explicaciones", draft.explainModel) { draft = draft.copy(explainModel = it) }
             Field("Endpoint de Azure", draft.azureEndpoint) { draft = draft.copy(azureEndpoint = it) }
             Field("Despliegue de Azure", draft.azureDeployment) { draft = draft.copy(azureDeployment = it) }
             Field("Límite diario de Gemini", draft.geminiDailyLimit.toString()) { it.toIntOrNull()?.let { n -> draft = draft.copy(geminiDailyLimit = n.coerceAtLeast(0)) } }
             Field("Límite diario de Azure", draft.azureDailyLimit.toString()) { it.toIntOrNull()?.let { n -> draft = draft.copy(azureDailyLimit = n.coerceAtLeast(0)) } }
+            KeyFields(c, keys, listOf(SecretStore.GEMINI_KEY to "Gemini", SecretStore.AZURE_KEY to "Azure")) { message = it }
+            // Quién explica lo que el diccionario no tiene y traduce el repaso rápido.
+            Text("Explicaciones", style = MaterialTheme.typography.labelLarge)
+            Text(
+                "Quién explica palabras y gramática: tocar una palabra, «Más sobre esto», las tarjetas de sugerencias y las traducciones del repaso rápido. Conviene un modelo más fuerte que el de corregir: un desglose inventado desvía el estudio.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Choices("Explicar con", apis, draft.explainProvider) { draft = draft.copy(explainProvider = it) }
+            Field("Modelo de Gemini para explicaciones", draft.explainModel) { draft = draft.copy(explainModel = it) }
+            // Si pulsaste «Probar con …» porque el elegido falló, se dice y se puede volver (como en el celular).
+            val override by c.explainOverride.collectAsState()
+            override?.let { o ->
+                Text(
+                    "Por ahora explica ${o.label}: lo elegiste con «Probar con …» porque el modelo de aquí falló. Dura hasta cerrar la app.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                AppTextButton(onClick = { c.explainOverride.value = null }) { Text("Volver al elegido") }
+            }
+            Text(explainingNow(c, saved), style = MaterialTheme.typography.bodySmall)
             HorizontalDivider()
             Text("Escenas", style = MaterialTheme.typography.titleMedium)
             Check("Escena viva", draft.liveScene) { draft = draft.copy(liveScene = it) }
-            Check("Dibujar con Claude al revisar una escena", draft.sceneDrawAuto) { draft = draft.copy(sceneDrawAuto = it) }
+            // Mismos nombres que en el celular (Ajustes › Escenas → «Dibujos nuevos (Claude)»).
+            Text("Dibujos nuevos (Claude)", style = MaterialTheme.typography.labelLarge)
+            Text(
+                "Al revisar una escena, lo que se ve y la escena viva no sabía pintar lo dibuja Claude en acuarela, con tu clave de la API de Claude (se paga por uso) y como mucho ${SceneDrawings.DAILY_LIMIT} dibujos por día.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            KeyFields(c, keys, listOf(SecretStore.CLAUDE_KEY to "Claude")) { message = it }
             Field("Modelo de Claude para dibujos", draft.claudeModel) { draft = draft.copy(claudeModel = it) }
-            Text("Claves de esta PC", style = MaterialTheme.typography.titleMedium)
-            listOf(SecretStore.GEMINI_KEY to "Gemini", SecretStore.AZURE_KEY to "Azure", SecretStore.CLAUDE_KEY to "Claude").forEach { (id, name) ->
-                val stored = c.secrets.has(id)
-                OutlinedTextField(keys[id].orEmpty(), { keys[id] = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    label = { Text(if (stored) "Reemplazar clave de $name" else "Clave de $name") }, visualTransformation = PasswordVisualTransformation())
-                if (stored) AppTextButton(onClick = { c.secrets.put(id, null); keys.remove(id); message = "Se quitó la clave de $name." }) { Text("Quitar clave de $name") }
-            }
-            AppOutlinedButton(onClick = { scope.launch { message = runCatching { c.sceneDrawings.test() }.getOrElse { it.message.orEmpty() } } }) { Text("Probar conexión con Claude") }
+            var claudeTest by remember { mutableStateOf<String?>(null) }
+            AppOutlinedButton(onClick = {
+                // Como en el celular, se prueba lo que acabas de escribir: la clave y el modelo se guardan antes.
+                keys.remove(SecretStore.CLAUDE_KEY)?.takeIf { it.isNotBlank() }?.let { c.secrets.put(SecretStore.CLAUDE_KEY, it) }
+                c.settings.update { it.copy(claudeModel = draft.claudeModel) }
+                claudeTest = "Probando…"
+                scope.launch { claudeTest = runCatching { c.sceneDrawings.test() }.getOrElse { it.message ?: it.javaClass.simpleName } }
+            }, enabled = claudeTest != "Probando…") { Text("Probar conexión") }
+            claudeTest?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            Check("Dibujar al revisar una escena", draft.sceneDrawAuto) { draft = draft.copy(sceneDrawAuto = it) }
+            Text(
+                "Apagado, lo nuevo queda en espera en la ventana de dibujos y lo dibujas con «Dibujar». Hoy: ${c.sceneDrawings.usedToday()} de ${SceneDrawings.DAILY_LIMIT}.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            AppOutlinedButton(onClick = onOpenDrawings) { Text("Ver dibujos") }
         }
+    }
+}
+
+/** «Ahora explica …»: con qué se explica según lo guardado (igual que en Ajustes › IA › Explicaciones del celular). */
+private fun explainingNow(c: AppContainer, s: AppSettings): String {
+    val azureReady = c.isConfigured(ProviderId.AZURE)
+    val geminiReady = c.isConfigured(ProviderId.GEMINI)
+    return when {
+        s.explainProvider == ProviderId.AZURE && azureReady -> "Ahora explica Azure (despliegue «${s.azureDeployment}»). Cada consulta cuenta en su límite diario."
+        geminiReady -> "Ahora explica Gemini con ${s.explainModel.trim().ifEmpty { "gemini-3.8-flash" }}" +
+            (if (s.explainProvider == ProviderId.AZURE) " porque Azure no está configurado." else ".") +
+            " Su capa gratis da menos consultas al día que el modelo de corregir."
+        azureReady -> "Ahora explica Azure (despliegue «${s.azureDeployment}»): Gemini no está configurado."
+        else -> "Configura Gemini o Azure (sus claves están arriba) y pulsa «Guardar ajustes»."
+    }
+}
+
+/** Las claves de esta PC (cifradas con DPAPI; no viajan en la copia ni por Drive). Se guardan con «Guardar ajustes». */
+@Composable private fun KeyFields(c: AppContainer, keys: MutableMap<String, String>, names: List<Pair<String, String>>, report: (String) -> Unit) {
+    names.forEach { (id, name) ->
+        val stored = c.secrets.has(id)
+        OutlinedTextField(keys[id].orEmpty(), { keys[id] = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            label = { Text(if (stored) "Reemplazar clave de $name" else "Clave de $name") }, visualTransformation = PasswordVisualTransformation())
+        if (stored) AppTextButton(onClick = { c.secrets.put(id, null); keys.remove(id); report("Se quitó la clave de $name.") }) { Text("Quitar clave de $name") }
     }
 }
 

@@ -6,6 +6,8 @@ import com.jorge.koreandiary.conversation.ConversationPrompts
 import com.jorge.koreandiary.data.ExplanationStore
 import com.jorge.koreandiary.dictionary.DictionaryExplain
 import com.jorge.koreandiary.dictionary.KoreanDictionary
+import com.jorge.koreandiary.dictionary.SentenceBreakdown
+import com.jorge.koreandiary.dictionary.SentenceLemmas
 import com.jorge.koreandiary.kiwi.KiwiService
 import com.jorge.koreandiary.settings.*
 import kotlinx.coroutines.Dispatchers
@@ -119,6 +121,24 @@ interface DiaryAi {
      */
     suspend fun dictionaryExplanation(label: String, isGrammar: Boolean, meaning: String? = null): ItemExplanation? =
         withContext(Dispatchers.Default) { runCatching { DictionaryExplain.explain(dictionary, label, isGrammar, meaning, kiwi.loadedOrNull()) }.getOrNull() }
+
+    /**
+     * La forma de diccionario de [word] mirando la oración entera (들어요 en «음악을 들어요» → 듣다), con
+     * Kiwi si está bajado (lo carga, ~1 s la primera vez). null sin Kiwi o si no lo sabe.
+     */
+    suspend fun contextLemma(word: String, sentence: String): String? {
+        val analyzer = kiwi.analyzer() ?: return null
+        return withContext(Dispatchers.Default) { runCatching { SentenceLemmas.lemmaOfWord(analyzer, dictionary, sentence, word) }.getOrNull() }
+    }
+
+    /**
+     * «Desglosar» una oración, sin IA: cómo suena y cada palabra por partes con Kiwi si está bajado (lo
+     * carga); sin él, cómo suena y la forma de diccionario de cada palabra. null si algo falla.
+     */
+    suspend fun breakdown(sentence: String): SentenceBreakdown.Result? {
+        val analyzer = kiwi.analyzer()
+        return withContext(Dispatchers.Default) { runCatching { SentenceBreakdown.of(dictionary, sentence, analyzer) }.getOrNull() }
+    }
 
     /**
      * «¿De qué partes se forma?» de una palabra nativa (꿈꾸다, 일으키다), que el diccionario no
