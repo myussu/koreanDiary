@@ -1,0 +1,239 @@
+package com.jorge.koreandiary
+
+import com.jorge.koreandiary.ai.FixedResponses
+import com.jorge.koreandiary.ai.Prompts
+import com.jorge.koreandiary.ai.WorkbookParser
+import com.jorge.koreandiary.anki.CardAudio
+import com.jorge.koreandiary.anki.GrammarNote
+import com.jorge.koreandiary.anki.MaruCards
+import com.jorge.koreandiary.anki.SentenceCard
+import com.jorge.koreandiary.anki.SentenceOrigin
+import com.jorge.koreandiary.anki.SentenceWord
+import com.jorge.koreandiary.anki.WordCard
+import com.jorge.koreandiary.anki.WorkbookCards
+import com.jorge.koreandiary.data.standard.StandardCatalog
+import com.jorge.koreandiary.listen.PcmAudio
+import com.jorge.koreandiary.listen.Wav
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.sin
+
+/**
+ * Las tarjetas que el workbook manda a AnkiDroid, en el formato de Maru (pedido por Jorge el 2026-11-30):
+ * mismos campos y mismo HTML que las notas «Maru Korean» y «Maru Korean Sentence» que ya tiene en Anki.
+ */
+class AnkiCardsTest {
+
+    @Test
+    fun aWordNoteLooksLikeMaruOnes() {
+        // Como una nota real de su mazo «Coreano::2 Media::Words», hecha por Maru.
+        val fields = MaruCards.wordFields(
+            WordCard(word = "의도", surface = "의도는", meaningEn = "intention; purpose; aim", meaningEs = "intención",
+                pos = "noun", sentence = "헬레틱으로 만드려는 의도는 맞을 거야.", translation = "The intention is probably right.", source = "Brave"),
+            wordAudio = "[sound:diario_a.wav]", sentenceAudio = "[sound:diario_b.wav]",
+        )
+        assertEquals(MaruCards.WORD_FIELDS.toSet(), fields.keys)
+        assertEquals("의도", fields["Word"])
+        assertEquals("헬레틱으로 만드려는 <b>의도는</b> 맞을 거야.", fields["Sentence"])
+        assertEquals("intention; purpose; aim", fields["Meaning"])
+        assertEquals("intención", fields["MeaningEs"])
+        assertEquals("[sound:diario_a.wav]", fields["WordAudio"])
+        assertEquals("[sound:diario_b.wav]", fields["SentenceAudio"])
+        // Sin tarjeta inversa, como sus notas de Maru.
+        assertEquals("", fields["Reverse"])
+        // El orden de los campos lo da la nota en Anki.
+        assertEquals(listOf("의도", "intención", ""), MaruCards.inOrder(listOf("Word", "MeaningEs", "Inexistente"), fields))
+    }
+
+    @Test
+    fun withoutASentenceItsAudioAndTranslationStayEmpty() {
+        val fields = MaruCards.wordFields(WordCard(word = "장점", translation = "x"), sentenceAudio = "[sound:s.wav]")
+        assertEquals("", fields["Sentence"])
+        assertEquals("", fields["Translation"])
+        assertEquals("", fields["SentenceAudio"])
+    }
+
+    @Test
+    fun textIsEscapedLikeMaru() {
+        val fields = MaruCards.wordFields(WordCard(word = "a<b>", meaningEn = "to study <hard> & more"))
+        assertEquals("a&lt;b&gt;", fields["Word"])
+        assertEquals("to study &lt;hard&gt; &amp; more", fields["Meaning"])
+    }
+
+    @Test
+    fun theSentenceNoteHasMarusWordsAndGrammarBlocks() {
+        val fields = MaruCards.sentenceFields(
+            SentenceCard(
+                sentence = "뇌가 망가지는 것에는 변함이 없다",
+                translation = "The brain breaking down doesn't change.",
+                words = listOf(SentenceWord("뇌", "뇌가", "뇌 + 가 (sujeto)", "brain", "cerebro"), SentenceWord("변함", meaningEs = "cambio")),
+                grammar = listOf(GrammarNote("-는 것", "convierte el verbo en sustantivo"), GrammarNote("", "una nota sin forma")),
+            ),
+            audio = "[sound:x.wav]",
+        )
+        assertEquals(MaruCards.SENTENCE_FIELDS.toSet(), fields.keys)
+        assertEquals(
+            "<div><b>뇌가</b> <span class=\"base\">(뇌)</span> — brain · cerebro<div class=\"form\">뇌 + 가 (sujeto)</div></div>" +
+                "<div><b>변함</b> — cambio</div>",
+            fields["Words"],
+        )
+        assertEquals("<div><b>-는 것</b>: convierte el verbo en sustantivo</div><div>una nota sin forma</div>", fields["Grammar"])
+        assertEquals("[sound:x.wav]", fields["SentenceAudio"])
+    }
+
+    @Test
+    fun tagsFollowMaru() {
+        assertEquals("game::Elden_Ring", MaruCards.tag(" game::Elden Ring "))
+        assertEquals("pos::bound-noun", MaruCards.posTag("bound noun"))
+        assertEquals(listOf("diario", "added::2026-11"), MaruCards.tags(listOf("diario", " diario", "", "added::2026-11")))
+    }
+
+    @Test
+    fun theDuplicateKeyIsAnkiDroidsChecksum() {
+        // Anki: int(sha1("hello")[:8], 16); el HTML no cuenta.
+        assertEquals(0xaaf4c61dL, MaruCards.checksum("hello"))
+        assertEquals(MaruCards.checksum("hello"), MaruCards.checksum("<b>hello</b>"))
+        assertEquals("a & b", MaruCards.plain("a &amp; b"))
+    }
+
+    @Test
+    fun theNoteTypesAreMarusVersionTwo() {
+        assertTrue(MaruCards.WORD_NOTE_TYPE.css.startsWith("/* maru-model-v2 */\n"))
+        assertTrue(MaruCards.SENTENCE_NOTE_TYPE.css.contains("maru-sentence-v2 "))
+        assertEquals(listOf("Korean → English", "English → Korean"), MaruCards.WORD_NOTE_TYPE.templates.map { it.name })
+        assertTrue(MaruCards.WORD_NOTE_TYPE.templates[1].front.startsWith("{{#Reverse}}"))
+        assertEquals(listOf("Sentence"), MaruCards.SENTENCE_NOTE_TYPE.templates.map { it.name })
+    }
+
+    // ───────────────────────────── las tarjetas de una página ─────────────────────────────
+
+    private val hints = WorkbookParser.parseHints(
+        """{"ejercicios": [{"n": "1", "e": "Completa", "p": [{"f": "-는데", "t": "c", "u": "Para dar contexto.", "k": "숙제를 하는데 친구가 왔어요.", "en": "While I was doing homework, a friend came."}],
+             "r": "숙제를 하느라고 못 갔어요.", "rt": "I couldn't go because I was doing homework."}],
+            "vocab": [{"f": "학교", "t": "n", "s": "colegio", "en": "school", "o": "학교에 가느라고 바빴어요.", "ot": "I was busy going to school."},
+                      {"f": "만나다", "t": "v", "s": "ver", "en": "to meet", "o": "친구를 만났어요.", "ot": "I met a friend."},
+                      {"f": "숙제", "t": "n", "s": "tarea"}],
+            "gram": [{"f": "-느라고", "s": "por estar haciendo", "foco": true, "d": "titulo"}], "unidad": 5}"""
+    )
+
+    @Test
+    fun theWordsComeWithTheDictionaryAndThePageSentence() {
+        val catalog = StandardCatalog { name -> if (name == "vocab.tsv") listOf("1\t1\t학교\t명사\t\t") else emptyList() }
+        val words = WorkbookCards.words(hints, KiwiFixtures.dictionary, catalog, analyzer = null, source = "Workbook 4A · unidad 5", month = "2026-11")
+        assertEquals(listOf("학교", "만나다", "숙제"), words.map { it.card.word })
+        val school = words[0].card
+        assertEquals("school", school.meaningEn)
+        assertEquals("noun", school.pos)
+        assertEquals("학꾜", school.pronunciation)
+        assertEquals("1급", school.level)
+        assertTrue("Del diccionario, no de la IA: ${school.meaningEs}", school.meaningEs.isNotBlank() && school.meaningEs != "colegio")
+        assertEquals("학교에", school.surface)
+        assertEquals("I was busy going to school.", school.translation)
+        assertEquals(listOf("diario", "diario::workbook", "pos::noun", "added::2026-11"), school.tags)
+        // El verbo se resalta conjugado.
+        assertEquals("만났어요", words[1].card.surface)
+        assertEquals("verb", words[1].card.pos)
+        // Sin oración de la página, la tarjeta va sin oración.
+        assertEquals("", words[2].card.sentence)
+        assertTrue(words.all { it.preselected })
+    }
+
+    @Test
+    fun theSentencesPutYourCorrectedAnswersFirst() {
+        val review = WorkbookParser.parseReview(
+            """{"rev": [{"n": "1", "w": "숙제를 하느라고 못 가요.", "s": "fix", "c": "숙제를 하느라고 못 갔어요.", "nat": null, "x": "Pasado.", "tr": "I couldn't go because I was doing homework."}],
+                "usados": []}"""
+        )
+        val sentences = WorkbookCards.sentences(hints, review, lesson = "-느라고", KiwiFixtures.dictionary, analyzer = null, source = "Workbook", month = "2026-11")
+        // La respuesta corregida y la modelo son la misma oración: queda una, la tuya.
+        assertEquals(listOf(SentenceOrigin.ANSWER, SentenceOrigin.HINT), sentences.map { it.origin })
+        val answer = sentences[0]
+        assertTrue(answer.preselected)
+        assertFalse(sentences[1].preselected)
+        assertEquals("숙제를 하느라고 못 갔어요.", answer.card.sentence)
+        assertEquals("I couldn't go because I was doing homework.", answer.card.translation)
+        // La gramática de la lección y, sin negrita, qué escribiste y por qué cambió.
+        assertEquals(listOf("-느라고", ""), answer.card.grammar.map { it.head })
+        assertEquals("Escribiste «숙제를 하느라고 못 가요.». Pasado.", answer.card.grammar[1].body)
+        assertTrue(MaruCards.sentenceFields(answer.card)["Grammar"]!!.endsWith("<div>Escribiste «숙제를 하느라고 못 가요.». Pasado.</div>"))
+        assertTrue(answer.card.words.any { it.word == "숙제" && it.meaningEs.isNotBlank() })
+        assertEquals(listOf("diario", "sentence", "diario::workbook", "added::2026-11"), answer.card.tags)
+        // El ejemplo de la pista explica su conector.
+        assertEquals("-는데", sentences[1].card.grammar.last().head)
+    }
+
+    @Test
+    fun aPageReadBeforeTheCardsAsksToBeReadAgain() {
+        // Como las pistas y la revisión guardadas antes del 2026-11-30: sin "en", "o", "ot", "rt" ni "tr".
+        val old = WorkbookParser.parseHints(
+            """{"ejercicios": [{"n": "1", "e": "x", "p": [], "r": "숙제를 하느라고 못 갔어요."}],
+                "vocab": [{"f": "학교", "t": "n", "s": "colegio"}]}"""
+        )
+        assertTrue(WorkbookCards.hintsLackCardData(old))
+        assertFalse(WorkbookCards.hintsLackCardData(hints))
+        val oldReview = WorkbookParser.parseReview("""{"rev": [{"n": "1", "w": "학교에 가요.", "s": "ok", "c": null, "nat": null, "x": "Bien."}], "usados": []}""")
+        assertTrue(WorkbookCards.reviewLacksCardData(oldReview))
+        assertFalse(WorkbookCards.reviewLacksCardData(null))
+    }
+
+    @Test
+    fun theFixedResponsesBringWhatTheCardsNeed() {
+        val fixed = WorkbookParser.parseHints(FixedResponses.answer(Prompts.workbookHints("4A", 4, "-느라고", emptyList())))
+        assertTrue(fixed.vocabExtras.values.all { !it.english.isNullOrBlank() && !it.sentence.isNullOrBlank() && !it.sentenceEnglish.isNullOrBlank() })
+        assertTrue(fixed.exercises.all { it.answerEnglish.isNotBlank() })
+        val review = WorkbookParser.parseReview(FixedResponses.answer(Prompts.workbookReview("4A", 4, fixed.exercises)))
+        assertTrue(review.items.all { it.translation.isNotBlank() })
+    }
+
+    // ───────────────────────────── el audio ─────────────────────────────
+
+    /** Un tono de [ms] (como una palabra dicha) o silencio, a 24 kHz. */
+    private fun pcm(vararg parts: Pair<Boolean, Int>): PcmAudio {
+        val rate = 24_000
+        val samples = parts.flatMap { (voice, ms) ->
+            List(rate * ms / 1000) { i -> if (voice) (8000 * sin(2 * PI * 220 * i / rate)).toInt() else 0 }
+        }
+        val bytes = ByteArray(samples.size * 2)
+        samples.forEachIndexed { i, s -> bytes[2 * i] = s.toByte(); bytes[2 * i + 1] = (s shr 8).toByte() }
+        return PcmAudio(bytes, rate)
+    }
+
+    @Test
+    fun oneRequestIsCutIntoOneSoundPerText() {
+        val audio = pcm(false to 300, true to 500, false to 1200, true to 1800, false to 1200, true to 600, false to 300)
+        val parts = CardAudio.split(audio, listOf("학교", "학교에 가느라고 바빴어요.", "숙제"))!!
+        assertEquals(3, parts.size)
+        // Sin el silencio de las puntas: queda la voz y un respiro.
+        assertTrue(parts.map { it.durationMs }.toString(), parts[0].durationMs in 450L..800L)
+        assertTrue(parts[1].durationMs in 1700L..2100L)
+    }
+
+    @Test
+    fun withoutPausesThereIsNoAudioRatherThanTheWrongOne() {
+        assertNull(CardAudio.split(pcm(true to 4000), listOf("학교", "숙제", "만나다")))
+    }
+
+    @Test
+    fun theWavIsWhatAnkiPlays() {
+        val audio = pcm(true to 200)
+        val parsed = Wav.parse(CardAudio.wav(audio))
+        assertEquals(24_000, parsed.rate)
+        assertTrue(parsed.data.contentEquals(audio.data))
+    }
+
+    @Test
+    fun eachTextOnceAndANamePerTextAndVoice() {
+        val texts = CardAudio.texts(
+            listOf(WordCard("학교", sentence = "학교에 가요."), WordCard("숙제", sentence = "학교에 가요.")),
+            listOf(SentenceCard("학교에 가요.")),
+        )
+        assertEquals(listOf("학교", "학교에 가요.", "숙제"), texts)
+        assertEquals(CardAudio.fileName("학교", "Kore"), CardAudio.fileName(" 학교 ", "Kore"))
+        assertFalse(CardAudio.fileName("학교", "Kore") == CardAudio.fileName("학교", "Puck"))
+        assertTrue(CardAudio.fileName("학교", "Kore").matches(Regex("diario_[0-9a-f]{32}\\.wav")))
+    }
+}

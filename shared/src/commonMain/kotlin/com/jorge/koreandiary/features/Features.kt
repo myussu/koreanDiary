@@ -108,6 +108,8 @@ object Features {
                 phone("Pistas para combinar esa gramática con otras, con una respuesta modelo escondida."),
                 phone("Eliges qué gramáticas impresas entran a tu lista (★ es la de la lección)."),
                 phone("Foto de tus respuestas: bien, corregir o correcto pero más natural."),
+                phone("«Tarjetas para Anki»: las palabras de la página (con la oración donde salen) y tus respuestas corregidas van a AnkiDroid en el formato de Maru, con audio de Gemini; lo que ya está en Anki sale «ya en Anki». Las respuestas modelo y los «Ejemplos de las pistas» se marcan si los quieres."),
+                phone("«Cambiar» los mazos (de entrada, Coreano::<tu nivel>::Words y ::Sentences) y «Sincronizar AnkiDroid» para verlas en la PC. En una página leída antes de las tarjetas, «Pedir pistas otra vez» y «Revisar otra vez» traen el inglés que falta."),
             ),
         ),
         FeatureGroup(
@@ -355,6 +357,11 @@ object Features {
                     "Revisas tus respuestas",
                     "Resuelves en el libro y les tomas foto: cada una sale bien, a corregir o correcta pero más natural. Cuenta para tu repaso.",
                     listOf("Foto de mis respuestas", "Revisar otra vez"),
+                ),
+                FlowStep(
+                    "Mandas tarjetas a Anki",
+                    "Marcas las palabras y oraciones que quieres (tus respuestas corregidas ya vienen marcadas) y van a AnkiDroid con audio. La primera vez das permiso.",
+                    listOf("Permitir acceso a AnkiDroid", "Enviar N a Anki", "Sincronizar AnkiDroid"),
                 ),
             ),
         ),

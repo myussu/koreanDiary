@@ -32,6 +32,8 @@ data class WorkbookSession(
     val exerciseCount: Int = 0,
     /** Gramática de la lección con la que se pidieron las pistas; null = la detectó la IA. */
     val focus: String? = null,
+    /** Lo que ya se mandó a Anki desde esta página (claves de [com.jorge.koreandiary.anki.WorkbookCards]). */
+    val ankiSent: Set<String> = emptySet(),
 )
 
 /**
@@ -177,6 +179,7 @@ class WorkbookStore(private val context: Context) {
                 reviewedItems = o.optInt("reviewedItems"),
                 exerciseCount = o.optInt("exerciseCount"),
                 focus = o.optString("focus").ifBlank { null },
+                ankiSent = o.optJSONArray("ankiSent")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }.toSet() }.orEmpty(),
             )
         } catch (e: org.json.JSONException) {
             null
@@ -196,6 +199,7 @@ class WorkbookStore(private val context: Context) {
             .put("reviewedItems", s.reviewedItems)
             .put("exerciseCount", s.exerciseCount)
             .put("focus", s.focus ?: "")
+            .put("ankiSent", org.json.JSONArray(s.ankiSent.sorted()))
         File(dir(s.id).apply { mkdirs() }, "session.json").writeText(o.toString())
     }
 

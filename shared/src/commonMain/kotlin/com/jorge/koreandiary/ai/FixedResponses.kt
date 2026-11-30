@@ -216,16 +216,22 @@ object FixedResponses {
             .put(
                 JSONObject().put("n", "1").put("e", "Completa la oración con la gramática de la lección.")
                     .put("p", JSONArray().put(hint("-는데", "c", "Para dar contexto antes.", "숙제를 하는데 친구가 왔어요.", "While I was doing homework, a friend came.")))
-                    .put("r", "숙제를 하느라고 못 갔어요.")
+                    .put("r", "숙제를 하느라고 못 갔어요.").put("rt", "I couldn't go because I was doing homework.")
             )
             .put(
                 JSONObject().put("n", "2").put("e", "Responde la pregunta.")
                     .put("p", JSONArray().put(hint("주말", "n", "Para decir cuándo.", "주말에 청소하느라고 바빴어요.", "I was busy cleaning on the weekend.")))
-                    .put("r", "주말에 이사하느라고 바빴어요.")
+                    .put("r", "주말에 이사하느라고 바빴어요.").put("rt", "I was busy moving on the weekend.")
             )
         return JSONObject()
             .put("ejercicios", exercises)
-            .put("vocab", JSONArray().put(JSONObject().put("f", "미용실").put("t", "n").put("s", "peluquería")).put(JSONObject().put("f", "이사").put("t", "n").put("s", "mudanza")))
+            .put(
+                "vocab", JSONArray()
+                    .put(JSONObject().put("f", "미용실").put("t", "n").put("s", "peluquería").put("en", "hair salon")
+                        .put("o", "미용실에 가느라고 늦었어요.").put("ot", "I was late because I went to the hair salon."))
+                    .put(JSONObject().put("f", "이사").put("t", "n").put("s", "mudanza").put("en", "moving (house)")
+                        .put("o", "주말에 이사하느라고 바빴어요.").put("ot", "I was busy moving on the weekend."))
+            )
             .put(
                 "gram", JSONArray()
                     .put(JSONObject().put("f", focus).put("s", "gramática de la lección").put("foco", true).put("d", "titulo"))
@@ -242,8 +248,11 @@ object FixedResponses {
             val o = JSONObject().put("n", n).put("w", "숙제를 하느라고 못 갔어요.")
             when (i) {
                 0 -> o.put("s", "fix").put("c", "숙제를 하느라고 못 갔어요.").put("nat", JSONObject.NULL).put("x", "Respuesta fija: corrección de prueba.")
+                    .put("tr", "I couldn't go because I was doing homework.")
                 1 -> o.put("s", "nat").put("c", JSONObject.NULL).put("nat", "숙제하느라 못 갔어요.").put("x", "Respuesta fija: así suena más natural.")
+                    .put("tr", "I couldn't go because of homework.")
                 else -> o.put("s", "ok").put("c", JSONObject.NULL).put("nat", JSONObject.NULL).put("x", "Bien.")
+                    .put("tr", "I couldn't go because I was doing homework.")
             }
             rev.put(o)
         }

@@ -339,19 +339,22 @@ object WorkbookParser {
                     )
                 },
                 answer = o.str("r") ?: "",
+                answerEnglish = o.str("rt") ?: "",
             )
         }
-        val vocab = json.optJSONArray("vocab").mapObjects { o ->
-            val f = o.str("f") ?: return@mapObjects null
-            UsedItemDto(null, f, CorrectionParser.normalizeKind(o.str("t"), f), true, o.str("s"))
-        }.filterNot { it.isGrammar }
+        val vocabObjects = json.optJSONArray("vocab").mapObjects { o -> o.str("f")?.let { f -> f to o } }
+        val vocab = vocabObjects.map { (f, o) -> UsedItemDto(null, f, CorrectionParser.normalizeKind(o.str("t"), f), true, o.str("s")) }
+            .filterNot { it.isGrammar }
+        // Para Anki: significado en inglés y la oración de la página. Las respuestas de antes no los traen.
+        val extras = vocabObjects.associate { (f, o) -> f to WorkbookVocabExtra(o.str("en"), o.str("o"), o.str("ot")) }
+            .filterValues { it.english != null || it.sentence != null }
         val grammar = json.optJSONArray("gram").mapObjects { o ->
             val f = o.str("f") ?: return@mapObjects null
             WorkbookGrammar(form = f, meaning = o.str("s"), focus = isTrue(o.opt("foco")), where = o.str("d"))
         }.distinctBy { it.form }
         // Una página de explicación (student book) puede no tener ejercicios: basta con su gramática o vocabulario.
         if (exercises.isEmpty() && grammar.isEmpty() && vocab.isEmpty()) throw ParseException("No se encontraron ejercicios ni gramática en la respuesta.")
-        return WorkbookHints(exercises, vocab, grammar, unit(json.opt("unidad")))
+        return WorkbookHints(exercises, vocab, grammar, unit(json.opt("unidad")), extras)
     }
 
     fun parseReview(raw: String): WorkbookReview {
@@ -369,6 +372,7 @@ object WorkbookParser {
                 corrected = o.str("c"),
                 natural = o.str("nat"),
                 explanation = o.str("x") ?: "",
+                translation = o.str("tr") ?: "",
             )
         }
         val used = CorrectionParser.parseUsedItems(json.optJSONArray("usados"))

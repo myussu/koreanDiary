@@ -148,7 +148,16 @@ data class WorkbookHints(
     val grammar: List<WorkbookGrammar> = emptyList(),
     /** Número de unidad o lección si se ve en la página. */
     val unit: Int? = null,
+    /** Para las tarjetas de Anki, por forma del vocabulario: su significado en inglés y una oración que la usa. */
+    val vocabExtras: Map<String, WorkbookVocabExtra> = emptyMap(),
 )
+
+/**
+ * Lo que una palabra impresa necesita para su tarjeta de Anki (formato de Maru): el significado en inglés y
+ * la oración de la página donde aparece (si no aparece en ninguna, una corta de la IA), con su traducción al
+ * inglés. El significado en español sale del diccionario.
+ */
+data class WorkbookVocabExtra(val english: String?, val sentence: String?, val sentenceEnglish: String?)
 
 /** Gramática impresa en una página del workbook. */
 data class WorkbookGrammar(
@@ -168,6 +177,8 @@ data class WorkbookExercise(
     val hints: List<WorkbookHint>,
     /** Respuesta modelo: se muestra solo al pulsar "Ver respuesta". */
     val answer: String,
+    /** Su traducción al inglés, para la tarjeta de Anki. */
+    val answerEnglish: String = "",
 )
 
 data class WorkbookHint(
@@ -191,6 +202,16 @@ data class WorkbookReviewItem(
     val corrected: String?,
     val natural: String?,
     val explanation: String,
-)
+    /** La versión buena (corregida, más natural o tal cual) traducida al inglés, para la tarjeta de Anki. */
+    val translation: String = "",
+) {
+    /** La oración que vale: la corregida, la más natural o la tuya si estaba bien. */
+    val finalSentence: String
+        get() = when (status) {
+            ReviewStatus.FIX -> corrected ?: written
+            ReviewStatus.NATURAL -> natural ?: written
+            ReviewStatus.OK -> written
+        }.trim()
+}
 
 data class WorkbookReview(val items: List<WorkbookReviewItem>, val used: List<UsedItemDto>)

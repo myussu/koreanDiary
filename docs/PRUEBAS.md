@@ -45,7 +45,7 @@ Con respuestas fijas funcionan:
 - «Actualizar».
 - Las explicaciones de las sugerencias.
 - El repaso rápido.
-- Las fotos del workbook (pistas y revisión).
+- Las fotos del workbook (pistas y revisión) y sus tarjetas para Anki (con la voz del celular en vez de la de Gemini).
 
 Necesitan la IA real (Gemini con clave): **Hablar y escuchar** (voz en vivo y pódcast) y los dibujos de
 Claude.
@@ -210,6 +210,20 @@ agrega el detalle del aviso o el logcat.
   ```
 - [ ] Con respuestas fijas: dos ejercicios con pistas, vocabulario y gramática (★ la de la lección); elegir cuáles entran a tu lista.
 - [ ] Foto de las respuestas: el primero «corregir», el segundo «más natural», el resto «bien».
+- [ ] «Tarjetas para Anki» sin AnkiDroid: dice que lo instales y no ofrece enviar.
+- [ ] Con AnkiDroid instalado en el emulador (el APK de sus releases en GitHub; ábrelo una vez para que cree su colección):
+  «Permitir acceso a AnkiDroid» → el permiso de Android → aparece «Enviar N a Anki». Las palabras traen su oración con la palabra
+  resaltada, «noun · 1급» y los dos significados; antes de revisar dice que tus respuestas se suman después; al revisar, tus
+  respuestas corregidas aparecen marcadas. «Ejemplos de las pistas (N)» abre los ejemplos, sin marcar.
+- [ ] La primera vez, AnkiDroid no tiene los tipos de nota de Maru: sale «Falta el formato de Maru en AnkiDroid» → «Crearlo y enviar».
+  En AnkiDroid, el mazo `Coreano::<nivel>::Words` tiene las palabras con el formato de Maru (resaltado azul, significado en inglés y
+  en español) y `::Sentences` las oraciones con «Grammar & conjugations» y la lista de palabras. Con respuestas fijas el audio es
+  de la voz del celular (si el emulador no tiene voz coreana, van sin audio y lo dice).
+- [ ] Volver a abrir la página: lo mandado sale «ya en Anki» y no se puede volver a mandar. «Cambiar» los mazos se recuerda en la
+  página siguiente.
+- [ ] Una página leída antes de las tarjetas (sin "en"/"o" en las pistas ni "tr" en la revisión; las respuestas fijas siempre los
+  traen, así que solo se ve con páginas viejas) avisa que le falta el inglés, con «Pedir pistas otra vez» y «Revisar otra vez».
+  La condición se prueba en `AnkiCardsTest`.
 
 ### Ajustes
 
