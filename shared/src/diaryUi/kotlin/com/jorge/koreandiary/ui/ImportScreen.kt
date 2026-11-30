@@ -1,10 +1,5 @@
 package com.jorge.koreandiary.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,7 +21,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.ai.GrammarTxtParser
@@ -35,14 +29,16 @@ import com.jorge.koreandiary.ai.ImportPayload
 import com.jorge.koreandiary.ai.ParseException
 import com.jorge.koreandiary.ai.Prompts
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
+/**
+ * Importar tu lista: gramática en TXT (sin IA) o cualquier lista con un chat. Se compila en el celular
+ * y en la PC; elegir el archivo y copiar al portapapeles los pone cada versión
+ * ([rememberTextFilePicker], [rememberCopyText]).
+ */
 @Composable
 fun ImportScreen(container: AppContainer, onBack: () -> Unit) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var level by remember { mutableStateOf(container.settings.state.value.level) }
     var pasted by remember { mutableStateOf("") }
@@ -50,25 +46,21 @@ fun ImportScreen(container: AppContainer, onBack: () -> Unit) {
     var preview by remember { mutableStateOf<ImportPayload?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
+    val copy = rememberCopyText()
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            try {
-                val text = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+    val pickFile = rememberTextFilePicker { read ->
+        read.fold(
+            onSuccess = { text ->
+                try {
+                    preview = GrammarTxtParser.parse(text, level.trim().ifEmpty { "3A" })
+                    message = null
+                } catch (e: ParseException) {
+                    message = e.message
                 }
-                preview = GrammarTxtParser.parse(text, level.trim().ifEmpty { "3A" })
-                message = null
-            } catch (e: ParseException) {
-                message = e.message
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Un archivo de Drive sin conexión, uno que ya no está: antes esto cerraba la app.
-                message = "No se pudo leer el archivo. Si está en Drive, revisa que tengas conexión."
-            }
-        }
+            },
+            // Un archivo de Drive sin conexión, uno que ya no está: antes esto cerraba la app.
+            onFailure = { message = it.message ?: "No se pudo leer el archivo." },
+        )
     }
 
     Column(
@@ -88,7 +80,7 @@ fun ImportScreen(container: AppContainer, onBack: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedTextField(value = level, onValueChange = { level = it }, label = { Text("Nivel de las unidades (p. ej. 3A)") }, singleLine = true)
-                AppButton(onClick = { picker.launch(arrayOf("text/*")) }) { Text("Elegir archivo TXT") }
+                AppButton(onClick = pickFile) { Text("Elegir archivo TXT") }
                 Text("…o pega el contenido aquí:", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(
                     value = pastedTxt,
@@ -115,9 +107,8 @@ fun ImportScreen(container: AppContainer, onBack: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                 )
                 AppOutlinedButton(onClick = {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("prompt", Prompts.importList("(pega tu lista aquí)")))
-                    message = "Prompt copiado. Reemplaza “(pega tu lista aquí)” con tu lista."
+                    message = if (copy(Prompts.importList("(pega tu lista aquí)"))) "Prompt copiado. Reemplaza “(pega tu lista aquí)” con tu lista."
+                    else "No se pudo copiar: el portapapeles está ocupado. Prueba otra vez."
                 }) { Text("Copiar prompt de importación") }
                 OutlinedTextField(
                     value = pasted,

@@ -43,7 +43,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jorge.koreandiary.AppContainer
-import com.jorge.koreandiary.BuildConfig
 import com.jorge.koreandiary.ai.CorrectionRequest
 import com.jorge.koreandiary.ai.Prompts
 import com.jorge.koreandiary.ai.ItemExplanation
@@ -1097,7 +1096,7 @@ private fun CardView(
             }
             Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                 // Versión de prueba: responder sin escribir coreano (docs/PRUEBAS.md).
-                if (BuildConfig.PRUEBA && answering) {
+                if (studyTestButtons && answering) {
                     AppTextButton(onClick = { vm.checkTyped(card.answer) }, modifier = Modifier.testTag("repaso_prueba_bien")) { Text("Prueba: bien") }
                     AppTextButton(onClick = { vm.checkTyped("x") }, modifier = Modifier.testTag("repaso_prueba_mal")) { Text("Prueba: mal") }
                     Box(Modifier.weight(1f))
@@ -1119,7 +1118,7 @@ private fun CardView(
                 AppButton(onClick = vm::next) { Text(if (state.index + 1 < state.cards.size) "Siguiente" else "Terminar") }
             }
             Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                if (BuildConfig.PRUEBA) {
+                if (studyTestButtons) {
                     AppTextButton(onClick = { vm.checkTyped(card.answer) }, modifier = Modifier.testTag("repaso_copia_bien")) { Text("Prueba: bien") }
                     AppTextButton(onClick = { vm.checkTyped("x") }, modifier = Modifier.testTag("repaso_copia_mal")) { Text("Prueba: mal") }
                     Box(Modifier.weight(1f))
@@ -1257,6 +1256,7 @@ private fun AnswerPad(
             onStrokeFinished = onStroke,
             onErase = {},
             modifier = Modifier.fillMaxSize(),
+            fixed = true,
         )
         if (strokes.isEmpty()) {
             Text(

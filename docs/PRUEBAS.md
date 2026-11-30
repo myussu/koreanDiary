@@ -233,8 +233,44 @@ Esto no se puede probar en el emulador:
 - [ ] Hablar y escuchar con Gemini real, con la pantalla apagada y con audífonos Bluetooth.
 - [ ] Dibujos de Claude al revisar una escena (con clave de Claude).
 
+## En la PC (escritorio)
+
+Diario, Escenas y Estudio son el mismo código que en el celular (`shared/src/diaryUi`), así que la lista
+de arriba vale también aquí. Lo propio de la PC:
+
+```bash
+# Las pruebas de la ventana (usan su propia carpeta de datos, no la tuya) y las capturas en desktopApp/build/screens
+./gradlew :desktopApp:test
+
+# Armar la app: desktopApp/build/compose/binaries/main/app/KoreanDiary/KoreanDiary.exe
+./gradlew :desktopApp:createDistributable
+```
+
+La app guarda todo en `%APPDATA%\KoreanDiary`. Para abrirla con datos aparte (sin tocar tu diario de la
+PC), en PowerShell: `$env:JAVA_TOOL_OPTIONS = "-Dkoreandiary.dataDir=C:\otra\carpeta"` y después el `.exe`.
+En Ajustes › IA, «Usar respuestas fijas de prueba» hace lo mismo que la versión de prueba del celular.
+
+- [ ] Inicio: «Nueva página», «Escenas», «Estudio», «Ajustes» y «?».
+- [ ] Estudio: las cinco pestañas en una columna centrada. «Importar» › «Elegir archivo TXT» abre el diálogo de Windows (lee los TXT del Bloc de notas, en UTF-8 o UTF-16); «Copiar prompt de importación» deja el prompt en el portapapeles.
+- [ ] Repaso rápido: responder en el recuadro con el lápiz o el ratón y «Comprobar» (Windows lee la letra; hace falta «Escritura a mano» del idioma coreano), o con «Teclado». La rueda del ratón sobre el recuadro no mueve lo escrito. «Escuchar» usa la voz coreana de Windows; si no está instalada, lo dice.
+- [ ] «Prueba de vocabulario» hasta «Listo»; cerrar la app y abrirla: «Tu nivel» sigue mostrando el resultado.
+- [ ] Ajustes: los grupos General, Escritura, IA y Escenas en una página; «Guardar ajustes».
+
+### Sincronización con Drive (solo con la cuenta de Jorge)
+
+No se puede probar sin el proyecto de Google de Jorge (los dos clientes OAuth del `README.md`); la lógica
+se prueba en `DriveStudyTest` y `DriveHttpTest`. Con los dos equipos conectados a la misma cuenta:
+
+- [ ] En la PC, Ajustes › «Conectar con Google»: abre el navegador, y al volver dice «Última sincronización · …». Estudio muestra la lista y el nivel del celular.
+- [ ] Un «Repaso rápido» en el celular → «Sincronizar ahora» en los dos → en Estudio de la PC esa palabra muestra «Usada N veces» y la misma fecha de repaso. Y al revés.
+- [ ] «Prueba de vocabulario» en un equipo → en el otro, «Tu nivel» muestra «Por la prueba de vocabulario: nivel N» y «Para agregar › Vocabulario» trae las que no conociste.
+- [ ] Cambiar el nivel en Ajustes de un equipo → cambia en el otro.
+- [ ] «Corregir», «Quitar de mi lista», «Agregar» y «Ya lo sé» en un equipo → igual en el otro. «Tus oraciones» no viaja: sale de las páginas de cada equipo.
+- [ ] Con la PC sin internet, repasar; al volver la conexión, «Cambios pendientes de enviar» baja a cero.
+
 ## Notas para Claude Code
 
 - Lee `CLAUDE.md` y `docs/ARCHITECTURE.md` antes de tocar código.
+- En las pruebas de la ventana de la PC, `performScrollTo()` necesita el reloj automático: con `mainClock.autoAdvance = false` no termina nunca (la animación de desplazamiento no avanza) y la prueba se queda sin memoria.
 - Para probar, instala siempre `:app:installDebug` (la versión de prueba). Para cambiar el código, sigue las reglas de `CLAUDE.md`: rama, PR y las dos compilaciones de GitHub Actions en verde.
 - Si algo falla, anota los pasos exactos, la captura y el logcat, y propón el arreglo en una rama aparte.

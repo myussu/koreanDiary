@@ -13,8 +13,6 @@ import com.jorge.koreandiary.data.db.AppDatabase
 import com.jorge.koreandiary.data.db.androidKoreanDictionary
 import com.jorge.koreandiary.data.db.androidStandardCatalog
 import com.jorge.koreandiary.data.db.create
-import com.jorge.koreandiary.dictionary.SentenceBreakdown
-import com.jorge.koreandiary.dictionary.SentenceLemmas
 import com.jorge.koreandiary.pronunciation.SoundAlike
 import com.jorge.koreandiary.kiwi.KiwiService
 import com.jorge.koreandiary.ink.HandwritingRecognizer
@@ -37,7 +35,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** Inyección de dependencias manual: suficiente para una app de este tamaño. */
 class AppContainer(val app: Application) : DiaryAi {
@@ -72,8 +69,8 @@ class AppContainer(val app: Application) : DiaryAi {
     val driveAuth: AndroidDriveAuthorization = AndroidDriveAuthorization(app) { driveSync.state.value.email }
     val driveSync: StudySync = StudySync(database, java.io.File(app.noBackupFilesDir, "drive-link.json"),
         "phone", driveAuth, appScope,
-        { settings.state.value.let { StudyLevels(it.level, it.grammarLevels) } },
-        { levels -> settings.update { it.copy(level = levels.level, grammarLevels = levels.grammar) } },
+        { settings.state.value.let { StudyLevels(it.level, it.grammarLevels, it.vocabTest) } },
+        { levels -> settings.update { it.copy(level = levels.level, grammarLevels = levels.grammar, vocabTest = levels.vocabTest) } },
         { workbook.recentLessonGrammar(System.currentTimeMillis()) })
 
     /**
@@ -124,7 +121,7 @@ class AppContainer(val app: Application) : DiaryAi {
     init {
         DriveSyncJob.listen(app, driveSync)
         appScope.launch {
-            settings.state.map { it.level to it.grammarLevels }.distinctUntilChanged().drop(1).collect { driveSync.request() }
+            settings.state.map { Triple(it.level, it.grammarLevels, it.vocabTest) }.distinctUntilChanged().drop(1).collect { driveSync.request() }
         }
         // Antes de instalar cada actualización: primero se guarda lo que estés escribiendo y después
         // va una copia de todo (carpeta elegida o dentro de la app).
@@ -142,28 +139,8 @@ class AppContainer(val app: Application) : DiaryAi {
         }
     }
 
-    /**
-     * La forma de diccionario de [word] mirando la oración entera (들어요 en «음악을 들어요» → 듣다), con
-     * Kiwi si está bajado (lo carga, ~1 s la primera vez). null sin Kiwi o si no lo sabe.
-     */
-    suspend fun contextLemma(word: String, sentence: String): String? {
-        val analyzer = kiwi.analyzer() ?: return null
-        return withContext(Dispatchers.Default) { runCatching { SentenceLemmas.lemmaOfWord(analyzer, dictionary, sentence, word) }.getOrNull() }
-    }
-
-    /**
-     * «Desglosar» una oración, sin IA: cómo suena y cada palabra por partes con Kiwi si está bajado (lo
-     * carga); sin él, cómo suena y la forma de diccionario de cada palabra. null si algo falla.
-     */
-    suspend fun breakdown(sentence: String): SentenceBreakdown.Result? {
-        val analyzer = kiwi.analyzer()
-        return withContext(Dispatchers.Default) { runCatching { SentenceBreakdown.of(dictionary, sentence, analyzer) }.getOrNull() }
-    }
-
     /** «Suena como»: la palabra del diccionario que se escribió como suena (para «Por revisar»). */
     val soundAlike by lazy { SoundAlike(dictionary) }
-
-
 }
 
 class KoreanDiaryApp : Application() {

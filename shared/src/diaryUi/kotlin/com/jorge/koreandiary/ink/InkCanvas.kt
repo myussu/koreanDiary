@@ -107,6 +107,11 @@ fun InkCanvas(
     modifier: Modifier = Modifier,
     onInsertLine: (Int) -> Unit = {},
     scroll: InkScrollState = rememberInkScrollState(),
+    /**
+     * Un recuadro de un solo renglón (la respuesta del repaso rápido): no crece hacia abajo ni se
+     * desplaza. Sin esto, la rueda del ratón sobre el recuadro se llevaba lo escrito fuera de la vista.
+     */
+    fixed: Boolean = false,
 ) {
     // El trazo en curso: una lista simple y un contador que avisa al dibujo. El lápiz manda cientos
     // de puntos por segundo; una lista de estado haría una copia por cada uno.
@@ -124,7 +129,7 @@ fun InkCanvas(
     val liveShape = remember { StrokeShape(Path()) }
     val uniformStyle = remember(strokeWidthPx) { Stroke(width = strokeWidthPx, cap = StrokeCap.Round, join = StrokeJoin.Round) }
     var viewport by remember { mutableFloatStateOf(0f) }
-    val contentHeight = inkContentHeight(strokes, lineHeightPx, reviewedLines, viewport)
+    val contentHeight = if (fixed) viewport else inkContentHeight(strokes, lineHeightPx, reviewedLines, viewport)
 
     SideEffect {
         scroll.lineHeight = lineHeightPx
@@ -146,7 +151,7 @@ fun InkCanvas(
                     }
                 }
             }
-            .pointerInput(tool, stylusOnly, lineHeightPx) {
+            .pointerInput(tool, stylusOnly, lineHeightPx, fixed) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val downSample = nativePenSample(down.type, down.uptimeMillis)
@@ -179,7 +184,10 @@ fun InkCanvas(
 
                     // Dentro de la hoja: el gesto sigue llegando aunque el lápiz salga del lienzo, y un
                     // trazo que terminaba fuera del borde quedaba guardado con puntos fuera de la página.
-                    fun page(p: Offset) = Offset(p.x.coerceIn(0f, size.width.toFloat()), (p.y + scroll.offset).coerceAtLeast(0f))
+                    fun page(p: Offset) = Offset(
+                        p.x.coerceIn(0f, size.width.toFloat()),
+                        (p.y + scroll.offset).coerceIn(0f, if (fixed) size.height.toFloat() else Float.MAX_VALUE),
+                    )
                     var erasing = tool == InkTool.ERASER || down.type == PointerType.Eraser || (downSample >= 0 && downSample and 2048 != 0)
                     var scrolling = false
                     live.clear()

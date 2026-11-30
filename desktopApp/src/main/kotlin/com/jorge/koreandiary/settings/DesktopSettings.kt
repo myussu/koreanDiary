@@ -35,6 +35,7 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
         claudeModel = json.optString("claudeModel", defaults.claudeModel), sceneDrawAuto = json.optBoolean("sceneDrawAuto", true),
         liveScene = json.optBoolean("liveScene", true), penWidth = json.optString("penWidth", defaults.penWidth),
         penPressure = json.optBoolean("penPressure", true), showMascot = json.optBoolean("showMascot", true),
+        vocabTest = json.optString("vocabTest"),
     ))
     val state = _state.asStateFlow()
 
@@ -47,6 +48,7 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
             .put("geminiDailyLimit", s.geminiDailyLimit).put("azureDailyLimit", s.azureDailyLimit)
             .put("claudeModel", s.claudeModel).put("sceneDrawAuto", s.sceneDrawAuto).put("liveScene", s.liveScene)
             .put("penWidth", s.penWidth).put("penPressure", s.penPressure).put("showMascot", s.showMascot)
+            .put("vocabTest", s.vocabTest)
         saveJson(file, json)
         _state.value = s
     }

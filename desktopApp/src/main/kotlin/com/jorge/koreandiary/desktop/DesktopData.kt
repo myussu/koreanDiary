@@ -135,6 +135,8 @@ object BackupImporter {
                 grammarLevels = prefs["grammarLevels"] as? String ?: current.grammarLevels,
                 profile = prefs["profile"] as? String ?: current.profile,
                 lineRatio = (prefs["lineRatio"] as? Number)?.toFloat()?.takeIf { it > 0 && it <= 1 } ?: current.lineRatio,
+                // La prueba de vocabulario de Estudio › «Tu nivel» viaja con la copia.
+                vocabTest = (prefs["vocabTest"] as? String)?.takeIf { it.isNotBlank() } ?: current.vocabTest,
             )
         }
         staging.deleteRecursively()

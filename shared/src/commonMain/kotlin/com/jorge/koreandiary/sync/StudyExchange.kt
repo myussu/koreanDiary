@@ -40,6 +40,11 @@ class StudyExchange(
             // todavía no tiene una palabra o página local a la que enlazar.
             for (k in local.keys + prior.keys) {
                 if (k.startsWith("seed/") && k !in local) continue
+                if (k == VOCAB_TEST_KEY && k !in local) {
+                    // Este equipo no tiene la prueba (p. ej. tras restaurar una copia): se toma la registrada.
+                    if (vocabTestIn(prior[k]?.body) != null) changed += k
+                    continue
+                }
                 val before = prior[k]
                 val value = local[k]
                 if (value == before?.observed) continue
@@ -55,9 +60,19 @@ class StudyExchange(
                 if (old?.body != edit.body) changed += edit.key
             }
             if (changed.isNotEmpty()) {
-                val updatedLevels = projection.apply(records, changed)
-                // Respetar una edición de ajustes ocurrida mientras se incorporaban los lotes.
-                if (updatedLevels != null && levels() == currentLevels && updatedLevels != currentLevels) setLevels(updatedLevels)
+                val updatedLevels = projection.apply(records, changed, currentLevels)
+                if (updatedLevels != null) {
+                    // Respetar una edición de ajustes ocurrida mientras se incorporaban los lotes: los
+                    // niveles y la prueba de vocabulario son datos aparte, cada uno con su edición.
+                    val now = levels()
+                    val sameLevels = now.level == currentLevels.level && now.grammar == currentLevels.grammar
+                    val merged = StudyLevels(
+                        level = if (sameLevels) updatedLevels.level else now.level,
+                        grammar = if (sameLevels) updatedLevels.grammar else now.grammar,
+                        vocabTest = if (now.vocabTest == currentLevels.vocabTest) updatedLevels.vocabTest else now.vocabTest,
+                    )
+                    if (merged != now) setLevels(merged)
+                }
                 val after = projection.read(updatedLevels ?: currentLevels)
                 for ((k, r) in records.toMap()) {
                     if (k.startsWith("seed/") || k.startsWith("lessons/")) continue

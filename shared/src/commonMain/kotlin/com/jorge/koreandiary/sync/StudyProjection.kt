@@ -13,7 +13,22 @@ internal fun JSONArray.textOrNull(index: Int): String? = if (isNull(index)) null
 internal fun JSONArray.intOrNull(index: Int): Int? = if (isNull(index)) null else getInt(index)
 internal fun JSONArray.strings() = (0 until length()).map { getString(it) }
 
-data class StudyLevels(val level: String, val grammar: String)
+/**
+ * Lo de Ajustes que es parte del estudio: tu nivel, los niveles de gramática a sugerir y el resultado
+ * de la «Prueba de vocabulario» ([vocabTest], el JSON de `progress.VocabTest`; "" si no la hiciste).
+ */
+data class StudyLevels(val level: String, val grammar: String, val vocabTest: String = "")
+
+/**
+ * Clave del resultado de la prueba de vocabulario. No tenerla en un equipo no es haberla borrado. Su
+ * cuerpo es, como todos, un arreglo JSON (con el texto de la prueba adentro): las versiones anteriores
+ * leen cada cuerpo como arreglo antes de mirar la clave, y con otra cosa dejarían de sincronizar.
+ */
+internal const val VOCAB_TEST_KEY = "levels/vocab"
+
+/** La prueba de vocabulario que trae el cuerpo registrado, o null si no hay una que se pueda leer. */
+internal fun vocabTestIn(body: String?): String? = runCatching { body?.let { JSONArray(it).textOrNull(0) } }.getOrNull()
+    ?.takeIf { com.jorge.koreandiary.progress.VocabTest.decode(it) != null }
 data class SharedSelection(val items: String, val newGrammar: List<Int>)
 
 /** Traduce únicamente datos de estudio. Los ids de SQLite pertenecen a cada dispositivo. */
@@ -74,6 +89,7 @@ internal class StudyProjection(private val db: AppDatabase) {
             put("pending/" + p.baseForm, array(p.type, p.meaning, p.createdAt, pageKeys[p.pageId]).toString())
         }
         put("levels/study", array(levels.level, levels.grammar).toString())
+        if (levels.vocabTest.isNotBlank()) put(VOCAB_TEST_KEY, array(levels.vocabTest).toString())
     }
 
     /** Solo para bases antiguas con una memoria más extensa que su historial disponible. */
@@ -96,7 +112,8 @@ internal class StudyProjection(private val db: AppDatabase) {
         return SharedSelection(items.joinToString(","), (0 until extra.length()).map { extra.getInt(it) })
     }
 
-    suspend fun apply(records: Map<String, StudyChange>, changed: Set<String>): StudyLevels? {
+    /** Lleva [changed] a las tablas locales. Devuelve los niveles como quedan, o null si [current] no cambia. */
+    suspend fun apply(records: Map<String, StudyChange>, changed: Set<String>, current: StudyLevels): StudyLevels? {
         val affected = mutableSetOf<String>()
         for (k in changed) {
             val r = records.getValue(k)
@@ -193,8 +210,12 @@ internal class StudyProjection(private val db: AppDatabase) {
                 if (old == null) study.insertPendingWord(p) else if (old != p) dao.updatePending(p)
             }
         }
-        return if ("levels/study" in changed) records["levels/study"]?.body?.let {
-            JSONArray(it).let { a -> StudyLevels(a.getString(0), a.getString(1)) }
-        } else null
+        var levels = current
+        if ("levels/study" in changed) records["levels/study"]?.body?.let {
+            JSONArray(it).let { a -> levels = levels.copy(level = a.getString(0), grammar = a.getString(1)) }
+        }
+        // La prueba de vocabulario del otro equipo, solo si se puede leer.
+        if (VOCAB_TEST_KEY in changed) vocabTestIn(records[VOCAB_TEST_KEY]?.body)?.let { levels = levels.copy(vocabTest = it) }
+        return levels.takeIf { it != current }
     }
 }
