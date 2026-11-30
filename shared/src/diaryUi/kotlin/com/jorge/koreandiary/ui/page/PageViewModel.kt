@@ -218,57 +218,6 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         }
     }
 
-    init {
-        c.openPages += flush
-        // Los dibujos de fábrica y los nuevos entran al diccionario de la escena: uno que llega mientras
-        // la página está abierta (se terminaron de leer al abrir la app, o Claude terminó de dibujar)
-        // aparece enseguida si su palabra ya está escrita.
-        viewModelScope.launch {
-            c.sceneDrawings.all.collect { list ->
-                lexicon = SceneDictionary.withCustom(list)
-                if (isScene) {
-                    val text = if (lineTexts.isEmpty()) _state.value.page?.confirmedText.orEmpty() else liveText()
-                    detected = withContext(Dispatchers.Default) { lexicon.detect(text, c.kiwi.loadedOrNull()) }
-                    publishScene()
-                }
-            }
-        }
-        viewModelScope.launch {
-            val page = c.diary.page(pageId)
-            if (page == null) {
-                // Sin página no hay dónde guardar: antes la hoja se mostraba igual y lo escrito se perdía.
-                _state.update { it.copy(missing = true) }
-                return@launch
-            }
-            // Lo que ya se leyó de cada renglón de la escena la última vez: no se lee todo de nuevo.
-            if (page.kind == PageKind.SCENE) readCache.putAll(SceneData.parse(page.sceneJson).reads)
-            showPage(page)
-            tryLoadStrokes()
-            // Saliste mientras la IA revisaba y volviste: se espera a que termine y se relee la página,
-            // para no pisar con el estado viejo lo que la revisión guarde.
-            if (pageId in reviewing.value) {
-                setPhase(Phase.Busy("La IA sigue revisando esta página…"))
-                reviewing.first { pageId !in it }
-                val fresh = c.diary.page(pageId) ?: return@launch
-                showPage(fresh)
-                _state.update { it.copy(reviewSeq = it.reviewSeq + 1) }
-                setPhase(
-                    Phase.Writing,
-                    if (fresh.status == PageStatus.REVIEWED) "La revisión terminó mientras no estabas. Reescribe las correcciones y pulsa “Verificar”." else null,
-                )
-            }
-            c.database.syncDao().observeSelection(pageId).collect { selection ->
-                saveMutex.withLock {
-                    val local = _state.value.page ?: return@withLock
-                    if (selection != null && local.suggestedItems != selection) {
-                        val fresh = c.diary.page(pageId) ?: return@withLock
-                        showPage(local.copy(suggestedItems = fresh.suggestedItems, sceneJson = fresh.sceneJson))
-                    }
-                }
-            }
-        }
-    }
-
     fun onCanvasSized(w: Float, h: Float, line: Float) {
         if (w <= 0f || h <= 0f) return
         val previous = width
@@ -1281,6 +1230,63 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
             c.appScope.launch {
                 val json = if (strokes.isEmpty()) null else inkWriter.toJson(strokes, w)
                 c.diary.saveInk(page.id, json, w.toInt(), System.currentTimeMillis())
+            }
+        }
+    }
+
+    // El init va al final de la clase a propósito. Kotlin inicializa los campos en el orden en que
+    // aparecen, y lo que se lanza aquí puede correr dentro del constructor (si la base contesta sin
+    // pausa, todo el primer tramo se ejecuta antes de que el constructor termine). Con el init arriba,
+    // `saveMutex`, `readCache` y `lineTexts` todavía no existían (NullPointerException al abrir una
+    // página, visto en Actions el 2026-11-30) y sus valores iniciales podían borrar lo que el init ya
+    // había cargado (lo leído de cada renglón de la escena). Un campo nuevo va arriba de este bloque.
+    init {
+        c.openPages += flush
+        // Los dibujos de fábrica y los nuevos entran al diccionario de la escena: uno que llega mientras
+        // la página está abierta (se terminaron de leer al abrir la app, o Claude terminó de dibujar)
+        // aparece enseguida si su palabra ya está escrita.
+        viewModelScope.launch {
+            c.sceneDrawings.all.collect { list ->
+                lexicon = SceneDictionary.withCustom(list)
+                if (isScene) {
+                    val text = if (lineTexts.isEmpty()) _state.value.page?.confirmedText.orEmpty() else liveText()
+                    detected = withContext(Dispatchers.Default) { lexicon.detect(text, c.kiwi.loadedOrNull()) }
+                    publishScene()
+                }
+            }
+        }
+        viewModelScope.launch {
+            val page = c.diary.page(pageId)
+            if (page == null) {
+                // Sin página no hay dónde guardar: antes la hoja se mostraba igual y lo escrito se perdía.
+                _state.update { it.copy(missing = true) }
+                return@launch
+            }
+            // Lo que ya se leyó de cada renglón de la escena la última vez: no se lee todo de nuevo.
+            if (page.kind == PageKind.SCENE) readCache.putAll(SceneData.parse(page.sceneJson).reads)
+            showPage(page)
+            tryLoadStrokes()
+            // Saliste mientras la IA revisaba y volviste: se espera a que termine y se relee la página,
+            // para no pisar con el estado viejo lo que la revisión guarde.
+            if (pageId in reviewing.value) {
+                setPhase(Phase.Busy("La IA sigue revisando esta página…"))
+                reviewing.first { pageId !in it }
+                val fresh = c.diary.page(pageId) ?: return@launch
+                showPage(fresh)
+                _state.update { it.copy(reviewSeq = it.reviewSeq + 1) }
+                setPhase(
+                    Phase.Writing,
+                    if (fresh.status == PageStatus.REVIEWED) "La revisión terminó mientras no estabas. Reescribe las correcciones y pulsa “Verificar”." else null,
+                )
+            }
+            c.database.syncDao().observeSelection(pageId).collect { selection ->
+                saveMutex.withLock {
+                    val local = _state.value.page ?: return@withLock
+                    if (selection != null && local.suggestedItems != selection) {
+                        val fresh = c.diary.page(pageId) ?: return@withLock
+                        showPage(local.copy(suggestedItems = fresh.suggestedItems, sceneJson = fresh.sceneJson))
+                    }
+                }
             }
         }
     }
