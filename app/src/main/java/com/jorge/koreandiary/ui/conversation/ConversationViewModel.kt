@@ -1186,6 +1186,7 @@ class ConversationViewModel(private val c: AppContainer) : ViewModel() {
     private fun providerName(id: String) = when (id) {
         ProviderId.GEMINI -> "Gemini"
         ProviderId.AZURE -> "Azure OpenAI"
+        ProviderId.CLAUDE -> "Claude"
         else -> id
     }
 

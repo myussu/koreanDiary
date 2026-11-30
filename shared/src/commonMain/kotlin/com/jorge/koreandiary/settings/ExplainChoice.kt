@@ -7,7 +7,11 @@ package com.jorge.koreandiary.settings
  */
 data class ExplainOption(val providerId: String, val model: String) {
     /** Lo que dice el botón: «Azure» o el nombre del modelo de Gemini. */
-    val label: String get() = if (providerId == ProviderId.AZURE) "Azure" else model
+    val label: String get() = when (providerId) {
+        ProviderId.AZURE -> "Azure"
+        ProviderId.CLAUDE -> "Claude"
+        else -> model
+    }
 }
 
 object ExplainChoice {

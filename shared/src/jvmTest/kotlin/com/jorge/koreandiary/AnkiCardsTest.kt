@@ -148,7 +148,7 @@ class AnkiCardsTest {
             """{"rev": [{"n": "1", "w": "숙제를 하느라고 못 가요.", "s": "fix", "c": "숙제를 하느라고 못 갔어요.", "nat": null, "x": "Pasado.", "tr": "I couldn't go because I was doing homework."}],
                 "usados": []}"""
         )
-        val sentences = WorkbookCards.sentences(hints, review, lesson = "-느라고", KiwiFixtures.dictionary, analyzer = null, source = "Workbook", month = "2026-11")
+        val sentences = WorkbookCards.sentences(hints, review, lessons = listOf("-느라고"), KiwiFixtures.dictionary, analyzer = null, source = "Workbook", month = "2026-11")
         // La respuesta corregida y la modelo son la misma oración: queda una, la tuya.
         assertEquals(listOf(SentenceOrigin.ANSWER, SentenceOrigin.HINT), sentences.map { it.origin })
         val answer = sentences[0]
@@ -182,7 +182,7 @@ class AnkiCardsTest {
 
     @Test
     fun theFixedResponsesBringWhatTheCardsNeed() {
-        val fixed = WorkbookParser.parseHints(FixedResponses.answer(Prompts.workbookHints("4A", 4, "-느라고", emptyList())))
+        val fixed = WorkbookParser.parseHints(FixedResponses.answer(Prompts.workbookHints("4A", 4, listOf("-느라고"), emptyList())))
         assertTrue(fixed.vocabExtras.values.all { !it.english.isNullOrBlank() && !it.sentence.isNullOrBlank() && !it.sentenceEnglish.isNullOrBlank() })
         assertTrue(fixed.exercises.all { it.answerEnglish.isNotBlank() })
         val review = WorkbookParser.parseReview(FixedResponses.answer(Prompts.workbookReview("4A", 4, fixed.exercises)))

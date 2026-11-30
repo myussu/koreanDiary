@@ -296,17 +296,22 @@ object Prompts {
     /**
      * Página de cualquier libro (student book, workbook u otro), paso 1: gramática de la página y,
      * si hay ejercicios, pistas para combinar la gramática de la lección con lo que ya estudiaste.
-     * [focus]: la gramática que el estudiante dice que practica, o null para que la IA la deduzca.
+     * [focus]: las gramáticas que el estudiante dice que practica (una o varias formas de la misma lección,
+     * como -다는 것이다 y -다는 점이다); vacía para que la IA la deduzca.
      * [previous]: patrones que ya estudió (máx. ~30), para que las pistas salgan de su lista.
      */
-    fun workbookHints(level: String, standardLevel: Int, focus: String?, previous: List<String>): String = buildString {
+    fun workbookHints(level: String, standardLevel: Int, focus: List<String>, previous: List<String>): String = buildString {
         appendLine("Eres profesor de coreano. La imagen es una página de un libro de coreano (student book, workbook u otro) de un estudiante hispanohablante de nivel $level (≈ nivel $standardLevel de 6 del 국제 통용 한국어 표준 교육과정). Responde SOLO con un objeto JSON válido, sin texto extra ni bloques de código.")
         appendLine(SPANISH)
         appendLine()
-        if (focus.isNullOrBlank()) {
-            appendLine("GRAMÁTICA DE LA LECCIÓN: no se indicó. Dedúcela de la página (título, recuadros o lo que piden los ejercicios) y márcala con \"foco\" en \"gram\".")
-        } else {
-            appendLine("GRAMÁTICA DE LA LECCIÓN (la eligió el estudiante): $focus")
+        val lesson = focus.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        when (lesson.size) {
+            0 -> appendLine("GRAMÁTICA DE LA LECCIÓN: no se indicó. Dedúcela de la página (título, recuadros o lo que piden los ejercicios) y márcala con \"foco\" en \"gram\".")
+            1 -> appendLine("GRAMÁTICA DE LA LECCIÓN (la eligió el estudiante): ${lesson[0]}")
+            else -> appendLine(
+                "GRAMÁTICAS DE LA LECCIÓN (las eligió el estudiante): ${lesson.joinToString(" · ")}. " +
+                    "Son formas de la misma lección: en lo que sigue, «la gramática de la lección» es cualquiera de ellas."
+            )
         }
         if (previous.isNotEmpty()) {
             appendLine("GRAMÁTICAS QUE YA ESTUDIÓ: ${previous.joinToString(" · ")}")
@@ -322,7 +327,7 @@ object Prompts {
                - "k": un ejemplo corto en coreano que use la pista y la gramática de la lección juntas, distinto al ejercicio.
                - "en": la traducción del ejemplo al inglés.
             3. "r": una respuesta modelo que use la gramática de la lección y, si encaja, una de las pistas (se mostrará escondida). "rt": su traducción al inglés.
-            4. "vocab": las palabras de vocabulario impresas en la página (listas, recuadros, alrededor y dentro de las preguntas), sobre todo sustantivos, en forma de diccionario. "t" como arriba, "s": significado en español y "en": significado en inglés, corto (to study, school). "o": una oración impresa en la página que la use, copiada tal cual; si no aparece en ninguna oración, una oración corta y natural de su nivel que la use. "ot": la traducción de "o" al inglés. Sin gramática ni partículas.
+            4. "vocab": las palabras de vocabulario impresas en la página (listas, recuadros, alrededor y dentro de las preguntas): sustantivos, y también los verbos y adjetivos que hay que usar (los de los recuadros para completar, como 부지런하다 o 강하다), en forma de diccionario. "t" como arriba, "s": significado en español y "en": significado en inglés, corto (to study, school). "o": una oración impresa en la página que la use, copiada tal cual; si no aparece en ninguna oración, una oración corta y natural de su nivel que la use. "ot": la traducción de "o" al inglés. Sin gramática ni partículas.
             5. "gram": TODAS las gramáticas, conectores y expresiones gramaticales impresas en la página (título, recuadros, ejemplos, instrucciones, preguntas y textos), sin repetir, en notación estándar (-느라고, -(으)ㄹ 텐데, N만 하다). Omite las básicas: 이/가, 은/는, 을/를, 에, 의, 도, 와/과, -어요/아요, -습니다/ㅂ니다, -았/었-. Cada una:
                - "f": la forma.
                - "s": significado en español, máximo 8 palabras.
@@ -340,6 +345,16 @@ object Prompts {
      * Workbook, paso 2: revisa lo que el estudiante escribió. Se mandan los ejercicios y pistas
      * del paso 1 (texto corto) para que la IA no tenga que volver a interpretar la página entera.
      */
+    /**
+     * El significado en inglés de una palabra que el estudiante agregó a mano a sus tarjetas de Anki (las
+     * tarjetas son como las de Maru: el significado en inglés y, del diccionario, el español).
+     */
+    fun wordEnglish(word: String, sentence: String?): String = buildString {
+        appendLine("Da el significado en inglés de la palabra coreana «${word.trim()}» para una tarjeta de vocabulario: de 1 a 4 palabras, en minúsculas, como \"strong\" o \"to help\" (los verbos con \"to\").")
+        if (!sentence.isNullOrBlank()) appendLine("Aparece en esta oración (da el sentido de aquí): ${sentence.trim()}")
+        appendLine("Responde SOLO con un objeto JSON, sin texto extra ni bloques de código: {\"en\": \"...\"}")
+    }
+
     fun workbookReview(level: String, standardLevel: Int, exercises: List<WorkbookExercise>, lesson: List<String> = emptyList()): String = buildString {
         appendLine("Eres profesor de coreano. La imagen muestra las respuestas que un estudiante hispanohablante de nivel $level (≈ nivel $standardLevel de 6) escribió a mano en una página de su libro. Responde SOLO con un objeto JSON válido, sin texto extra ni bloques de código.")
         appendLine(SPANISH)

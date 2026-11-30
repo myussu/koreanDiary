@@ -30,14 +30,19 @@ data class WorkbookSession(
     val fsrsApplied: Boolean = false,
     val reviewedItems: Int = 0,
     val exerciseCount: Int = 0,
-    /** Gramática de la lección con la que se pidieron las pistas; null = la detectó la IA. */
-    val focus: String? = null,
+    /** Gramáticas de la lección con las que se pidieron las pistas (una o varias); vacía = las detectó la IA. */
+    val focus: List<String> = emptyList(),
     /** Lo que ya se mandó a Anki desde esta página (claves de [com.jorge.koreandiary.anki.WorkbookCards]). */
     val ankiSent: Set<String> = emptySet(),
     /** «Practicar correcciones»: el mejor resultado (cuántas dijiste bien de cuántas). */
     val drillPassed: Int = 0,
     val drillTotal: Int = 0,
+    /** Palabras que agregaste a mano a las tarjetas para Anki porque la página no las trajo (강하다). */
+    val ankiManual: List<ManualWord> = emptyList(),
 )
+
+/** Una palabra agregada a mano: su forma y el significado en inglés que dio la IA (vacío si no hubo). */
+data class ManualWord(val form: String, val english: String = "")
 
 /**
  * Sesiones en archivos dentro del almacenamiento privado (filesDir/workbook/<id>/session.json), no
@@ -69,7 +74,7 @@ class WorkbookStore(private val context: Context) {
         if (_sessions.value.isEmpty()) refresh()
         val since = now - days * 24L * 60 * 60 * 1000
         return _sessions.value.filter { it.createdAt >= since }.flatMap { s ->
-            s.focus?.let { listOf(it) }
+            s.focus.takeIf { it.isNotEmpty() }
                 ?: s.hintsRaw?.let { raw -> runCatching { WorkbookParser.parseHints(raw).grammar.filter { it.focus }.map { it.form } }.getOrNull() }
                 ?: emptyList()
         }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -181,10 +186,16 @@ class WorkbookStore(private val context: Context) {
                 fsrsApplied = o.optBoolean("fsrsApplied"),
                 reviewedItems = o.optInt("reviewedItems"),
                 exerciseCount = o.optInt("exerciseCount"),
-                focus = o.optString("focus").ifBlank { null },
+                focus = o.optJSONArray("focusList")?.let { a -> (0 until a.length()).map { a.optString(it).trim() }.filter { it.isNotEmpty() } }
+                    ?: o.optString("focus").trim().takeIf { it.isNotEmpty() }?.let { listOf(it) }.orEmpty(),
                 ankiSent = o.optJSONArray("ankiSent")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }.toSet() }.orEmpty(),
                 drillPassed = o.optInt("drillPassed", 0),
                 drillTotal = o.optInt("drillTotal", 0),
+                ankiManual = o.optJSONArray("ankiManual")?.let { a ->
+                    (0 until a.length()).mapNotNull { i ->
+                        a.optJSONObject(i)?.let { m -> m.optString("f").trim().takeIf { it.isNotEmpty() }?.let { ManualWord(it, m.optString("en").trim()) } }
+                    }
+                }.orEmpty(),
             )
         } catch (e: org.json.JSONException) {
             null
@@ -203,10 +214,13 @@ class WorkbookStore(private val context: Context) {
             .put("fsrsApplied", s.fsrsApplied)
             .put("reviewedItems", s.reviewedItems)
             .put("exerciseCount", s.exerciseCount)
-            .put("focus", s.focus ?: "")
+            // Las versiones anteriores leen una sola gramática.
+            .put("focus", s.focus.firstOrNull() ?: "")
+            .put("focusList", org.json.JSONArray(s.focus))
             .put("ankiSent", org.json.JSONArray(s.ankiSent.sorted()))
             .put("drillPassed", s.drillPassed)
             .put("drillTotal", s.drillTotal)
+            .put("ankiManual", org.json.JSONArray(s.ankiManual.map { org.json.JSONObject().put("f", it.form).put("en", it.english) }))
         File(dir(s.id).apply { mkdirs() }, "session.json").writeText(o.toString())
     }
 

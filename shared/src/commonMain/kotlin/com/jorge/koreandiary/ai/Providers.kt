@@ -69,6 +69,51 @@ internal fun postJson(
 class HttpProviderException(val code: Int, message: String) : ProviderException(message)
 
 /**
+ * Un POST que responde en streaming (eventos SSE, como Claude): cada línea va a [onLine] apenas llega. El
+ * límite de lectura es entre línea y línea, no para toda la respuesta: un pensamiento largo no lo corta
+ * porque el servidor manda `ping` mientras tanto. Los errores, como en [postJson].
+ */
+fun postStream(
+    url: String,
+    headers: Map<String, String>,
+    body: JSONObject,
+    providerName: String,
+    readTimeoutMs: Int = 120_000,
+    onLine: (String) -> Unit,
+) {
+    val conn = try {
+        (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15_000
+            readTimeout = readTimeoutMs
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "text/event-stream")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+    } catch (e: IOException) {
+        throw ProviderException("No se pudo conectar: ${e.message}", offline = true)
+    }
+    try {
+        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val text = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            throw HttpProviderException(code, "$providerName respondió $code: ${errorMessage(text) ?: text.take(300)}")
+        }
+        conn.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines -> lines.forEach(onLine) }
+    } catch (e: java.net.UnknownHostException) {
+        throw ProviderException("Sin conexión o endpoint incorrecto (${e.message}).", offline = true)
+    } catch (e: java.net.SocketTimeoutException) {
+        throw ProviderException("$providerName tardó demasiado en responder. Inténtalo otra vez.")
+    } catch (e: IOException) {
+        throw ProviderException("Sin conexión: ${e.message}", offline = true)
+    } finally {
+        conn.disconnect()
+    }
+}
+
+/**
  * El `error.message` de una respuesta de error, o null. Gemini lo manda dentro de una lista
  * (`[{"error": {…}}]`): antes solo se buscaba en un objeto y la pantalla mostraba el JSON entero.
  */

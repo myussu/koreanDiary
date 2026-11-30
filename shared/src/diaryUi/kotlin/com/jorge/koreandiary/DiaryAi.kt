@@ -36,6 +36,9 @@ interface DiaryAi {
                 if (key == null || s.azureEndpoint.isBlank() || s.azureDeployment.isBlank()) null
                 else AzureOpenAIProvider(s.azureEndpoint, s.azureDeployment, key, s.azureEffort)
             }
+            ProviderId.CLAUDE -> secrets.get(SecretStore.CLAUDE_KEY)?.let {
+                ClaudeProvider(it, s.claudeTextModel.trim().ifEmpty { ClaudeClient.DEFAULT_TEXT_MODEL }, s.claudeEffort)
+            }
             else -> null
         }
     }
@@ -68,6 +71,7 @@ interface DiaryAi {
      */
     fun providerFor(o: ExplainOption): CorrectionProvider? = when (o.providerId) {
         ProviderId.AZURE -> apiProvider(ProviderId.AZURE)
+        ProviderId.CLAUDE -> apiProvider(ProviderId.CLAUDE)
         ProviderId.GEMINI -> if (fixedAi(ProviderId.GEMINI)) FixedProvider() else secrets.get(SecretStore.GEMINI_KEY)?.let { GeminiProvider(it, o.model) }
         else -> null
     }
@@ -188,7 +192,7 @@ interface DiaryAi {
 
     /** ¿Este proveedor contesta con respuestas fijas? Solo en la versión de prueba y con el ajuste puesto. */
     private fun fixedAi(id: String): Boolean =
-        allowFixedResponses && settings.state.value.fixedAi && (id == ProviderId.GEMINI || id == ProviderId.AZURE)
+        allowFixedResponses && settings.state.value.fixedAi && (id == ProviderId.GEMINI || id == ProviderId.AZURE || id == ProviderId.CLAUDE)
 
     /** Chequeo barato para la UI (no descifra la clave). */
     fun isConfigured(id: String): Boolean {
@@ -198,6 +202,7 @@ interface DiaryAi {
             ProviderId.SHARE -> true
             ProviderId.GEMINI -> secrets.has(SecretStore.GEMINI_KEY)
             ProviderId.AZURE -> secrets.has(SecretStore.AZURE_KEY) && s.azureEndpoint.isNotBlank() && s.azureDeployment.isNotBlank()
+            ProviderId.CLAUDE -> secrets.has(SecretStore.CLAUDE_KEY)
             else -> false
         }
     }

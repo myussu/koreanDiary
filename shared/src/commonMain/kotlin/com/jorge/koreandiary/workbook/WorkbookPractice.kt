@@ -26,10 +26,17 @@ object WorkbookPractice {
         explainModel: String,
         geminiModel: String,
         azureDeployment: String,
+        claudeReady: Boolean = false,
+        claudeModel: String = "",
     ): List<ExplainOption> {
         val gemini = if (geminiReady) listOf(explainModel, geminiModel).map { ExplainOption(ProviderId.GEMINI, it.trim()) } else emptyList()
         val azure = if (azureReady) listOf(ExplainOption(ProviderId.AZURE, azureDeployment.trim())) else emptyList()
-        val ordered = if (chosen == ProviderId.AZURE) azure + gemini else gemini + azure
+        val claude = if (claudeReady) listOf(ExplainOption(ProviderId.CLAUDE, claudeModel.trim())) else emptyList()
+        val ordered = when (chosen) {
+            ProviderId.AZURE -> azure + gemini + claude
+            ProviderId.CLAUDE -> claude + gemini + azure
+            else -> gemini + azure + claude
+        }
         return ordered.filter { it.model.isNotBlank() }.distinct()
     }
 
@@ -38,27 +45,33 @@ object WorkbookPractice {
      * las palabras de tu lista que la IA no nombró. Una respuesta a corregir no cuenta, como en el diario.
      */
     fun cleanSentences(review: WorkbookReview): List<String> =
-        review.items.filter { it.status != ReviewStatus.FIX }.map { it.written.trim() }.filter { it.isNotEmpty() }
+        review.items.filter { it.status != ReviewStatus.FIX }.flatMap { SentenceParts.sentences(it.written) }
 
     /**
      * Tus correcciones para decirlas en voz alta, como «Practicar correcciones» de la conversación (se
      * evalúan con [Drill.evaluate]). En una respuesta corregida, la parte que tiene que escucharse son las
      * palabras que cambiaron respecto de lo que escribiste; una versión más natural se dice entera.
      */
-    fun drill(review: WorkbookReview): List<DrillItem> = review.items.mapNotNull { item ->
+    fun drill(review: WorkbookReview): List<DrillItem> = review.items.flatMap { item ->
         val target = item.finalSentence
-        val written = item.written.trim()
-        when {
-            item.status == ReviewStatus.OK || target.isEmpty() -> null
-            item.status == ReviewStatus.NATURAL ->
-                DrillItem(target = target, fix = target, original = written, explanation = item.explanation.trim(), natural = true)
-            Drill.normalize(written) == Drill.normalize(target) -> null
-            else -> DrillItem(
-                target = target,
-                fix = if (written.isEmpty()) target else changedPart(written, target),
-                original = written,
-                explanation = item.explanation.trim(),
-            )
+        if (item.status == ReviewStatus.OK || target.isEmpty()) return@flatMap emptyList()
+        // Una práctica por oración: en una respuesta con ① … ④ solo se practican las que cambiaron.
+        val mine = SentenceParts.split(item.written)
+        val parts = SentenceParts.split(target)
+        parts.indices.mapNotNull { i ->
+            val good = parts[i].text
+            val written = SentenceParts.counterpart(mine, parts, i).orEmpty()
+            when {
+                Drill.normalize(written) == Drill.normalize(good) -> null
+                item.status == ReviewStatus.NATURAL ->
+                    DrillItem(target = good, fix = good, original = written, explanation = item.explanation.trim(), natural = true)
+                else -> DrillItem(
+                    target = good,
+                    fix = if (written.isEmpty()) good else changedPart(written, good),
+                    original = written,
+                    explanation = item.explanation.trim(),
+                )
+            }
         }
     }.distinctBy { Drill.normalize(it.target) }
 

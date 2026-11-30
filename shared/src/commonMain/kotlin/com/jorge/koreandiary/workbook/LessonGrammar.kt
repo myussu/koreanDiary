@@ -44,18 +44,27 @@ object LessonContext {
     const val MAX_PREVIOUS = 30
 
     /**
+     * Las gramáticas que practicas, guardadas en un texto (Ajustes, `lessonGrammar`): una por línea. Lo
+     * guardado antes del 2026-11-30 (una sola) se lee igual.
+     */
+    fun parseChoice(saved: String): List<String> = saved.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+    fun joinChoice(patterns: List<String>): String = patterns.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
+
+    /**
      * Gramáticas ya estudiadas para combinar con la de la lección: primero las que FSRS dice que toca
      * repasar, luego las más recientes. Sin la de la lección. Solo el patrón, para gastar pocos tokens.
      */
     fun previousGrammar(
         pool: List<GrammarPoint>,
         states: Map<Long, MemoryState>,
-        focus: String?,
+        focus: List<String>,
         now: Long,
         limit: Int = MAX_PREVIOUS,
     ): List<String> {
-        val others = if (focus.isNullOrBlank()) pool
-        else pool.filterNot { GrammarKeys.matches(listOf(it.pattern) + it.variants.split(" | "), listOf(focus)) }
+        val lesson = focus.map { it.trim() }.filter { it.isNotEmpty() }
+        val others = if (lesson.isEmpty()) pool
+        else pool.filterNot { g -> lesson.any { f -> GrammarKeys.matches(listOf(g.pattern) + g.variants.split(" | "), listOf(f)) } }
         val (due, rest) = others.partition { g -> states[g.id]?.let { it.reps > 0 && it.dueAt <= now } == true }
         return (due.sortedBy { states.getValue(it.id).dueAt } + rest.sortedByDescending { it.id })
             .map { it.pattern }

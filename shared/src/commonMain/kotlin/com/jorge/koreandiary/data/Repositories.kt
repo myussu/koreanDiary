@@ -867,7 +867,7 @@ class StudyRepository(
      * Gramáticas que ya estudiaste (las de tus niveles, las detectadas y las que practicaste),
      * para que la IA proponga combinaciones con ellas. Ver [LessonContext.previousGrammar].
      */
-    suspend fun previousGrammar(levels: List<String>, focus: String?, now: Long): List<String> {
+    suspend fun previousGrammar(levels: List<String>, focus: List<String>, now: Long): List<String> {
         val poolIds = study.grammarIdsForLevels(levels).toSet()
         val states = memory.allOfType(ItemType.GRAMMAR).associateBy { it.itemId }
         val pool = study.allGrammar().filter { it.id in poolIds || it.id in states }

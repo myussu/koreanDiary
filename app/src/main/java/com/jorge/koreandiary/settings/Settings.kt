@@ -47,6 +47,9 @@ class SettingsStore(context: Context) {
         sceneImageAuto = prefs.getBoolean("sceneImageAuto", true),
         sceneImageBackground = prefs.getBoolean("sceneImageBackground", true),
         claudeModel = prefs.getString("claudeModel", "claude-sonnet-5-5") ?: "claude-sonnet-5-5",
+        claudeTextModel = prefs.getString("claudeTextModel", "claude-opus-5-5") ?: "claude-opus-5-5",
+        claudeEffort = prefs.getString("claudeEffort", "high") ?: "high",
+        claudeDailyLimit = prefs.getInt("claudeDailyLimit", 30),
         sceneDrawAuto = prefs.getBoolean("sceneDrawAuto", true),
         hideOnboarding = prefs.getBoolean("hideOnboarding", false),
         vocabTest = prefs.getString("vocabTest", "") ?: "",
@@ -106,6 +109,9 @@ class SettingsStore(context: Context) {
             .putBoolean("sceneImageAuto", s.sceneImageAuto)
             .putBoolean("sceneImageBackground", s.sceneImageBackground)
             .putString("claudeModel", s.claudeModel)
+            .putString("claudeTextModel", s.claudeTextModel)
+            .putString("claudeEffort", s.claudeEffort)
+            .putInt("claudeDailyLimit", s.claudeDailyLimit)
             .putBoolean("sceneDrawAuto", s.sceneDrawAuto)
             .putBoolean("hideOnboarding", s.hideOnboarding)
             .putString("vocabTest", s.vocabTest)

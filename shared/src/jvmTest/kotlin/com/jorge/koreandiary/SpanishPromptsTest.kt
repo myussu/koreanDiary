@@ -30,7 +30,7 @@ class SpanishPromptsTest {
         "corrección" to Prompts.correction("", "2급", 2, items, "오늘 친구를 만났어요.", hasImage = false),
         "¿cómo digo?" to Prompts.howToSay("quiero dormir", "2급", 2),
         "explicación" to Prompts.explainItems("", "2급", 2, listOf("꿈꾸다" to false)),
-        "libro: pistas" to Prompts.workbookHints("2급", 2, null, emptyList()),
+        "libro: pistas" to Prompts.workbookHints("2급", 2, emptyList(), emptyList()),
         "libro: revisión" to Prompts.workbookReview("2급", 2, listOf(WorkbookExercise("1", "completa", emptyList(), "..."))),
         "importar" to Prompts.importList("꿈꾸다 - soñar"),
         "repaso rápido" to Cloze.prompt("", "2급", 2, listOf(ClozeTarget("w1", "선선하다", ClozeKind.VERB))),

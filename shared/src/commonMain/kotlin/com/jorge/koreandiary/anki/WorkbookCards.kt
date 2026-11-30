@@ -10,6 +10,7 @@ import com.jorge.koreandiary.dictionary.SentenceAnalyzer
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
 import com.jorge.koreandiary.review.ClozeKind
 import com.jorge.koreandiary.review.DictionaryCloze
+import com.jorge.koreandiary.workbook.SentenceParts
 
 /** De dónde sale una oración para Anki. */
 enum class SentenceOrigin(val label: String) {
@@ -53,27 +54,104 @@ object WorkbookCards {
     ): List<WordProposal> = hints.vocab.distinctBy { it.form.trim() }.mapNotNull { v ->
         val form = v.form.trim()
         if (form.isEmpty()) return@mapNotNull null
-        val entry = dictionary?.entries(form)?.firstOrNull { !it.grammar }
         val extra = hints.vocabExtras[v.form] ?: hints.vocabExtras[form]
-        val pos = englishPos(entry?.pos) ?: englishKind(v.kind)
-        val sentence = extra?.sentence?.trim().orEmpty()
-        val verb = entry?.isVerb == true || v.kind == "verbo" || v.kind == "adjetivo"
-        val card = WordCard(
+        val verb = isVerb(form, v.kind, dictionary)
+        // Si la IA copió varias oraciones (① … ④), la que usa la palabra, con su traducción.
+        val (sentence, translation) = firstMentioning(
+            sentencesOf(extra?.sentence.orEmpty(), extra?.sentenceEnglish.orEmpty()), form, verb, dictionary, analyzer,
+        ) ?: ("" to "")
+        WordProposal(
+            wordCard(form, v.kind, v.meaning, extra?.english.orEmpty(), sentence, translation, dictionary, catalog, analyzer, source, month),
+            preselected = true,
+        )
+    }
+
+    /**
+     * Una palabra que agregas tú porque la página no la trajo (los verbos y adjetivos de un recuadro, como
+     * 강하다), con [english] (su significado en inglés, si ya se sabe). Se busca en el diccionario (si
+     * escribes 강한, entra 강하다) y va con la primera oración de la página que la usa, con su traducción. Null
+     * si no escribiste nada.
+     */
+    fun manualWord(
+        written: String,
+        english: String,
+        hints: WorkbookHints,
+        review: WorkbookReview?,
+        dictionary: KoreanDictionary?,
+        catalog: StandardCatalog?,
+        analyzer: SentenceAnalyzer?,
+        source: String,
+        month: String,
+    ): WordProposal? {
+        val typed = written.trim().trim('.', ',', '!', '?')
+        if (typed.isEmpty()) return null
+        val form = when {
+            dictionary == null -> typed
+            dictionary.entries(typed).any { !it.grammar } -> typed
+            else -> runCatching { dictionary.baseForms(typed).firstOrNull { !it.grammar }?.form }.getOrNull() ?: typed
+        }
+        val verb = isVerb(form, null, dictionary)
+        val (sentence, translation) = firstMentioning(pageSentences(hints, review), form, verb, dictionary, analyzer) ?: ("" to "")
+        return WordProposal(wordCard(form, null, null, english, sentence, translation, dictionary, catalog, analyzer, source, month), preselected = true)
+    }
+
+    /** Las oraciones de la página, cada una con su traducción: tus respuestas, las modelo, los ejemplos y las de las palabras. */
+    private fun pageSentences(hints: WorkbookHints, review: WorkbookReview?): List<Pair<String, String>> =
+        review?.items.orEmpty().flatMap { sentencesOf(it.finalSentence, it.translation) } +
+            hints.exercises.flatMap { sentencesOf(it.answer, it.answerEnglish) } +
+            hints.exercises.flatMap { e -> e.hints.flatMap { sentencesOf(it.example, it.english) } } +
+            hints.vocabExtras.values.flatMap { sentencesOf(it.sentence.orEmpty(), it.sentenceEnglish.orEmpty()) }
+
+    /** Cada oración de [text] con su traducción ([SentenceParts]). */
+    private fun sentencesOf(text: String, translation: String): List<Pair<String, String>> {
+        val parts = SentenceParts.split(text)
+        val translations = SentenceParts.translations(parts, translation)
+        return parts.mapIndexed { i, p -> p.text to translations.getOrElse(i) { "" } }
+    }
+
+    private fun firstMentioning(
+        sentences: List<Pair<String, String>>,
+        form: String,
+        verb: Boolean,
+        dictionary: KoreanDictionary?,
+        analyzer: SentenceAnalyzer?,
+    ): Pair<String, String>? = sentences.firstOrNull { mentions(it.first, form, verb, dictionary, analyzer) } ?: sentences.firstOrNull()?.takeIf { sentences.size == 1 }
+
+    private fun isVerb(form: String, kind: String?, dictionary: KoreanDictionary?): Boolean =
+        dictionary?.entries(form)?.firstOrNull { !it.grammar }?.isVerb == true || kind == "verbo" || kind == "adjetivo"
+
+    /** La tarjeta de una palabra: lo que sabe el diccionario y el estándar, y lo que dio la IA. */
+    private fun wordCard(
+        form: String,
+        kind: String?,
+        aiMeaning: String?,
+        english: String,
+        sentence: String,
+        translation: String,
+        dictionary: KoreanDictionary?,
+        catalog: StandardCatalog?,
+        analyzer: SentenceAnalyzer?,
+        source: String,
+        month: String,
+    ): WordCard {
+        val entry = dictionary?.entries(form)?.firstOrNull { !it.grammar }
+        val pos = englishPos(entry?.pos) ?: kind?.let(::englishKind)
+        val verb = entry?.isVerb == true || kind == "verbo" || kind == "adjetivo"
+        return WordCard(
             word = form,
             surface = if (sentence.isEmpty()) form else surfaceIn(sentence, form, verb, dictionary, analyzer),
-            meaningEn = extra?.english?.trim().orEmpty(),
+            meaningEn = english.trim(),
             // Del diccionario primero (datos fijos, no de la IA); si no la tiene, lo que dijo la IA.
-            meaningEs = dictionary?.let { runCatching { SentenceBreakdown.gloss(it, form) }.getOrNull() } ?: v.meaning?.trim().orEmpty(),
+            meaningEs = dictionary?.let { runCatching { SentenceBreakdown.gloss(it, form) }.getOrNull() } ?: aiMeaning?.trim().orEmpty(),
             pronunciation = entry?.let { e -> runCatching { dictionary.detail(e)?.pronunciation }.getOrNull() }.orEmpty(),
             pos = pos.orEmpty(),
             level = catalog?.let { runCatching { it.word(form) }.getOrNull() }?.let { "${it.level}급" }
                 ?: entry?.level?.let(::dictionaryLevel).orEmpty(),
             sentence = sentence,
-            translation = extra?.sentenceEnglish?.trim().orEmpty(),
+            translation = if (sentence.isEmpty()) "" else translation.trim(),
             source = source,
             tags = MaruCards.tags(listOfNotNull(TAG, WORKBOOK_TAG, pos?.let(MaruCards::posTag), "added::$month")),
         )
-        WordProposal(card, preselected = true)
     }
 
     /**
@@ -83,20 +161,20 @@ object WorkbookCards {
     fun sentences(
         hints: WorkbookHints,
         review: WorkbookReview?,
-        lesson: String?,
+        lessons: List<String>,
         dictionary: KoreanDictionary?,
         analyzer: SentenceAnalyzer?,
         source: String,
         month: String,
     ): List<SentenceProposal> {
         val tags = MaruCards.tags(listOf(TAG, "sentence", WORKBOOK_TAG, "added::$month"))
-        val lessonForm = lesson?.trim()?.takeIf { it.isNotEmpty() }
-            ?: hints.grammar.firstOrNull { it.focus }?.form
-        val lessonMeaning = hints.grammar.firstOrNull { it.form == lessonForm }?.meaning
-            ?: hints.grammar.firstOrNull { it.focus }?.meaning
+        // La gramática de la lección (una o varias formas): la elegida o la que la IA marcó con ★.
+        val lessonForms = lessons.map { it.trim() }.filter { it.isNotEmpty() }
+            .ifEmpty { hints.grammar.filter { it.focus }.map { it.form } }
+        val focusMeaning = hints.grammar.firstOrNull { it.focus }?.meaning
         // Las gramáticas que pueden aparecer en las oraciones de esta página, con lo que expresan.
         val known = buildList {
-            lessonForm?.let { add(it to lessonMeaning.orEmpty()) }
+            lessonForms.forEach { f -> add(f to (hints.grammar.firstOrNull { it.form == f }?.meaning ?: focusMeaning).orEmpty()) }
             hints.grammar.forEach { add(it.form to it.meaning.orEmpty()) }
             hints.exercises.forEach { e -> e.hints.filter { it.isGrammar }.forEach { add(it.form to it.use) } }
         }.distinctBy { it.first }
@@ -115,25 +193,48 @@ object WorkbookCards {
         )
 
         val out = mutableListOf<SentenceProposal>()
+
+        /**
+         * Una tarjeta por oración: un texto con varias (las partes ① … ④ de un ejercicio, un diálogo) se separa,
+         * sin el número ni la flecha del libro, y cada una lleva su traducción. [notes]: lo de esa oración.
+         */
+        fun addParts(text: String, translation: String, origin: SentenceOrigin, preselected: Boolean, notes: (Int, List<SentenceParts.Part>) -> List<GrammarNote>) {
+            val parts = SentenceParts.split(text)
+            val translations = SentenceParts.translations(parts, translation)
+            parts.forEachIndexed { i, p ->
+                out += SentenceProposal(card(p.text, translations.getOrElse(i) { "" }, notes(i, parts)), origin, preselected)
+            }
+        }
+
         review?.items?.forEach { item ->
-            val sentence = item.finalSentence
-            if (sentence.isEmpty()) return@forEach
-            // Lo que se corrigió, como en la revisión: qué escribiste y por qué cambió (una línea sin negrita).
-            val fix = if (item.status != ReviewStatus.OK && item.explanation.isNotBlank() && item.written.isNotBlank() && item.written.trim() != sentence) {
-                listOf(GrammarNote("", "Escribiste «${item.written.trim()}». ${item.explanation.trim()}"))
-            } else emptyList()
-            out += SentenceProposal(card(sentence, item.translation, fix), SentenceOrigin.ANSWER, preselected = true)
+            val final = item.finalSentence
+            if (final.isEmpty()) return@forEach
+            val written = SentenceParts.split(item.written)
+            addParts(final, item.translation, SentenceOrigin.ANSWER, preselected = true) { i, parts ->
+                // Lo que se corrigió en esta oración, como en la revisión: qué escribiste y por qué cambió.
+                val mine = SentenceParts.counterpart(written, parts, i)
+                if (item.status != ReviewStatus.OK && item.explanation.isNotBlank() && mine != null && normalized(mine) != normalized(parts[i].text)) {
+                    listOf(GrammarNote("", "Escribiste «$mine». ${item.explanation.trim()}"))
+                } else emptyList()
+            }
         }
         hints.exercises.forEach { e ->
-            if (e.answer.isNotBlank()) out += SentenceProposal(card(e.answer.trim(), e.answerEnglish, emptyList()), SentenceOrigin.MODEL, preselected = false)
+            if (e.answer.isNotBlank()) addParts(e.answer, e.answerEnglish, SentenceOrigin.MODEL, preselected = false) { _, _ -> emptyList() }
         }
         hints.exercises.forEach { e ->
             e.hints.filter { it.example.isNotBlank() }.forEach { h ->
-                val note = listOf(GrammarNote(h.form, h.use))
-                out += SentenceProposal(card(h.example.trim(), h.english, note), SentenceOrigin.HINT, preselected = false)
+                addParts(h.example, h.english, SentenceOrigin.HINT, preselected = false) { _, _ -> listOf(GrammarNote(h.form, h.use)) }
             }
         }
         return out.distinctBy { normalized(it.card.sentence) }
+    }
+
+    /** ¿[sentence] usa [form]? Tal cual, por su raíz (만나다 → 만나) o como la encuentra el diccionario. */
+    private fun mentions(sentence: String, form: String, verb: Boolean, dictionary: KoreanDictionary?, analyzer: SentenceAnalyzer?): Boolean {
+        if (sentence.contains(form)) return true
+        if (verb && form.length > 2 && sentence.contains(form.removeSuffix("다"))) return true
+        val kind = if (verb) ClozeKind.VERB else ClozeKind.WORD
+        return dictionary?.let { d -> runCatching { DictionaryCloze.wordBlank(d, sentence, form, kind, analyzer) }.getOrNull() } != null
     }
 
     /**

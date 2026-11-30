@@ -17,6 +17,8 @@ object DarkPaper {
 object ProviderId {
     const val GEMINI = "gemini"
     const val AZURE = "azure"
+    /** La API de Anthropic, con la misma clave de los dibujos de las escenas (desde el 2026-11-30). */
+    const val CLAUDE = "claude"
     const val SHARE = "share"
 }
 
@@ -70,6 +72,11 @@ data class AppSettings(
     val sceneImageBackground: Boolean = true,
     /** Claude: el modelo que dibuja lo nuevo de las escenas. */
     val claudeModel: String = "claude-sonnet-5-5",
+    /** Claude para revisar (diario, workbook): el más capaz por defecto. [claudeModel] es el de los dibujos. */
+    val claudeTextModel: String = "claude-opus-5-5",
+    /** Cuánto piensa Claude al revisar: low, medium o high. */
+    val claudeEffort: String = "high",
+    val claudeDailyLimit: Int = 30,
     /** Al revisar una escena, Claude dibuja lo que se ve y la escena viva no sabía pintar. */
     val sceneDrawAuto: Boolean = true,
     /** Ocultar la tarjeta "Primeros pasos" del inicio. */
@@ -148,6 +155,7 @@ data class AppSettings(
     fun dailyLimit(provider: String): Int = when (provider) {
         ProviderId.GEMINI -> geminiDailyLimit
         ProviderId.AZURE -> azureDailyLimit
+        ProviderId.CLAUDE -> claudeDailyLimit
         else -> Int.MAX_VALUE
     }
 }

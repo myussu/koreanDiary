@@ -1177,6 +1177,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     private fun providerName(id: String) = when (id) {
         ProviderId.GEMINI -> "Gemini"
         ProviderId.AZURE -> "Azure OpenAI"
+        ProviderId.CLAUDE -> "Claude"
         else -> id
     }
 
