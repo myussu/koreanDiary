@@ -39,6 +39,7 @@ object FixedResponses {
         "es una página de un libro de coreano" in prompt -> workbookHints(prompt)
         "escribió a mano en una página de su libro" in prompt -> workbookReview(prompt)
         "\"f\": la forma de diccionario de la palabra de contenido" in prompt -> word(prompt)
+        "para una tarjeta de vocabulario" in prompt -> JSONObject().put("en", "test meaning").toString()
         else -> "{}"
     }
 
@@ -210,7 +211,10 @@ object FixedResponses {
     }
 
     private fun workbookHints(prompt: String): String {
-        val focus = Regex("""GRAMÁTICA DE LA LECCIÓN \(la eligió el estudiante\): (.+)""").find(prompt)?.groupValues?.get(1)?.trim() ?: "-느라고"
+        // Una o varias elegidas («A · B. Son formas de la misma lección…»); sin elegir, -느라고.
+        val chosen = Regex("""GRAMÁTICAS? DE LA LECCIÓN \(las? eligió el estudiante\): (.+)""").find(prompt)?.groupValues?.get(1)
+            ?.substringBefore(". Son formas")?.split(" · ")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        val focus = chosen.firstOrNull() ?: "-느라고"
         fun hint(f: String, t: String, u: String, k: String, en: String) = JSONObject().put("f", f).put("t", t).put("u", u).put("k", k).put("en", en)
         val exercises = JSONArray()
             .put(
@@ -235,6 +239,7 @@ object FixedResponses {
             .put(
                 "gram", JSONArray()
                     .put(JSONObject().put("f", focus).put("s", "gramática de la lección").put("foco", true).put("d", "titulo"))
+                    .apply { chosen.drop(1).forEach { put(JSONObject().put("f", it).put("s", "otra forma de la lección").put("foco", true).put("d", "titulo")) } }
                     .put(JSONObject().put("f", "-는데").put("s", "contexto, contraste").put("foco", false).put("d", "ejercicios"))
             )
             .put("unidad", 3)

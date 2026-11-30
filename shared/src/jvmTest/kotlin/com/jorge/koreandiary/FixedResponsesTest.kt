@@ -98,7 +98,7 @@ class FixedResponsesTest {
 
     @Test
     fun workbookPhotos() {
-        val hints = WorkbookParser.parseHints(FixedResponses.answer(Prompts.workbookHints("3A", 3, "-느라고", listOf("-는데"))))
+        val hints = WorkbookParser.parseHints(FixedResponses.answer(Prompts.workbookHints("3A", 3, listOf("-느라고"), listOf("-는데"))))
         assertEquals(2, hints.exercises.size)
         assertEquals("-느라고", hints.grammar.single { it.focus }.form)
         val review = WorkbookParser.parseReview(FixedResponses.answer(Prompts.workbookReview("3A", 3, hints.exercises + WorkbookExercise("3", "x", emptyList(), ""))))

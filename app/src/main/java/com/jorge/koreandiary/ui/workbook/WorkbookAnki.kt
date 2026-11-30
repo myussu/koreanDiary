@@ -52,6 +52,7 @@ internal fun AnkiSection(
     staleReview: Boolean,
     enabled: Boolean,
     onToggle: (String) -> Unit,
+    onAddWord: (String) -> Unit,
     onRereadHints: () -> Unit,
     onRereview: () -> Unit,
     onPermission: () -> Unit,
@@ -121,12 +122,37 @@ internal fun AnkiSection(
             }
         }
 
-        if (state.words.isNotEmpty()) {
-            Text("PALABRAS", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
-            state.words.forEach { p ->
-                val key = WorkbookCards.key(p.card)
-                WordRow(p, checked = key in state.selected, inAnki = key in state.inAnki, enabled = !busy) { onToggle(key) }
-            }
+        Text("PALABRAS", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
+        state.words.forEach { p ->
+            val key = WorkbookCards.key(p.card)
+            WordRow(p, checked = key in state.selected, inAnki = key in state.inAnki, enabled = !busy) { onToggle(key) }
+        }
+        // Lo que la página no trajo (los verbos y adjetivos de un recuadro, como 강하다): lo agregas tú.
+        var manual by rememberSaveable { mutableStateOf("") }
+        Text(
+            "¿Falta una palabra? Escríbela (강하다): sale del diccionario, con la oración de la página que la usa.",
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = manual,
+                onValueChange = { manual = it },
+                label = { Text("Agregar una palabra") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            AppOutlinedButton(
+                onClick = {
+                    onAddWord(manual)
+                    manual = ""
+                },
+                enabled = !busy && state.adding == null && manual.isNotBlank(),
+            ) { Text("Agregar") }
+        }
+        state.adding?.let {
+            LinearProgressIndicator(Modifier.fillMaxWidth(), color = scheme.primary, trackColor = scheme.surfaceContainerHighest)
+            Text(it, style = MaterialTheme.typography.bodySmall)
         }
 
         val (hintExamples, mainSentences) = state.sentences.partition { it.origin == SentenceOrigin.HINT }

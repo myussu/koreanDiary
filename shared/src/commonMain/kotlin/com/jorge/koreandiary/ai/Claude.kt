@@ -7,9 +7,9 @@ import org.json.JSONException
 import org.json.JSONObject
 
 /**
- * Claude por la API de Anthropic (Messages API). Por ahora solo dibuja lo nuevo de las escenas; la
- * corrección sigue con Gemini o Azure. Pide la respuesta como JSON con un esquema (salida
- * estructurada), así que no hay que adivinar dónde empieza el objeto.
+ * Claude por la API de Anthropic (Messages API): dibuja lo nuevo de las escenas (JSON con un esquema,
+ * salida estructurada) y, desde el 2026-11-30, también revisa el diario y el workbook como Gemini y Azure
+ * ([ClaudeProvider], texto libre con el JSON que pide cada prompt).
  */
 class ClaudeClient(private val apiKey: String, private val model: String) {
 
@@ -39,9 +39,46 @@ class ClaudeClient(private val apiKey: String, private val model: String) {
         res.optString("model").ifEmpty { model }
     }
 
+    /**
+     * Un pedido de texto libre (cada prompt de corrección pide su propio JSON), con streaming: Claude puede
+     * pensar un buen rato antes de escribir y el stream mantiene viva la conexión. [content]: los bloques
+     * del mensaje (una foto con [ClaudeProtocol.imageBlock] y el texto). Con [fallbacks], si el filtro de
+     * seguridad lo frena, la API sigue con el modelo que recomienda para ese caso.
+     */
+    suspend fun text(
+        content: JSONArray,
+        maxTokens: Int = 32_000,
+        effort: String? = null,
+        fallbacks: Boolean = ClaudeProtocol.supportsFallbacks(model),
+    ): String = withContext(Dispatchers.IO) {
+        val headers = ClaudeProtocol.headers(apiKey) + (if (fallbacks) mapOf("anthropic-beta" to ClaudeProtocol.FALLBACK_BETA) else emptyMap())
+        val stream = ClaudeProtocol.Stream()
+        postStream(ENDPOINT, headers, ClaudeProtocol.textRequest(model, content, maxTokens, effort, fallbacks), "Claude", onLine = stream::feed)
+        stream.text()
+    }
+
     companion object {
         const val ENDPOINT = "https://api.anthropic.com/v1/messages"
+        /** Para los dibujos (lo eligió Jorge para las escenas). */
         const val DEFAULT_MODEL = "claude-sonnet-5-5"
+        /** Para revisar el diario y el workbook: el más capaz (Ajustes › IA › Claude lo cambia). */
+        const val DEFAULT_TEXT_MODEL = "claude-opus-5-5"
+    }
+}
+
+/**
+ * Claude como proveedor de corrección (diario, workbook, explicaciones del workbook…): la foto, si hay, va
+ * antes del texto, y la respuesta es el texto crudo que lee el parser de cada pantalla. [effort] (low,
+ * medium, high) dice cuánto piensa; en Claude Opus 5.5 el pensamiento no se apaga.
+ */
+class ClaudeProvider(private val apiKey: String, private val model: String, private val effort: String?) : CorrectionProvider {
+    override val id = "claude"
+
+    override suspend fun complete(request: CorrectionRequest): String {
+        val content = JSONArray()
+        request.image?.let { content.put(ClaudeProtocol.imageBlock(it, request.imageMime)) }
+        content.put(ClaudeProtocol.textBlock(request.prompt))
+        return ClaudeClient(apiKey, model).text(content, effort = effort)
     }
 }
 
@@ -80,14 +117,82 @@ object ClaudeProtocol {
 
     fun textBlock(text: String): JSONObject = JSONObject().put("type", "text").put("text", text)
 
-    /** Una imagen PNG para que Claude la mire (va antes del texto que habla de ella). */
-    fun imageBlock(png: ByteArray): JSONObject = JSONObject()
+    /** Una imagen para que Claude la mire (va antes del texto que habla de ella): PNG o la foto JPEG del libro. */
+    fun imageBlock(bytes: ByteArray, mediaType: String = "image/png"): JSONObject = JSONObject()
         .put("type", "image")
         .put(
             "source",
-            JSONObject().put("type", "base64").put("media_type", "image/png")
-                .put("data", java.util.Base64.getEncoder().encodeToString(png)),
+            JSONObject().put("type", "base64").put("media_type", mediaType)
+                .put("data", java.util.Base64.getEncoder().encodeToString(bytes)),
         )
+
+    /** El encabezado beta del respaldo automático cuando el filtro de seguridad frena un pedido. */
+    const val FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+    /** Los modelos que aceptan `fallbacks: "default"` (Haiku 5.5 no tiene respaldo en el servidor). */
+    private val WITH_FALLBACKS = setOf("claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5")
+
+    fun supportsFallbacks(model: String): Boolean = model.trim() in WITH_FALLBACKS
+
+    /**
+     * Un pedido de texto en streaming. Sin `thinking`: los modelos actuales piensan solos (en Opus 5.5 no
+     * se apaga) y [effort] dice cuánto. Sin `temperature` ni parecidos (la versión 2026-10-21 los rechaza).
+     */
+    fun textRequest(model: String, content: JSONArray, maxTokens: Int, effort: String?, fallbacks: Boolean): JSONObject = JSONObject()
+        .put("model", model)
+        .put("max_tokens", maxTokens)
+        .put("stream", true)
+        .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+        .apply {
+            if (!effort.isNullOrBlank()) put("output_config", JSONObject().put("effort", effort))
+            if (fallbacks) put("fallbacks", "default")
+        }
+
+    /**
+     * Lee el streaming (eventos SSE) de [ClaudeClient.text]: junta el texto y recuerda cómo terminó. Si el
+     * filtro frenó a un modelo a mitad de camino y siguió otro (respaldo), el texto ya recibido sigue valiendo:
+     * el segundo continúa desde ahí, así que se junta todo.
+     */
+    class Stream {
+        private val out = StringBuilder()
+        private var stopReason: String? = null
+        private var errorType: String? = null
+        private var errorMessage: String? = null
+        private var outputTokens = 0
+
+        fun feed(line: String) {
+            if (!line.startsWith("data:")) return
+            val o = runCatching { JSONObject(line.removePrefix("data:").trim()) }.getOrNull() ?: return
+            when (o.optString("type")) {
+                "content_block_delta" -> o.optJSONObject("delta")?.takeIf { it.optString("type") == "text_delta" }?.let { out.append(it.optString("text")) }
+                "message_delta" -> {
+                    o.optJSONObject("delta")?.optString("stop_reason")?.takeIf { it.isNotEmpty() && it != "null" }?.let { stopReason = it }
+                    o.optJSONObject("usage")?.let { outputTokens = it.optInt("output_tokens", outputTokens) }
+                }
+                "error" -> o.optJSONObject("error").let {
+                    errorType = it?.optString("type")
+                    errorMessage = it?.optString("message")?.takeIf { m -> m.isNotBlank() }
+                }
+            }
+        }
+
+        /** El texto completo, o lanza con un motivo claro (saturado, frenado, cortado). */
+        fun text(): String {
+            errorType?.let { type ->
+                val detail = errorMessage ?: type
+                throw if (type == "overloaded_error") HttpProviderException(529, "Claude está saturado ahora ($detail).")
+                else ProviderException("Claude falló a mitad de la respuesta: $detail")
+            }
+            when (stopReason) {
+                "refusal" -> throw ProviderException("Claude no quiso responder esta vez (lo frenó su filtro de seguridad). Prueba con otro proveedor.")
+                "max_tokens" -> throw ProviderException(
+                    "Claude se quedó sin espacio antes de terminar (usó $outputTokens tokens de salida). Prueba con menos esfuerzo en Ajustes › IA › Claude."
+                )
+            }
+            if (out.isBlank()) throw ProviderException("Claude no devolvió texto.")
+            return out.toString()
+        }
+    }
 
     /** El JSON del bloque de texto. Lanza con un mensaje claro si se cortó, se negó o no es JSON. */
     fun reply(res: JSONObject): ClaudeReply {

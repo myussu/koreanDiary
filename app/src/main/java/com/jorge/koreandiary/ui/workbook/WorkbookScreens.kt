@@ -232,7 +232,8 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
             recent = vm.recentGrammar,
             all = state.myGrammar,
             enabled = state.busy == null,
-            onSelect = vm::setFocus,
+            onToggle = vm::toggleFocus,
+            onClear = vm::clearFocus,
         )
         val pagePhoto = vm.photoFile(session?.pagePhoto)
         if (pagePhoto != null) PhotoPreview(pagePhoto)
@@ -243,9 +244,15 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
             AppOutlinedButton(onClick = { pickPhoto(WorkbookStage.HINTS) }, enabled = state.busy == null) { Text("Galería") }
         }
         // Sin pistas aún, o cambiaste la gramática de la lección después de pedirlas.
-        if (pagePhoto != null && (state.hints == null || state.focus != session?.focus)) {
+        if (pagePhoto != null && (state.hints == null || state.focus != session?.focus.orEmpty())) {
             AppOutlinedButton(onClick = { vm.request(WorkbookStage.HINTS) }, enabled = state.busy == null) {
-                Text(if (state.hints == null) "Pedir pistas" else "Pedir pistas otra vez con esta gramática")
+                Text(
+                    when {
+                        state.hints == null -> "Pedir pistas"
+                        state.focus.size > 1 -> "Pedir pistas otra vez con estas gramáticas"
+                        else -> "Pedir pistas otra vez con esta gramática"
+                    }
+                )
             }
         }
 
@@ -356,6 +363,7 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                     staleReview = WorkbookCards.reviewLacksCardData(state.review),
                     enabled = state.busy == null,
                     onToggle = vm::toggleAnki,
+                    onAddWord = vm::addManualWord,
                     onRereadHints = { vm.request(WorkbookStage.HINTS) },
                     onRereview = { vm.request(WorkbookStage.REVIEW) },
                     onPermission = { ankiPermission.launch(AnkiDroid.PERMISSION) },
@@ -492,52 +500,52 @@ private fun PageGrammarCard(
 }
 
 /**
- * "¿Qué gramática practicas?": viene elegida la última; se cambia con un toque entre las recientes,
- * con el buscador (ignora guiones, A/V/N y (으)) o dejando que la IA la detecte en la página.
+ * "¿Qué gramática practicas?": una o varias (las formas de la misma lección, como -다는 것이다 y -다는 점이다;
+ * pedido por Jorge el 2026-11-30). Vienen elegidas las últimas; se marcan o desmarcan con un toque entre las
+ * recientes o con el buscador (ignora guiones, A/V/N y (으)), o se deja que la IA la detecte en la página.
  */
 @Composable
 private fun LessonPicker(
-    focus: String?,
+    focus: List<String>,
     recent: List<GrammarPoint>,
     all: List<GrammarPoint>,
     enabled: Boolean,
-    onSelect: (String?) -> Unit,
+    onToggle: (String) -> Unit,
+    onClear: () -> Unit,
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     val scheme = MaterialTheme.colorScheme
-    val current = remember(focus, all) { focus?.let { f -> all.firstOrNull { it.pattern == f } } }
-    fun choose(pattern: String?) {
-        onSelect(pattern)
-        open = false
-        query = ""
-    }
+    val chosen = remember(focus, all) { focus.map { f -> f to all.firstOrNull { it.pattern == f }?.meaning } }
     Column(
         Modifier.fillMaxWidth().border(1.dp, scheme.outlineVariant).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("GRAMÁTICA QUE PRACTICAS", style = MaterialTheme.typography.labelMedium)
-                Text(
-                    focus ?: "Detectar en la página",
-                    fontSize = 18.sp,
-                    fontWeight = if (focus != null) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (focus != null) scheme.onSurface else scheme.onSurfaceVariant,
-                )
-                current?.meaning?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant) }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(if (focus.size > 1) "GRAMÁTICAS QUE PRACTICAS" else "GRAMÁTICA QUE PRACTICAS", style = MaterialTheme.typography.labelMedium)
+                if (chosen.isEmpty()) {
+                    Text("Detectar en la página", fontSize = 18.sp, color = scheme.onSurfaceVariant)
+                }
+                chosen.forEach { (pattern, meaning) ->
+                    Text(pattern, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    meaning?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant) }
+                }
             }
-            AppTextButton(onClick = { open = !open }, enabled = enabled) { Text(if (open) "Cerrar" else "Cambiar") }
+            AppTextButton(onClick = { open = !open; if (!open) query = "" }, enabled = enabled) { Text(if (open) "Listo" else "Cambiar") }
         }
         if (open) {
             Text(
-                "Las pistas no te la repiten: la combinan con gramáticas que ya estudiaste.",
+                "Puedes marcar varias: las formas de la misma lección. Las pistas no te las repiten: las combinan con gramáticas que ya estudiaste.",
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
             )
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                AppTag("Detectar en la página", selected = focus == null, fontSize = 15.sp) { choose(null) }
-                recent.forEach { g -> AppTag(g.pattern, selected = g.pattern == focus, fontSize = 15.sp) { choose(g.pattern) } }
+                AppTag("Detectar en la página", selected = focus.isEmpty(), fontSize = 15.sp) { onClear() }
+                // Las elegidas primero (para poder quitarlas), después las recientes.
+                (focus + recent.map { it.pattern }).distinct().forEach { p ->
+                    AppTag(p, selected = p in focus, fontSize = 15.sp) { onToggle(p) }
+                }
             }
             OutlinedTextField(
                 value = query,
@@ -556,11 +564,15 @@ private fun LessonPicker(
                     )
                 }
                 results.forEach { g ->
+                    val selected = g.pattern in focus
                     Row(
-                        Modifier.fillMaxWidth().clickable { choose(g.pattern) }.padding(vertical = 6.dp),
+                        Modifier.fillMaxWidth()
+                            .toggleable(value = selected, role = Role.Checkbox) { onToggle(g.pattern) }
+                            .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(Modifier.weight(1f)) {
+                        Checkbox(checked = selected, onCheckedChange = null)
+                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
                             Text(g.pattern, fontSize = 17.sp)
                             g.meaning?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant) }
                         }

@@ -211,6 +211,15 @@ agrega el detalle del aviso o el logcat.
 - [ ] Con respuestas fijas: dos ejercicios con pistas, vocabulario y gramática (★ la de la lección); elegir cuáles entran a tu lista.
 - [ ] Foto de las respuestas: el primero «corregir», el segundo «más natural», el resto «bien».
 - [ ] Mientras lee, dice con qué modelo («Leyendo la página con gemini-3.8-flash…»).
+- [ ] «Gramática que practicas» › «Cambiar»: marcar dos (las recientes o con el buscador) → el título dice «GRAMÁTICAS QUE PRACTICAS» y
+  «Pedir pistas otra vez con estas gramáticas». Con respuestas fijas, las dos salen con ★ en la gramática de la página. «Detectar en la
+  página» las quita. Al abrir otra página nueva vienen elegidas las mismas.
+- [ ] «Tarjetas para Anki» › «Agregar» una palabra de un ejemplo (con respuestas fijas, 청소하다 de «주말에 청소하느라고 바빴어요.»):
+  entra marcada, con su oración resaltada, la traducción del ejemplo y «test meaning» como significado en inglés. 청소한 entra como
+  청소하다. Al volver a abrir la página sigue ahí.
+- [ ] Claude: en la versión de prueba con respuestas fijas aparece «Claude» en «Revisar con» del workbook y en el diálogo de «Revisar»
+  del diario; pedir pistas con Claude dice «Leyendo la página con Claude…» y llegan las respuestas fijas. Ajustes › IA › Claude: clave,
+  modelo para revisar (claude-opus-5-5), «Cuánto piensa», límite y «Probar conexión». Con una clave real se prueba en tu celular.
 - [ ] Si la IA falla: en Ajustes › IA apaga «Respuestas fijas» y pega una clave de Gemini inventada; «Pedir pistas» falla con el
   motivo, «Reintentar» y «Probar con gemini-3.5-flash-lite». Vuelve a prender las respuestas fijas al terminar.
 - [ ] Tocar una palabra coreana de un ejemplo, de «Ver respuesta» o de la revisión: el diccionario, con «Desglosar la oración».
@@ -229,6 +238,8 @@ agrega el detalle del aviso o el logcat.
   En AnkiDroid, el mazo `Coreano::<nivel>::Words` tiene las palabras con el formato de Maru (resaltado azul, significado en inglés y
   en español) y `::Sentences` las oraciones con «Grammar & conjugations» y la lista de palabras. Con respuestas fijas el audio es
   de la voz del celular (si el emulador no tiene voz coreana, van sin audio y lo dice).
+- [ ] Una respuesta modelo con varias partes (① … ④, o «→ …» copiada del ejemplo) sale como una tarjeta por oración, sin el
+  número ni la flecha y cada una con su traducción. Las respuestas fijas no traen partes: se prueba en `SentencePartsTest`.
 - [ ] Volver a abrir la página: lo mandado sale «ya en Anki» y no se puede volver a mandar. «Cambiar» los mazos se recuerda en la
   página siguiente.
 - [ ] Una página leída antes de las tarjetas (sin "en"/"o" en las pistas ni "tr" en la revisión; las respuestas fijas siempre los

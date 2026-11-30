@@ -104,13 +104,17 @@ internal fun DiarySettings(c: AppContainer, onBack: () -> Unit, onOpenDrawings: 
             HorizontalDivider()
             Text("IA", style = MaterialTheme.typography.titleMedium)
             val apis = listOf(ProviderId.GEMINI to "Gemini", ProviderId.AZURE to "Azure OpenAI")
-            Choices("Revisar con", listOf(ProviderId.SHARE to "Compartir con un chat") + apis, draft.defaultProvider) { draft = draft.copy(defaultProvider = it) }
-            Check("Usar respuestas fijas de prueba (Gemini y Azure, sin conexión)", draft.fixedAi) { draft = draft.copy(fixedAi = it) }
+            Choices("Revisar con", listOf(ProviderId.SHARE to "Compartir con un chat") + apis + (ProviderId.CLAUDE to "Claude"), draft.defaultProvider) { draft = draft.copy(defaultProvider = it) }
+            Check("Usar respuestas fijas de prueba (Gemini, Azure y Claude, sin conexión)", draft.fixedAi) { draft = draft.copy(fixedAi = it) }
             Field("Modelo de Gemini", draft.geminiModel) { draft = draft.copy(geminiModel = it) }
             Field("Endpoint de Azure", draft.azureEndpoint) { draft = draft.copy(azureEndpoint = it) }
             Field("Despliegue de Azure", draft.azureDeployment) { draft = draft.copy(azureDeployment = it) }
             Field("Límite diario de Gemini", draft.geminiDailyLimit.toString()) { it.toIntOrNull()?.let { n -> draft = draft.copy(geminiDailyLimit = n.coerceAtLeast(0)) } }
             Field("Límite diario de Azure", draft.azureDailyLimit.toString()) { it.toIntOrNull()?.let { n -> draft = draft.copy(azureDailyLimit = n.coerceAtLeast(0)) } }
+            // Claude revisa con la clave de los dibujos (Escenas, más abajo).
+            Field("Modelo de Claude para revisar", draft.claudeTextModel) { draft = draft.copy(claudeTextModel = it) }
+            Choices("Cuánto piensa Claude", listOf("low" to "Poco", "medium" to "Medio", "high" to "Mucho"), draft.claudeEffort) { draft = draft.copy(claudeEffort = it) }
+            Field("Límite diario de Claude", draft.claudeDailyLimit.toString()) { it.toIntOrNull()?.let { n -> draft = draft.copy(claudeDailyLimit = n.coerceAtLeast(0)) } }
             KeyFields(c, keys, listOf(SecretStore.GEMINI_KEY to "Gemini", SecretStore.AZURE_KEY to "Azure")) { message = it }
             // Quién explica lo que el diccionario no tiene y traduce el repaso rápido.
             Text("Explicaciones", style = MaterialTheme.typography.labelLarge)

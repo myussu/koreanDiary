@@ -431,6 +431,7 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
                 ProviderId.SHARE to "Compartir con un chat",
                 ProviderId.GEMINI to "Gemini",
                 ProviderId.AZURE to "Azure OpenAI",
+                ProviderId.CLAUDE to "Claude",
             ).filter { container.isConfigured(it.first) }
                 .sortedByDescending { it.first == settings.defaultProvider }
             ConfirmDialog(

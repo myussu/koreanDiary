@@ -33,6 +33,8 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
         geminiModel = json.optString("geminiModel", defaults.geminiModel), explainModel = json.optString("explainModel", defaults.explainModel),
         azureEndpoint = json.optString("azureEndpoint"), azureDeployment = json.optString("azureDeployment"),
         claudeModel = json.optString("claudeModel", defaults.claudeModel), sceneDrawAuto = json.optBoolean("sceneDrawAuto", true),
+        claudeTextModel = json.optString("claudeTextModel", defaults.claudeTextModel), claudeEffort = json.optString("claudeEffort", defaults.claudeEffort),
+        claudeDailyLimit = json.optInt("claudeDailyLimit", defaults.claudeDailyLimit),
         liveScene = json.optBoolean("liveScene", true), penWidth = json.optString("penWidth", defaults.penWidth),
         penPressure = json.optBoolean("penPressure", true), showMascot = json.optBoolean("showMascot", true),
         vocabTest = json.optString("vocabTest"),
@@ -47,6 +49,7 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
             .put("explainProvider", s.explainProvider).put("azureEffort", s.azureEffort)
             .put("geminiDailyLimit", s.geminiDailyLimit).put("azureDailyLimit", s.azureDailyLimit)
             .put("claudeModel", s.claudeModel).put("sceneDrawAuto", s.sceneDrawAuto).put("liveScene", s.liveScene)
+            .put("claudeTextModel", s.claudeTextModel).put("claudeEffort", s.claudeEffort).put("claudeDailyLimit", s.claudeDailyLimit)
             .put("penWidth", s.penWidth).put("penPressure", s.penPressure).put("showMascot", s.showMascot)
             .put("vocabTest", s.vocabTest)
         saveJson(file, json)

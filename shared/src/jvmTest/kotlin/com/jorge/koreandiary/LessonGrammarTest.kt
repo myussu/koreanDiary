@@ -46,8 +46,8 @@ class LessonGrammarTest {
             3L to MemoryState("grammar", 3, 30.0, 5.0, 0, dueAt = 5_000, reps = 4, lapses = 0),
         )
         val pool = listOf(tende, neurago, neunde, g(4, "N(이)라도"))
-        val previous = LessonContext.previousGrammar(pool, states, focus = "-느라고", now = now)
+        val previous = LessonContext.previousGrammar(pool, states, focus = listOf("-느라고"), now = now)
         assertEquals(listOf("A/V-(으)ㄹ 텐데", "N(이)라도", "A/V-는데"), previous)
-        assertEquals(2, LessonContext.previousGrammar(pool, states, null, now, limit = 2).size)
+        assertEquals(2, LessonContext.previousGrammar(pool, states, emptyList(), now, limit = 2).size)
     }
 }

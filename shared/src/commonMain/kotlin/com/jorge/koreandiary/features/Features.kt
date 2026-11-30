@@ -104,7 +104,7 @@ object Features {
         FeatureGroup(
             "Workbook",
             listOf(
-                phone("Foto de una página del libro: eliges la gramática que practicas o dejas que la IA la detecte."),
+                phone("Foto de una página del libro: eliges una o varias gramáticas que practicas (las formas de la misma lección, como -다는 것이다 y -다는 점이다) o dejas que la IA la detecte."),
                 phone("Pistas para combinar esa gramática con otras, con una respuesta modelo escondida."),
                 phone("Eliges qué gramáticas impresas entran a tu lista (★ es la de la lección)."),
                 phone("Foto de tus respuestas: bien, corregir o correcto pero más natural."),
@@ -114,6 +114,7 @@ object Features {
                 phone("Con Kiwi, la revisión cuenta también las palabras de tu lista que usaste bien aunque la IA no las nombre."),
                 phone("«Practicar correcciones»: dices en voz alta cada corrección y cada versión más natural («Escuchar», «Decir»)."),
                 phone("«Tarjetas para Anki»: las palabras de la página (con la oración donde salen) y tus respuestas corregidas van a AnkiDroid en el formato de Maru, con audio de Gemini; lo que ya está en Anki sale «ya en Anki». Las respuestas modelo y los «Ejemplos de las pistas» se marcan si los quieres."),
+                phone("En «Tarjetas para Anki», «Agregar» una palabra que la página no trajo (como 강하다): sale del diccionario, con la oración de la página que la usa y su significado en inglés. Una respuesta con varias partes (① … ④) sale como una tarjeta por oración."),
                 phone("«Cambiar» los mazos (de entrada, Coreano::<tu nivel>::Words y ::Sentences) y «Sincronizar AnkiDroid» para verlas en la PC. En una página leída antes de las tarjetas, «Pedir pistas otra vez» y «Revisar otra vez» traen el inglés que falta."),
             ),
         ),
@@ -186,7 +187,8 @@ object Features {
                 both("En Ajustes, «Conectar con Google» sincroniza listas, niveles, la prueba de vocabulario, repasos y sugerencias con Drive. «Sincronizar ahora» muestra el resultado y los cambios pendientes. La PC también sincroniza sola al volver a su ventana."),
                 phone("General: perfil, nivel y niveles de gramática a sugerir; tema claro u oscuro y papel en modo oscuro; mascota (mostrarla u ocultarla, o importar la tuya; en el inicio, toca su globo para traducir); recordatorio diario, que solo avisa si ese día no escribiste."),
                 phone("Escritura: grosor del lápiz, presión del S Pen, «Solo el S Pen dibuja» (el dedo desplaza) y «Descargar modelo de escritura coreana» (una sola vez). «Descargar analizador» (Kiwi, 84 MB, una sola vez; mejor con Wi-Fi): hace que tocar una palabra, el repaso rápido, la escena viva, «Revisar» y «Desglosar» miren la oración entera; «Quitar» lo borra."),
-                phone("IA: proveedor por defecto, Gemini o Azure, con «Probar conexión»."),
+                phone("IA: proveedor por defecto, Gemini, Azure o Claude, con «Probar conexión»."),
+                both("IA › Claude: la API de Anthropic revisa el diario y el workbook como Gemini y Azure («Claude» en «Revisar con»), con el modelo para revisar (claude-opus-5-5), «Cuánto piensa» y el límite diario. Usa la clave de los dibujos de las escenas."),
                 both("IA › Explicaciones: quién explica lo que el diccionario no tiene (palabras o gramática que no están, las partes de una palabra nativa) y traduce el repaso rápido. Azure o un modelo de Gemini más fuerte que el de corregir, para que los desgloses sean confiables."),
                 both("Si ese modelo falla (saturado, sin cuota, sin acceso), sale «Reintentar» o «Probar con …» otro modelo que ya tengas en Ajustes (Azure, el de corregir de Gemini, el de Escuchar). El cambio dura hasta cerrar la app; en IA › Explicaciones se ve y «Volver al elegido» lo deshace."),
                 both("Escenas: «Escena viva» (encender o apagar los dibujos en acuarela de abajo) y «Dibujos nuevos (Claude)»: tu clave de la API de Claude, el modelo, «Probar conexión», «Dibujar al revisar una escena» y «Ver dibujos». Como mucho 12 dibujos por día."),
@@ -339,12 +341,12 @@ object Features {
             steps = listOf(
                 FlowStep(
                     "Abres una página del libro",
-                    "Arriba eliges con qué revisar (Gemini, Azure o un chat).",
+                    "Arriba eliges con qué revisar (Gemini, Azure, Claude o un chat).",
                     listOf("Workbook", "Nueva página"),
                 ),
                 FlowStep(
                     "Le tomas una foto",
-                    "La gramática de la lección la eliges tú o la detecta la IA.",
+                    "Eliges una o varias gramáticas de la lección, o la detecta la IA.",
                     listOf("Tomar foto", "Galería", "Cambiar"),
                 ),
                 FlowStep(
@@ -371,7 +373,7 @@ object Features {
                 FlowStep(
                     "Mandas tarjetas a Anki",
                     "Marcas las palabras y oraciones que quieres (tus respuestas corregidas ya vienen marcadas) y van a AnkiDroid con audio. La primera vez das permiso.",
-                    listOf("Permitir acceso a AnkiDroid", "Enviar N a Anki", "Sincronizar AnkiDroid"),
+                    listOf("Permitir acceso a AnkiDroid", "Agregar", "Enviar N a Anki", "Sincronizar AnkiDroid"),
                 ),
             ),
         ),

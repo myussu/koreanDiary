@@ -56,6 +56,7 @@ import com.jorge.koreandiary.ink.HandwritingRecognizer
 import com.jorge.koreandiary.kiwi.KiwiService
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import com.jorge.koreandiary.ai.ClaudeClient
 import com.jorge.koreandiary.ai.CorrectionRequest
 import com.jorge.koreandiary.mascot.MascotMood
 import com.jorge.koreandiary.settings.DarkPaper
@@ -105,6 +106,8 @@ fun SettingsScreen(
     var azureDeployment by remember { mutableStateOf(s.azureDeployment) }
     var azureLimit by remember { mutableStateOf(s.azureDailyLimit.toString()) }
     var explainModel by remember { mutableStateOf(s.explainModel) }
+    var claudeTextModel by remember { mutableStateOf(s.claudeTextModel) }
+    var claudeLimit by remember { mutableStateOf(s.claudeDailyLimit.toString()) }
     var modelStatus by remember { mutableStateOf<String?>(null) }
     var voiceModel by remember { mutableStateOf(s.voiceModel) }
     var voiceName by remember { mutableStateOf(s.voiceName) }
@@ -123,6 +126,8 @@ fun SettingsScreen(
             azureDeployment = azureDeployment.trim(),
             azureDailyLimit = azureLimit.toIntOrNull()?.coerceAtLeast(1) ?: 30,
             explainModel = explainModel.trim().ifEmpty { "gemini-3.8-flash" },
+            claudeTextModel = claudeTextModel.trim().ifEmpty { ClaudeClient.DEFAULT_TEXT_MODEL },
+            claudeDailyLimit = claudeLimit.toIntOrNull()?.coerceAtLeast(1) ?: 30,
             voiceModel = voiceModel.trim().ifEmpty { "gemini-3.8-live" },
             voiceName = voiceName.trim().ifEmpty { "Kore" },
             voiceDailyMinutes = voiceDaily.toIntOrNull()?.coerceAtLeast(1) ?: 30,
@@ -294,6 +299,7 @@ fun SettingsScreen(
                             ProviderId.SHARE to "Compartir con un chat",
                             ProviderId.GEMINI to "Gemini",
                             ProviderId.AZURE to "Azure OpenAI",
+                            ProviderId.CLAUDE to "Claude",
                         ).forEach { (id, label) ->
                             AppToggle(label, s.defaultProvider == id) { container.settings.update { it.copy(defaultProvider = id) } }
                         }
@@ -385,6 +391,33 @@ fun SettingsScreen(
                     )
                     Text("Usadas hoy: ${container.settings.usageToday(ProviderId.AZURE)}", style = MaterialTheme.typography.bodySmall)
                     TestConnection(container, ProviderId.AZURE, beforeTest = ::save)
+                }
+
+                Section("Claude") {
+                    Text(
+                        "La API de Anthropic: revisa el diario y el workbook como Gemini y Azure (elige «Claude» al revisar). Se paga por uso, con la misma clave de los dibujos de las escenas (console.anthropic.com).",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    SecretKeyField(container, SecretStore.CLAUDE_KEY, "Clave de API de Claude")
+                    OutlinedTextField(
+                        value = claudeTextModel, onValueChange = { claudeTextModel = it },
+                        label = { Text("Modelo para revisar") }, placeholder = { Text(ClaudeClient.DEFAULT_TEXT_MODEL) },
+                        singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("Cuánto piensa", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("low" to "Poco", "medium" to "Medio", "high" to "Mucho").forEach { (id, label) ->
+                            AppToggle(label, s.claudeEffort == id) { container.settings.update { it.copy(claudeEffort = id) } }
+                        }
+                    }
+                    Text("Mucho corrige mejor la letra difícil y las oraciones largas; Poco es más rápido y barato.", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(
+                        value = claudeLimit, onValueChange = { claudeLimit = it.filter(Char::isDigit) },
+                        label = { Text("Límite diario de revisiones") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                    Text("Usadas hoy: ${container.settings.usageToday(ProviderId.CLAUDE)}", style = MaterialTheme.typography.bodySmall)
+                    TestConnection(container, ProviderId.CLAUDE, beforeTest = ::save)
                 }
             }
 

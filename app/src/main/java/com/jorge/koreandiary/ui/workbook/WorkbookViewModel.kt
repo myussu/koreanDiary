@@ -35,6 +35,8 @@ import com.jorge.koreandiary.settings.ExplainOption
 import com.jorge.koreandiary.settings.ProviderId
 import com.jorge.koreandiary.ui.DrillState
 import com.jorge.koreandiary.voice.KoreanSpeech
+import com.jorge.koreandiary.workbook.LessonContext
+import com.jorge.koreandiary.workbook.ManualWord
 import com.jorge.koreandiary.workbook.WorkbookPractice
 import com.jorge.koreandiary.workbook.WorkbookSession
 import kotlinx.coroutines.CancellationException
@@ -67,8 +69,8 @@ data class WorkbookUiState(
     val knownGrammar: Set<String> = emptySet(),
     /** Gramáticas marcadas para agregar a tu lista. */
     val grammarSelection: Set<String> = emptySet(),
-    /** Gramática de la lección que practicas; null = que la IA la detecte en la página. */
-    val focus: String? = null,
+    /** Gramáticas de la lección que practicas (una o varias formas); vacía = que la IA la detecte en la página. */
+    val focus: List<String> = emptyList(),
     /** Tu lista de gramática, para el buscador del selector. */
     val myGrammar: List<GrammarPoint> = emptyList(),
     /** Las tarjetas de la página para Anki. */
@@ -120,6 +122,8 @@ data class AnkiState(
     val sent: Boolean = false,
     /** Tipos de nota de Maru que AnkiDroid no tiene: se pregunta antes de crearlos. */
     val missingTypes: List<String> = emptyList(),
+    /** Agregando una palabra a mano: en qué va. */
+    val adding: String? = null,
 ) {
     /** Marcadas y que todavía no están en Anki. */
     val toSend: Int get() = selected.count { it !in inAnki }
@@ -138,6 +142,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         get() = listOf(
             ProviderId.GEMINI to "Gemini",
             ProviderId.AZURE to "Azure OpenAI",
+            ProviderId.CLAUDE to "Claude",
             ProviderId.SHARE to "Compartir con un chat",
         ).filter { c.isConfigured(it.first) }
 
@@ -170,15 +175,27 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
 
     // ---------- Gramática de la lección ----------
 
-    /** La última elegida; si nunca elegiste, la última que agregaste desde una página; si no, que la IA la detecte. */
-    private fun defaultFocus(myGrammar: List<GrammarPoint>): String? =
-        c.settings.state.value.lessonGrammar.ifBlank { null }
-            ?: myGrammar.filter { it.source == ItemSource.WORKBOOK }.maxByOrNull { it.id }?.pattern
+    /** Las últimas elegidas; si nunca elegiste, la última que agregaste desde una página; si no, que la IA la detecte. */
+    private fun defaultFocus(myGrammar: List<GrammarPoint>): List<String> =
+        LessonContext.parseChoice(c.settings.state.value.lessonGrammar).ifEmpty {
+            listOfNotNull(myGrammar.filter { it.source == ItemSource.WORKBOOK }.maxByOrNull { it.id }?.pattern)
+        }
 
-    /** Elegir la gramática que practicas (null = detectar en la página). Se recuerda para las páginas siguientes. */
-    fun setFocus(pattern: String?) {
-        _state.update { it.copy(focus = pattern) }
-        c.settings.update { it.copy(lessonGrammar = pattern ?: "") }
+    /**
+     * Marcar o desmarcar una gramática que practicas: puede haber varias (las formas de la misma lección,
+     * como -다는 것이다 y -다는 점이다). Se recuerdan para las páginas siguientes.
+     */
+    fun toggleFocus(pattern: String) {
+        val current = _state.value.focus
+        applyFocus(if (pattern in current) current - pattern else current + pattern)
+    }
+
+    /** «Detectar en la página»: ninguna elegida, la detecta la IA. */
+    fun clearFocus() = applyFocus(emptyList())
+
+    private fun applyFocus(patterns: List<String>) {
+        _state.update { it.copy(focus = patterns) }
+        c.settings.update { it.copy(lessonGrammar = LessonContext.joinChoice(patterns)) }
     }
 
     /** Las agregadas más recientemente, para elegir con un toque. */
@@ -213,15 +230,15 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         viewModelScope.launch {
             val added = c.study.registerWorkbookGrammar(chosen, hints.unit)
             refreshPageGrammar(hints)
-            // La de la lección (★) pasa a ser la que practicas: las páginas siguientes ya la traen elegida.
-            val lesson = chosen.firstOrNull { it.focus }?.let { added[it.form] }?.pattern
-            if (lesson != null) {
-                c.settings.update { it.copy(lessonGrammar = lesson) }
+            // Las de la lección (★) pasan a ser las que practicas: las páginas siguientes ya las traen elegidas.
+            val lessons = chosen.filter { it.focus }.mapNotNull { added[it.form]?.pattern }.distinct()
+            if (lessons.isNotEmpty()) {
+                c.settings.update { it.copy(lessonGrammar = LessonContext.joinChoice(lessons)) }
                 val session = _state.value.session
-                if (session != null && session.focus == null) {
-                    val updated = session.copy(focus = lesson)
+                if (session != null && session.focus.isEmpty()) {
+                    val updated = session.copy(focus = lessons)
                     saveSession(updated)
-                    _state.update { it.copy(session = updated, focus = lesson) }
+                    _state.update { it.copy(session = updated, focus = lessons) }
                 }
             }
             val myGrammar = c.study.allGrammarPoints()
@@ -303,7 +320,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         _state.update { it.copy(message = "Primero pide las pistas de la página.") }
                         return@launch
                     }
-                    val lesson = listOfNotNull(_state.value.session?.focus).ifEmpty { hints.grammar.filter { it.focus }.map { it.form } }
+                    val lesson = _state.value.session?.focus.orEmpty().ifEmpty { hints.grammar.filter { it.focus }.map { it.form } }
                     Prompts.workbookReview(settings.level, settings.standardLevel, hints.exercises, lesson)
                 }
             }
@@ -370,6 +387,8 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             explainModel = s.explainModel,
             geminiModel = s.geminiModel,
             azureDeployment = s.azureDeployment,
+            claudeReady = c.isConfigured(ProviderId.CLAUDE),
+            claudeModel = s.claudeTextModel,
         )
     }
 
@@ -706,7 +725,12 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             val month = YearMonth.now().toString()
             val analyzer = c.kiwi.analyzer()
             val (words, sentences) = withContext(Dispatchers.Default) {
-                WorkbookCards.words(hints, c.dictionary, c.catalog, analyzer, source, month) to
+                val page = WorkbookCards.words(hints, c.dictionary, c.catalog, analyzer, source, month)
+                // Las que agregaste a mano, después de las de la página.
+                val manual = session.ankiManual.mapNotNull { m ->
+                    WorkbookCards.manualWord(m.form, m.english, hints, st.review, c.dictionary, c.catalog, analyzer, source, month)
+                }
+                (page + manual).distinctBy { WorkbookCards.key(it.card) } to
                     WorkbookCards.sentences(hints, st.review, session.focus, c.dictionary, analyzer, source, month)
             }
             val permitted = miner.droid.permitted()
@@ -733,6 +757,69 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                     )
                 )
             }
+        }
+    }
+
+    /**
+     * Una palabra que la página no trajo (los verbos y adjetivos de un recuadro, como 강하다): se busca en el
+     * diccionario y en las oraciones de la página, y el significado en inglés se le pide a la IA de las
+     * explicaciones (sin ella, va sin él). Queda en la sesión y entra marcada.
+     */
+    fun addManualWord(text: String) {
+        val st = _state.value
+        val hints = st.hints ?: return
+        if (st.session == null || st.anki.adding != null) return
+        val typed = text.trim()
+        if (typed.isEmpty()) return
+        viewModelScope.launch {
+            _state.update { it.copy(anki = it.anki.copy(adding = "Buscando «$typed»…"), message = null) }
+            val settings = c.settings.state.value
+            val analyzer = c.kiwi.analyzer()
+            val proposal = withContext(Dispatchers.Default) {
+                WorkbookCards.manualWord(
+                    typed, "", hints, _state.value.review, c.dictionary, c.catalog, analyzer,
+                    WorkbookCards.source(settings.level, hints.unit), YearMonth.now().toString(),
+                )
+            }
+            if (proposal == null) {
+                _state.update { it.copy(anki = it.anki.copy(adding = null)) }
+                return@launch
+            }
+            val form = proposal.card.word
+            val key = WorkbookCards.key(proposal.card)
+            if (_state.value.anki.words.any { WorkbookCards.key(it.card) == key }) {
+                _state.update {
+                    val a = it.anki
+                    it.copy(anki = a.copy(adding = null, selected = if (key in a.inAnki) a.selected else a.selected + key), message = "«$form» ya está en la lista.")
+                }
+                return@launch
+            }
+            _state.update { it.copy(anki = it.anki.copy(adding = "Buscando el significado de «$form» en inglés…")) }
+            val (english, note) = englishMeaning(form, proposal.card.sentence)
+            val current = _state.value.session ?: return@launch
+            val updated = current.copy(ankiManual = (current.ankiManual + ManualWord(form, english)).distinctBy { it.form })
+            saveSession(updated)
+            _state.update { it.copy(session = updated, anki = it.anki.copy(adding = null), message = note) }
+            refreshAnki()
+        }
+    }
+
+    /** El significado en inglés para la tarjeta (como las de Maru), y qué decir si no se pudo. */
+    private suspend fun englishMeaning(word: String, sentence: String): Pair<String, String?> {
+        val provider = c.explainProvider()
+            ?: return "" to "«$word» quedó sin significado en inglés: para eso, configura Gemini o Azure en Ajustes › IA."
+        if (c.settings.usageToday(provider.first) >= c.settings.state.value.dailyLimit(provider.first)) {
+            return "" to "«$word» quedó sin significado en inglés: llegaste al límite diario de la IA."
+        }
+        return try {
+            val raw = provider.second.complete(CorrectionRequest(Prompts.wordEnglish(word, sentence.ifBlank { null })))
+            c.settings.registerUse(provider.first)
+            val english = WorkbookParser.wordEnglish(raw)
+            english to (if (english.isEmpty()) "«$word» quedó sin significado en inglés: la IA no lo dio." else null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "" to "«$word» quedó sin significado en inglés: ${e.message ?: "la IA falló"}."
         }
     }
 
