@@ -19,7 +19,6 @@ import com.jorge.koreandiary.conversation.ConversationParser
 import com.jorge.koreandiary.conversation.ConversationPrompts
 import com.jorge.koreandiary.conversation.ConversationRecord
 import com.jorge.koreandiary.conversation.Drill
-import com.jorge.koreandiary.conversation.DrillItem
 import com.jorge.koreandiary.conversation.DrillResult
 import com.jorge.koreandiary.conversation.ConversationReview
 import com.jorge.koreandiary.conversation.Hint
@@ -34,6 +33,7 @@ import com.jorge.koreandiary.data.ItemRef
 import com.jorge.koreandiary.data.db.ItemType
 import com.jorge.koreandiary.settings.ProviderId
 import com.jorge.koreandiary.settings.SecretStore
+import com.jorge.koreandiary.ui.DrillState
 import com.jorge.koreandiary.voice.KoreanSpeech
 import com.jorge.koreandiary.voice.LiveConfig
 import com.jorge.koreandiary.voice.LiveEvent
@@ -93,20 +93,6 @@ sealed interface CoachPanel {
     data class HowToShown(val idea: String, val answer: HowToSayResponse, val shown: Int = 1) : CoachPanel
     /** [retry]: falló la IA de las explicaciones; se puede reintentar o probar con otro modelo. */
     data class Error(val message: String, val retry: (() -> Unit)? = null) : CoachPanel
-}
-
-/** Práctica en voz alta de las correcciones, una por una. */
-data class DrillState(
-    val items: List<DrillItem>,
-    val index: Int = 0,
-    val listening: Boolean = false,
-    val heard: String = "",
-    val result: DrillResult? = null,
-    val error: String? = null,
-    /** Índices que ya dijiste bien (cuentan una vez aunque repitas). */
-    val passed: Set<Int> = emptySet(),
-) {
-    val current get() = items.getOrNull(index)
 }
 
 data class ConvUiState(

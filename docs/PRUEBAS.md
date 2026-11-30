@@ -210,6 +210,16 @@ agrega el detalle del aviso o el logcat.
   ```
 - [ ] Con respuestas fijas: dos ejercicios con pistas, vocabulario y gramática (★ la de la lección); elegir cuáles entran a tu lista.
 - [ ] Foto de las respuestas: el primero «corregir», el segundo «más natural», el resto «bien».
+- [ ] Mientras lee, dice con qué modelo («Leyendo la página con gemini-3.8-flash…»).
+- [ ] Si la IA falla: en Ajustes › IA apaga «Respuestas fijas» y pega una clave de Gemini inventada; «Pedir pistas» falla con el
+  motivo, «Reintentar» y «Probar con gemini-3.5-flash-lite». Vuelve a prender las respuestas fijas al terminar.
+- [ ] Tocar una palabra coreana de un ejemplo, de «Ver respuesta» o de la revisión: el diccionario, con «Desglosar la oración».
+  «Ver» en una gramática de la página, tocar una pista o una palabra del «Vocabulario de la página»: cómo se usa (con «Escuchar»).
+- [ ] «Practicar correcciones» después de revisar: dos prácticas (la corrección y la más natural), «Escuchar» lee la oración y
+  «Decir» pide el micrófono la primera vez. En el emulador no suele haber reconocimiento de voz: lo dice en la tarjeta.
+  «Terminar» → «Dijiste bien N de 2» y al volver, «Última vez: N de 2» (solo si dijiste alguna bien).
+- [ ] Kiwi en la revisión: con Kiwi bajado (Ajustes › Escritura), al revisar dice «Kiwi encontró N palabras de tu lista…» si
+  usaste bien palabras de tu lista que la IA no nombró. Se prueba en `WorkbookPracticeTest`.
 - [ ] «Tarjetas para Anki» sin AnkiDroid: dice que lo instales y no ofrece enviar.
 - [ ] Con AnkiDroid instalado en el emulador (el APK de sus releases en GitHub; ábrelo una vez para que cree su colección):
   «Permitir acceso a AnkiDroid» → el permiso de Android → aparece «Enviar N a Anki». Las palabras traen su oración con la palabra

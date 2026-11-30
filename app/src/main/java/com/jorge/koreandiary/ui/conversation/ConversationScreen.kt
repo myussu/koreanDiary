@@ -61,7 +61,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.conversation.ConversationMath
 import com.jorge.koreandiary.conversation.ConversationRecord
-import com.jorge.koreandiary.conversation.DrillResult
 import com.jorge.koreandiary.conversation.RecordMode
 import com.jorge.koreandiary.conversation.Speaker
 import com.jorge.koreandiary.ai.ReviewLevels
@@ -73,6 +72,7 @@ import com.jorge.koreandiary.ui.AppTextButton
 import com.jorge.koreandiary.ui.AppToggle
 import com.jorge.koreandiary.ui.BreakdownView
 import com.jorge.koreandiary.ui.DictionaryEntries
+import com.jorge.koreandiary.ui.DrillCard
 import com.jorge.koreandiary.ui.fadingEdges
 import androidx.compose.foundation.layout.heightIn
 import com.jorge.koreandiary.ui.PartsLine
@@ -762,7 +762,7 @@ private fun ReviewContent(st: ConvUiState, vm: ConversationViewModel) {
             }
             val drill = st.drill
             if (drill != null) {
-                DrillCard(drill, vm)
+                DrillCard(drill, onClose = vm::closeDrill, onHear = vm::drillHear, onListen = vm::drillListen, onNext = vm::drillNext)
             } else if (review.correction.corrections.isNotEmpty() || naturals.isNotEmpty()) {
                 Label("Practicar en voz alta")
                 Text(
@@ -799,57 +799,6 @@ private fun ReviewContent(st: ConvUiState, vm: ConversationViewModel) {
             AppTextButton(onClick = { confirmDelete = true }) { Text("Borrar esta sesión") }
         }
         Spacer(Modifier.padding(bottom = 16.dp))
-    }
-}
-
-/** Una corrección a la vez: escucharla, decirla y ver si se entendió bien. */
-@Composable
-private fun DrillCard(d: DrillState, vm: ConversationViewModel) {
-    val item = d.current ?: return
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        color = scheme.surfaceContainer,
-        contentColor = scheme.onSurface,
-        modifier = Modifier.fillMaxWidth().border(1.dp, scheme.outline),
-    ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Práctica ${d.index + 1}/${d.items.size}", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                AppTextButton(onClick = vm::closeDrill) { Text("Terminar") }
-            }
-            if (item.natural) Text("MÁS NATURAL", style = MaterialTheme.typography.labelSmall, color = scheme.secondary)
-            Text(item.target, style = MaterialTheme.typography.headlineSmall)
-            if (item.original.isNotBlank()) {
-                Text(
-                    if (item.natural) "Dijiste: ${item.original}" else "${item.original} → ${item.fix}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
-            if (item.explanation.isNotBlank()) Text(item.explanation, style = MaterialTheme.typography.bodySmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                AppOutlinedButton(onClick = vm::drillHear) { Text("Escuchar") }
-                AppButton(onClick = vm::drillListen, modifier = Modifier.weight(1f)) {
-                    Text(if (d.listening) "Escuchando… (toca para parar)" else "Decir")
-                }
-            }
-            if (d.heard.isNotBlank()) Text("Entendí: ${d.heard}", style = MaterialTheme.typography.bodyMedium)
-            when (d.result) {
-                DrillResult.OK -> Text("✓ ¡Bien dicho!", color = scheme.primary, fontWeight = FontWeight.SemiBold)
-                DrillResult.MISSING_FIX -> Text("Casi: no escuché «${item.fix}». Dila otra vez fijándote en esa parte.", color = scheme.error)
-                DrillResult.DIFFERENT -> Text("Sonó distinto. Escúchala y vuelve a intentarlo.", color = scheme.error)
-                null -> Unit
-            }
-            d.error?.let { Text(it, color = scheme.error, style = MaterialTheme.typography.bodySmall) }
-            Text(
-                "Esto confirma que dijiste las palabras correctas, no evalúa tu pronunciación.",
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant,
-            )
-            AppOutlinedButton(onClick = vm::drillNext, modifier = Modifier.fillMaxWidth()) {
-                Text(if (d.index + 1 < d.items.size) (if (d.result == DrillResult.OK) "Siguiente" else "Saltar") else "Terminar práctica")
-            }
-        }
     }
 }
 
