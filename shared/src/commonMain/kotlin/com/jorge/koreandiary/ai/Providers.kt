@@ -48,7 +48,7 @@ internal fun postJson(
         val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
             ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
         if (code !in 200..299) {
-            val message = runCatching { JSONObject(text).optJSONObject("error")?.optString("message") }.getOrNull()
+            val message = errorMessage(text)
             throw HttpProviderException(code, "$providerName respondió $code: ${message ?: text.take(300)}")
         }
         return JSONObject(text)
@@ -67,6 +67,16 @@ internal fun postJson(
 }
 
 class HttpProviderException(val code: Int, message: String) : ProviderException(message)
+
+/**
+ * El `error.message` de una respuesta de error, o null. Gemini lo manda dentro de una lista
+ * (`[{"error": {…}}]`): antes solo se buscaba en un objeto y la pantalla mostraba el JSON entero.
+ */
+fun errorMessage(text: String): String? = runCatching {
+    val t = text.trim()
+    val o = if (t.startsWith("[")) JSONArray(t).optJSONObject(0) else JSONObject(t)
+    o?.optJSONObject("error")?.optString("message")?.trim()?.takeIf { it.isNotEmpty() }
+}.getOrNull()
 
 /** Gemini por la Interactions API (v1beta). La capa gratuita de Google AI Studio basta para un diario. */
 class GeminiProvider(

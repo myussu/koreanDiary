@@ -6,6 +6,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.ai.CorrectionRequest
+import com.jorge.koreandiary.ai.ExplainParser
+import com.jorge.koreandiary.ai.ItemExplanation
 import com.jorge.koreandiary.ai.ParseException
 import com.jorge.koreandiary.ai.Prompts
 import com.jorge.koreandiary.ai.ProviderException
@@ -17,9 +19,23 @@ import com.jorge.koreandiary.anki.AnkiMiner
 import com.jorge.koreandiary.anki.SentenceProposal
 import com.jorge.koreandiary.anki.WordProposal
 import com.jorge.koreandiary.anki.WorkbookCards
+import com.jorge.koreandiary.conversation.ConversationParser
+import com.jorge.koreandiary.conversation.ConversationPrompts
+import com.jorge.koreandiary.conversation.Drill
+import com.jorge.koreandiary.conversation.DrillResult
+import com.jorge.koreandiary.conversation.WordGloss
+import com.jorge.koreandiary.data.ExplanationStore
 import com.jorge.koreandiary.data.ItemSource
 import com.jorge.koreandiary.data.db.GrammarPoint
+import com.jorge.koreandiary.dictionary.DictionaryLookup
+import com.jorge.koreandiary.dictionary.SentenceBreakdown
+import com.jorge.koreandiary.dictionary.WordLookupResult
+import com.jorge.koreandiary.settings.ExplainChoice
+import com.jorge.koreandiary.settings.ExplainOption
 import com.jorge.koreandiary.settings.ProviderId
+import com.jorge.koreandiary.ui.DrillState
+import com.jorge.koreandiary.voice.KoreanSpeech
+import com.jorge.koreandiary.workbook.WorkbookPractice
 import com.jorge.koreandiary.workbook.WorkbookSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -57,7 +73,32 @@ data class WorkbookUiState(
     val myGrammar: List<GrammarPoint> = emptyList(),
     /** Las tarjetas de la página para Anki. */
     val anki: AnkiState = AnkiState(),
+    /** El pedido de este paso falló: se ofrece «Reintentar» y «Probar con [alternative]». */
+    val failed: WorkbookStage? = null,
+    val alternative: ExplainOption? = null,
+    /** Lo que se muestra al tocar una palabra o una gramática. */
+    val lookup: WorkbookLookup? = null,
+    /** El significado de cada palabra impresa: el del diccionario, o el de la IA si no la tiene. */
+    val vocabGloss: Map<String, String> = emptyMap(),
+    /** «Practicar correcciones»: dices en voz alta cada corrección. */
+    val drill: DrillState? = null,
 )
+
+/**
+ * Lo que se abre al tocar algo de la página (acordado con Jorge el 2026-11-30): una palabra de una oración
+ * va al diccionario como en la conversación; una gramática o una palabra impresa, a «Más sobre esto».
+ */
+sealed interface WorkbookLookup {
+    data class Loading(val label: String) : WorkbookLookup
+    /** Del 한국어기초사전, sin IA. [sentence]: de dónde se tocó, para «Desglosar la oración». */
+    data class Dict(val result: WordLookupResult, val sentence: String?) : WorkbookLookup
+    /** No está en el diccionario: la explicó la IA (se marca). */
+    data class Ai(val gloss: WordGloss, val sentence: String?) : WorkbookLookup
+    data class Explained(val label: String, val explanation: ItemExplanation) : WorkbookLookup
+    data class Breakdown(val result: SentenceBreakdown.Result) : WorkbookLookup
+    /** [retry]: si falló la IA, con «Reintentar» y «Probar con …». */
+    data class Failed(val message: String, val retry: (() -> Unit)? = null) : WorkbookLookup
+}
 
 /** Las tarjetas para Anki de una página: qué se propone, qué está marcado y qué ya tiene Anki. */
 data class AnkiState(
@@ -119,7 +160,10 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                     focus = if (hints != null) session.focus else defaultFocus(myGrammar),
                 )
             }
-            hints?.let { refreshPageGrammar(it) }
+            hints?.let {
+                refreshPageGrammar(it)
+                refreshVocabGloss(it)
+            }
             refreshAnki()
         }
     }
@@ -194,9 +238,12 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         }
     }
 
-    fun setProvider(id: String) = _state.update { it.copy(provider = id) }
+    fun setProvider(id: String) {
+        chosenModel = null
+        _state.update { it.copy(provider = id, failed = null, alternative = null) }
+    }
 
-    fun dismissMessage() = _state.update { it.copy(message = null) }
+    fun dismissMessage() = _state.update { it.copy(message = null, failed = null, alternative = null) }
 
     fun showMessage(text: String) = _state.update { it.copy(message = text) }
 
@@ -271,33 +318,79 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 _state.update { it.copy(awaitingPaste = stage, message = "El prompt también quedó copiado. Copia la respuesta del chat y pégala aquí.") }
                 return@launch
             }
-            val api = c.apiProvider(st.provider) ?: run {
+            // Leer una foto de letra impresa y a mano es lo más difícil que hace la app: va con el modelo más
+            // fuerte (en Gemini, el de las explicaciones), salvo que hayas elegido otro al fallar.
+            val model = currentModel()
+            val api = model?.let { c.providerFor(it) } ?: run {
                 _state.update { it.copy(message = "Falta configurar ese proveedor en Ajustes › IA.") }
                 return@launch
             }
-            val limit = settings.dailyLimit(st.provider)
-            if (c.settings.usageToday(st.provider) >= limit) {
-                _state.update { it.copy(message = "Llegaste al límite diario de ese proveedor ($limit).") }
+            val limit = settings.dailyLimit(model.providerId)
+            if (c.settings.usageToday(model.providerId) >= limit) {
+                fail(stage, model, "Llegaste al límite diario de ${model.label} ($limit).")
                 return@launch
             }
             _state.update {
-                it.copy(busy = if (stage == WorkbookStage.HINTS) "Leyendo la página y buscando pistas…" else "Revisando tus respuestas…", message = null)
+                it.copy(
+                    busy = if (stage == WorkbookStage.HINTS) "Leyendo la página con ${model.label}…" else "Revisando tus respuestas con ${model.label}…",
+                    message = null,
+                    failed = null,
+                    alternative = null,
+                )
             }
             try {
                 val bytes = withContext(Dispatchers.IO) { photo.readBytes() }
                 val raw = api.complete(CorrectionRequest(prompt, bytes, "image/jpeg"))
-                c.settings.registerUse(st.provider)
+                c.settings.registerUse(model.providerId)
                 handle(stage, raw)
             } catch (e: ProviderException) {
-                _state.update { it.copy(busy = null, message = if (e.offline) "Sin conexión." else e.message) }
+                fail(stage, model, c.explainError(e, model.providerId, model.label))
             } catch (e: ParseException) {
-                _state.update { it.copy(busy = null, message = "No se pudo leer la respuesta: ${e.message}") }
+                fail(stage, model, "No se pudo leer la respuesta de ${model.label}: ${e.message}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(busy = null, message = e.message ?: e.javaClass.simpleName) }
+                fail(stage, model, e.message ?: e.javaClass.simpleName)
             }
         }
+    }
+
+    // ---------- Con qué modelo se lee la foto ----------
+
+    /** Elegido con «Probar con …» después de un fallo; null = el más fuerte del proveedor elegido. */
+    private var chosenModel: ExplainOption? = null
+
+    /** Los modelos con que se puede leer la foto, el más fuerte del proveedor elegido primero. */
+    private fun modelOptions(): List<ExplainOption> {
+        val s = c.settings.state.value
+        return WorkbookPractice.models(
+            chosen = _state.value.provider,
+            geminiReady = c.isConfigured(ProviderId.GEMINI),
+            azureReady = c.isConfigured(ProviderId.AZURE),
+            explainModel = s.explainModel,
+            geminiModel = s.geminiModel,
+            azureDeployment = s.azureDeployment,
+        )
+    }
+
+    private fun currentModel(): ExplainOption? = chosenModel?.takeIf { it in modelOptions() } ?: modelOptions().firstOrNull()
+
+    private fun fail(stage: WorkbookStage, model: ExplainOption, message: String) = _state.update {
+        it.copy(busy = null, message = message, failed = stage, alternative = ExplainChoice.next(modelOptions(), model))
+    }
+
+    /** «Reintentar» el paso que falló, con el mismo modelo. */
+    fun retry() {
+        val stage = _state.value.failed ?: return
+        request(stage)
+    }
+
+    /** «Probar con …»: el siguiente modelo registrado, que queda para esta página. */
+    fun retryWithAlternative() {
+        val st = _state.value
+        val stage = st.failed ?: return
+        chosenModel = st.alternative ?: return
+        request(stage)
     }
 
     fun submitPaste(raw: String) {
@@ -333,6 +426,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                     it.copy(session = updated, hints = hints, busy = null, message = "$exercisesNote$vocabNote$grammarNote")
                 }
                 refreshPageGrammar(hints)
+                refreshVocabGloss(hints)
                 refreshAnki()
             }
             WorkbookStage.REVIEW -> {
@@ -350,10 +444,20 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                             hints.vocab.map { it.form to "" }
                         c.study.annotate(grammar, words).mapNotNull { it.ref }.toSet()
                     }
-                    val usage = c.study.applyUsage(review.used, suggested, System.currentTimeMillis(), pageId = null)
+                    // Con Kiwi, también lo de tu lista que usaste bien y la IA no nombró, como «Revisar» del diario.
+                    val analyzer = c.kiwi.analyzer()
+                    val extra = if (analyzer == null) emptyList() else {
+                        c.study.usedByAnalyzer(WorkbookPractice.cleanSentences(review), review.used, analyzer, c.dictionary)
+                    }
+                    val usage = c.study.applyUsage(review.used + extra, suggested, System.currentTimeMillis(), pageId = null)
                     updated = updated.copy(fsrsApplied = true, reviewedItems = usage.reviewed)
                     fsrsNote = " ${usage.reviewed} ítems repasados" +
-                        (if (usage.newWords + usage.newGrammar > 0) " (${usage.newWords + usage.newGrammar} nuevos)" else "") + "."
+                        (if (usage.newWords + usage.newGrammar > 0) " (${usage.newWords + usage.newGrammar} nuevos)" else "") + "." +
+                        when (extra.size) {
+                            0 -> ""
+                            1 -> " Kiwi encontró 1 palabra de tu lista que la IA no nombró."
+                            else -> " Kiwi encontró ${extra.size} palabras de tu lista que la IA no nombró."
+                        }
                 }
                 saveSession(updated)
                 val ok = review.items.count { it.status == com.jorge.koreandiary.ai.ReviewStatus.OK }
@@ -363,6 +467,218 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 refreshAnki()
             }
         }
+    }
+
+    // ---------- Tocar una palabra o una gramática ----------
+
+    private var lookupJob: Job? = null
+
+    /** Lo que llega tarde no reabre la ventana si ya la cerraste. */
+    private fun show(l: WorkbookLookup) = _state.update { if (it.lookup == null) it else it.copy(lookup = l) }
+
+    fun closeLookup() {
+        lookupJob?.cancel()
+        _state.update { it.copy(lookup = null) }
+    }
+
+    /**
+     * Una palabra tocada en una oración: primero el 한국어기초사전, sin IA, con Kiwi para elegir la forma de
+     * esta oración (들어요 → 듣다 o 들다), como en la conversación; si no la tiene, la IA de las explicaciones.
+     */
+    fun lookupWord(word: String, sentence: String?) {
+        val clean = word.trim { !it.isLetterOrDigit() }
+        if (clean.isEmpty()) return
+        lookupJob?.cancel()
+        _state.update { it.copy(lookup = WorkbookLookup.Loading("Buscando «$clean»…")) }
+        lookupJob = viewModelScope.launch {
+            val tokens = sentence?.split(Regex("\\s+"))?.map { it.trim { ch -> !ch.isLetterOrDigit() } }.orEmpty()
+            val previous = tokens.indexOf(clean).takeIf { it > 0 }?.let { tokens[it - 1] }
+            val preferred = sentence?.let { c.contextLemma(clean, it) }
+            val dict = withContext(Dispatchers.Default) {
+                runCatching { DictionaryLookup.lookup(c.dictionary, clean, previous, preferred = preferred) }.getOrNull()
+            }
+            if (dict != null) {
+                show(WorkbookLookup.Dict(dict, sentence))
+                return@launch
+            }
+            val provider = c.explainProvider() ?: run {
+                show(WorkbookLookup.Failed("«$clean» no está en el diccionario. Para que la IA la explique, configura Gemini o Azure en Ajustes › IA."))
+                return@launch
+            }
+            if (c.settings.usageToday(provider.first) >= c.settings.state.value.dailyLimit(provider.first)) {
+                show(WorkbookLookup.Failed("«$clean» no está en el diccionario y llegaste al límite diario de la IA."))
+                return@launch
+            }
+            try {
+                val raw = provider.second.complete(CorrectionRequest(ConversationPrompts.word(clean, sentence ?: clean)))
+                c.settings.registerUse(provider.first)
+                show(WorkbookLookup.Ai(ConversationParser.word(raw, clean), sentence))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ProviderException) {
+                show(WorkbookLookup.Failed(c.explainError(e, provider.first)) { lookupWord(word, sentence) })
+            } catch (e: Exception) {
+                show(WorkbookLookup.Failed(e.message ?: e.javaClass.simpleName) { lookupWord(word, sentence) })
+            }
+        }
+    }
+
+    /**
+     * Una gramática o una palabra impresa: «Más sobre esto», como en el repaso. Primero el diccionario (cómo
+     * se une, ejemplos que de verdad la usan, «Escuchar»); si no lo tiene, la explicación ya guardada; si
+     * tampoco, se pide a la IA una vez y queda guardada, marcada «Según la IA».
+     */
+    fun explainItem(label: String, isGrammar: Boolean, meaning: String?) {
+        val form = label.trim()
+        if (form.isEmpty()) return
+        lookupJob?.cancel()
+        _state.update { it.copy(lookup = WorkbookLookup.Loading("Buscando «$form»…")) }
+        lookupJob = viewModelScope.launch {
+            c.knownExplanation(form, isGrammar, meaning)?.let {
+                show(WorkbookLookup.Explained(form, it))
+                return@launch
+            }
+            val s = c.settings.state.value
+            val provider = c.explainProvider() ?: run {
+                show(WorkbookLookup.Failed("El diccionario no tiene «$form». Para que la IA lo explique, configura Gemini o Azure en Ajustes › IA."))
+                return@launch
+            }
+            if (c.settings.usageToday(provider.first) >= s.dailyLimit(provider.first)) {
+                show(WorkbookLookup.Failed("El diccionario no tiene «$form» y llegaste al límite diario de la IA."))
+                return@launch
+            }
+            try {
+                val asked = listOf(form to isGrammar)
+                val raw = provider.second.complete(CorrectionRequest(Prompts.explainItems(s.profile, s.level, s.standardLevel, asked)))
+                c.settings.registerUse(provider.first)
+                c.explanations.putAll(ExplanationStore.match(asked, ExplainParser.parse(raw)))
+                val found = c.explanations.get(ExplanationStore.key(form, isGrammar))
+                show(
+                    if (found != null) WorkbookLookup.Explained(form, found)
+                    else WorkbookLookup.Failed("La IA no devolvió esta explicación.") { explainItem(label, isGrammar, meaning) }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ProviderException) {
+                show(WorkbookLookup.Failed(c.explainError(e, provider.first)) { explainItem(label, isGrammar, meaning) })
+            } catch (e: Exception) {
+                show(WorkbookLookup.Failed(e.message ?: e.javaClass.simpleName) { explainItem(label, isGrammar, meaning) })
+            }
+        }
+    }
+
+    /** «Desglosar la oración»: cómo suena y cada palabra por partes, sin IA (con Kiwi si está bajado). */
+    fun breakdown(sentence: String) {
+        lookupJob?.cancel()
+        _state.update { it.copy(lookup = WorkbookLookup.Loading("Desglosando la oración…")) }
+        lookupJob = viewModelScope.launch {
+            val result = c.breakdown(sentence)
+            show(if (result != null) WorkbookLookup.Breakdown(result) else WorkbookLookup.Failed("No se pudo desglosar la oración."))
+        }
+    }
+
+    /** El significado de las palabras impresas: el del diccionario primero, como en el resto de la app. */
+    private fun refreshVocabGloss(hints: WorkbookHints) {
+        viewModelScope.launch {
+            val gloss = withContext(Dispatchers.Default) {
+                hints.vocab.associate { v ->
+                    v.form to (runCatching { SentenceBreakdown.gloss(c.dictionary, v.form.trim()) }.getOrNull() ?: v.meaning.orEmpty())
+                }
+            }
+            _state.update { it.copy(vocabGloss = gloss) }
+        }
+    }
+
+    // ---------- Practicar correcciones ----------
+
+    /** Se crea al practicar: abre el reconocimiento de voz y la voz del celular. */
+    private var speech: KoreanSpeech? = null
+    private fun speech(): KoreanSpeech = speech ?: KoreanSpeech(c.app).also { speech = it }
+
+    /** Como en la conversación: cada corrección y cada versión más natural, dichas en voz alta. */
+    fun startDrill() {
+        val review = _state.value.review ?: return
+        val items = WorkbookPractice.drill(review)
+        if (items.isEmpty()) {
+            _state.update { it.copy(message = "No hay correcciones ni versiones más naturales para practicar.") }
+            return
+        }
+        _state.update { it.copy(drill = DrillState(items), message = null) }
+    }
+
+    fun drillListen() {
+        val d = _state.value.drill ?: return
+        val item = d.current ?: return
+        val sp = speech()
+        if (d.listening) {
+            sp.stopListening()
+            return
+        }
+        if (!sp.recognitionAvailable()) {
+            updateDrill { it.copy(error = "Tu celular no tiene reconocimiento de voz disponible. «Escuchar» sí funciona.") }
+            return
+        }
+        // Que el micrófono no escuche la voz del celular leyendo la oración.
+        sp.stopSpeaking()
+        updateDrill { it.copy(listening = true, heard = "", result = null, error = null) }
+        sp.listen(
+            onPartial = { text -> updateDrill { it.copy(heard = text) } },
+            onResult = { results ->
+                val result = Drill.evaluate(item, results)
+                updateDrill {
+                    it.copy(
+                        listening = false,
+                        heard = results.first(),
+                        result = result,
+                        passed = if (result == DrillResult.OK) it.passed + it.index else it.passed,
+                    )
+                }
+            },
+            onError = { message -> updateDrill { it.copy(listening = false, error = message) } },
+        )
+    }
+
+    /** El micrófono no tiene permiso: lo dice en la tarjeta de práctica. */
+    fun drillNoMicrophone() =
+        updateDrill { it.copy(error = "Sin permiso de micrófono no se puede decir. Puedes darlo en los ajustes del celular.") }
+
+    /** Escuchar la oración corregida con la voz coreana del celular. */
+    fun drillHear() {
+        _state.value.drill?.current?.let { speech().say(it.target) }
+    }
+
+    fun drillNext() {
+        val d = _state.value.drill ?: return
+        speech?.stopListening()
+        if (d.index + 1 < d.items.size) {
+            updateDrill { it.copy(index = it.index + 1, listening = false, heard = "", result = null, error = null) }
+        } else {
+            finishDrill(d)
+        }
+    }
+
+    fun closeDrill() {
+        _state.value.drill?.let { finishDrill(it) }
+    }
+
+    private fun finishDrill(d: DrillState) {
+        speech?.stopListening()
+        _state.update { it.copy(drill = null, message = "Dijiste bien ${d.passed.size} de ${d.items.size} correcciones.") }
+        val session = _state.value.session ?: return
+        // Se guarda el mejor resultado.
+        if (d.passed.isNotEmpty() && d.passed.size >= session.drillPassed) {
+            val updated = session.copy(drillPassed = d.passed.size, drillTotal = d.items.size)
+            _state.update { it.copy(session = updated) }
+            viewModelScope.launch { saveSession(updated) }
+        }
+    }
+
+    private fun updateDrill(transform: (DrillState) -> DrillState) =
+        _state.update { st -> st.drill?.let { st.copy(drill = transform(it)) } ?: st }
+
+    override fun onCleared() {
+        speech?.release()
+        super.onCleared()
     }
 
     // ---------- Tarjetas para Anki ----------

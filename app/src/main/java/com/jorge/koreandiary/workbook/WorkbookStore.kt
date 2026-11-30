@@ -34,6 +34,9 @@ data class WorkbookSession(
     val focus: String? = null,
     /** Lo que ya se mandó a Anki desde esta página (claves de [com.jorge.koreandiary.anki.WorkbookCards]). */
     val ankiSent: Set<String> = emptySet(),
+    /** «Practicar correcciones»: el mejor resultado (cuántas dijiste bien de cuántas). */
+    val drillPassed: Int = 0,
+    val drillTotal: Int = 0,
 )
 
 /**
@@ -180,6 +183,8 @@ class WorkbookStore(private val context: Context) {
                 exerciseCount = o.optInt("exerciseCount"),
                 focus = o.optString("focus").ifBlank { null },
                 ankiSent = o.optJSONArray("ankiSent")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }.toSet() }.orEmpty(),
+                drillPassed = o.optInt("drillPassed", 0),
+                drillTotal = o.optInt("drillTotal", 0),
             )
         } catch (e: org.json.JSONException) {
             null
@@ -200,6 +205,8 @@ class WorkbookStore(private val context: Context) {
             .put("exerciseCount", s.exerciseCount)
             .put("focus", s.focus ?: "")
             .put("ankiSent", org.json.JSONArray(s.ankiSent.sorted()))
+            .put("drillPassed", s.drillPassed)
+            .put("drillTotal", s.drillTotal)
         File(dir(s.id).apply { mkdirs() }, "session.json").writeText(o.toString())
     }
 

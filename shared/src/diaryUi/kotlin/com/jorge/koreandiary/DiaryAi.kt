@@ -59,12 +59,17 @@ interface DiaryAi {
      */
     fun explainProvider(): Pair<String, CorrectionProvider>? {
         val o = currentExplainOption() ?: return null
-        val provider = when (o.providerId) {
-            ProviderId.AZURE -> apiProvider(ProviderId.AZURE)
-            ProviderId.GEMINI -> if (fixedAi(ProviderId.GEMINI)) FixedProvider() else secrets.get(SecretStore.GEMINI_KEY)?.let { GeminiProvider(it, o.model) }
-            else -> null
-        }
-        return provider?.let { o.providerId to it }
+        return providerFor(o)?.let { o.providerId to it }
+    }
+
+    /**
+     * El proveedor de [o]: Azure, o Gemini con ese modelo (el workbook lee la foto con el más fuerte). En
+     * la versión de prueba con respuestas fijas, el fijo. Null si falta configuración.
+     */
+    fun providerFor(o: ExplainOption): CorrectionProvider? = when (o.providerId) {
+        ProviderId.AZURE -> apiProvider(ProviderId.AZURE)
+        ProviderId.GEMINI -> if (fixedAi(ProviderId.GEMINI)) FixedProvider() else secrets.get(SecretStore.GEMINI_KEY)?.let { GeminiProvider(it, o.model) }
+        else -> null
     }
 
     /** Lo elegido en Ajustes › IA › Explicaciones, o lo que haya configurado. */
@@ -160,12 +165,17 @@ interface DiaryAi {
         }
     }
 
-    /** Qué decir si falla el modelo de las explicaciones: sin cuota o sin acceso, dónde cambiarlo. */
-    fun explainError(e: ProviderException, providerId: String): String {
+    /**
+     * Qué decir si falla el modelo de las explicaciones (o [modelName], el que se usó): sin cuota o sin
+     * acceso, dónde cambiarlo.
+     */
+    fun explainError(e: ProviderException, providerId: String, modelName: String? = null): String {
         if (e.offline) return "Sin conexión."
         val code = (e as? HttpProviderException)?.code
-        val name = currentExplainOption()?.label ?: settings.state.value.explainModel
+        val name = modelName ?: currentExplainOption()?.label ?: settings.state.value.explainModel
         return when {
+            providerId == ProviderId.GEMINI && code == 400 && e.message.orEmpty().contains("API key", ignoreCase = true) ->
+                "Tu clave de Gemini no es válida: revísala en Ajustes › IA."
             providerId == ProviderId.GEMINI && code == 429 ->
                 "Se acabó por ahora la cuota gratis de $name. Reintenta más tarde o prueba con otro modelo."
             code == 429 -> "$name llegó a su límite por ahora. Reintenta más tarde o prueba con otro modelo."

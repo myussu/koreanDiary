@@ -1,8 +1,10 @@
 package com.jorge.koreandiary.ui.workbook
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -29,6 +31,8 @@ import com.jorge.koreandiary.ai.WorkbookGrammar
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -61,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -75,6 +80,8 @@ import com.jorge.koreandiary.ui.AppOutlinedButton
 import com.jorge.koreandiary.ui.AppTag
 import com.jorge.koreandiary.ui.AppTextButton
 import com.jorge.koreandiary.ui.AppToggle
+import com.jorge.koreandiary.ui.DrillCard
+import com.jorge.koreandiary.workbook.WorkbookPractice
 import com.jorge.koreandiary.ui.formatDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -152,6 +159,16 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
     val ankiPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         vm.onAnkiPermission(granted)
     }
+    // «Decir» en la práctica: el micrófono se pide la primera vez.
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) vm.drillListen() else vm.drillNoMicrophone()
+    }
+    fun sayWithPermission() {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (granted || state.drill?.listening == true) vm.drillListen() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    state.lookup?.let { LookupDialog(it, onClose = vm::closeLookup, onBreakdown = vm::breakdown) }
     fun syncAnki() {
         try {
             context.startActivity(AnkiDroid.syncIntent())
@@ -243,6 +260,9 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                 modifier = Modifier.fillMaxWidth().border(1.dp, scheme.outlineVariant).clickable { vm.dismissMessage() }.padding(10.dp),
             )
         }
+        if (state.failed != null && state.busy == null) {
+            RetryRow(alternative = state.alternative?.label, onRetry = vm::retry, onAlternative = vm::retryWithAlternative)
+        }
         if (state.awaitingPaste != null) {
             AppOutlinedButton(onClick = {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -261,15 +281,25 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                     unit = hints.unit,
                     onToggle = vm::toggleGrammar,
                     onAdd = vm::addSelectedGrammar,
+                    onExplain = { form, meaning -> vm.explainItem(form, isGrammar = true, meaning = meaning) },
                 )
             }
-            hints.exercises.forEach { ex -> ExerciseCard(ex, reviewByNumber[ex.number], state.knownGrammar) }
-            if (hints.vocab.isNotEmpty()) {
-                Text(
-                    "Vocabulario de la página: " + hints.vocab.joinToString(" · ") { v -> v.form + (v.meaning?.let { ": $it" } ?: "") },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
+            Text(
+                "Toca una palabra coreana para ver qué dice el diccionario, o una gramática para ver cómo se usa.",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+            hints.exercises.forEach { ex ->
+                ExerciseCard(
+                    ex,
+                    reviewByNumber[ex.number],
+                    state.knownGrammar,
+                    onWord = vm::lookupWord,
+                    onItem = vm::explainItem,
                 )
+            }
+            if (hints.vocab.isNotEmpty()) {
+                VocabCard(hints.vocab.map { it.form }, state.vocabGloss) { form, gloss -> vm.explainItem(form, isGrammar = false, meaning = gloss) }
             }
 
             if (hints.exercises.isEmpty()) {
@@ -296,7 +326,23 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                 }
                 // Respuestas que la IA no pudo asociar a un ejercicio de las pistas.
                 state.review?.items?.filter { it.number !in hints.exercises.map { e -> e.number } }?.forEach { item ->
-                    Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { ReviewBlock(item) } }
+                    Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { ReviewBlock(item, onWord = vm::lookupWord) } }
+                }
+
+                // Practicar las correcciones en voz alta, como en la conversación.
+                val drillItems = remember(state.review) { state.review?.let(WorkbookPractice::drill).orEmpty() }
+                val drill = state.drill
+                if (drill != null) {
+                    DrillCard(drill, onClose = vm::closeDrill, onHear = vm::drillHear, onListen = ::sayWithPermission, onNext = vm::drillNext)
+                } else if (drillItems.isNotEmpty()) {
+                    Text(
+                        "Di en voz alta cada corrección y cada versión más natural para fijarlas." +
+                            (session?.takeIf { it.drillTotal > 0 }?.let { " Última vez: ${it.drillPassed} de ${it.drillTotal}." } ?: ""),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    AppOutlinedButton(onClick = vm::startDrill, enabled = state.busy == null, modifier = Modifier.fillMaxWidth()) {
+                        Text("Practicar correcciones")
+                    }
                 }
             }
 
@@ -397,6 +443,7 @@ private fun PageGrammarCard(
     unit: Int?,
     onToggle: (String) -> Unit,
     onAdd: () -> Unit,
+    onExplain: (String, String?) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     // Primero las de la lección, luego las que te faltan, al final las que ya tienes.
@@ -432,6 +479,8 @@ private fun PageGrammarCard(
                     val detail = listOfNotNull(g.meaning, g.where, if (isKnown) "ya en tu lista" else null).joinToString(" · ")
                     if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 }
+                // Cómo se usa: el diccionario primero, como en el resto de la app.
+                AppTextButton(onClick = { onExplain(g.form, g.meaning) }) { Text("Ver") }
             }
         }
         if (toAdd > 0) {
@@ -528,7 +577,13 @@ private fun LessonPicker(
 }
 
 @Composable
-private fun ExerciseCard(ex: WorkbookExercise, review: WorkbookReviewItem?, known: Set<String>) {
+private fun ExerciseCard(
+    ex: WorkbookExercise,
+    review: WorkbookReviewItem?,
+    known: Set<String>,
+    onWord: (String, String) -> Unit,
+    onItem: (String, Boolean, String?) -> Unit,
+) {
     var showAnswer by remember(ex.number) { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     Card(Modifier.fillMaxWidth()) {
@@ -538,7 +593,7 @@ private fun ExerciseCard(ex: WorkbookExercise, review: WorkbookReviewItem?, know
             ex.hints.forEach { h ->
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AppTag(h.form, accent = h.isGrammar, fontSize = 16.sp)
+                        AppTag(h.form, accent = h.isGrammar, fontSize = 16.sp) { onItem(h.form, h.isGrammar, h.use.ifBlank { null }) }
                         Text(
                             h.kind + if (h.form in known) " · de tu lista" else "",
                             style = MaterialTheme.typography.labelSmall,
@@ -546,21 +601,21 @@ private fun ExerciseCard(ex: WorkbookExercise, review: WorkbookReviewItem?, know
                         )
                     }
                     if (h.use.isNotBlank()) Text(h.use, style = MaterialTheme.typography.bodySmall)
-                    if (h.example.isNotBlank()) Text(h.example, fontSize = 17.sp)
+                    if (h.example.isNotBlank()) TappableKorean(h.example, onWord = { onWord(it, h.example) }, fontSize = 17.sp)
                     if (h.english.isNotBlank()) Text(h.english, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 }
             }
             if (ex.answer.isNotBlank()) {
                 AppTextButton(onClick = { showAnswer = !showAnswer }) { Text(if (showAnswer) "Ocultar respuesta" else "Ver respuesta") }
-                if (showAnswer) Text(ex.answer, fontSize = 17.sp, color = scheme.tertiary)
+                if (showAnswer) TappableKorean(ex.answer, onWord = { onWord(it, ex.answer) }, fontSize = 17.sp, color = scheme.tertiary)
             }
-            review?.let { ReviewBlock(it) }
+            review?.let { ReviewBlock(it, onWord) }
         }
     }
 }
 
 @Composable
-private fun ReviewBlock(item: WorkbookReviewItem) {
+private fun ReviewBlock(item: WorkbookReviewItem, onWord: (String, String) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val (label, color) = when (item.status) {
         ReviewStatus.OK -> "✓ Bien" to scheme.tertiary
@@ -572,9 +627,39 @@ private fun ReviewBlock(item: WorkbookReviewItem) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text("TU RESPUESTA ${item.number} · $label", style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.Medium)
-        if (item.written.isNotBlank()) Text(item.written, fontSize = 17.sp)
-        item.corrected?.let { Text("→ $it", fontSize = 17.sp, color = scheme.tertiary, fontWeight = FontWeight.SemiBold) }
-        item.natural?.let { Text("Natural: $it", fontSize = 16.sp, color = scheme.secondary) }
+        if (item.written.isNotBlank()) TappableKorean(item.written, onWord = { onWord(it, item.written) }, fontSize = 17.sp)
+        item.corrected?.let { c -> TappableKorean("→ $c", onWord = { onWord(it, c) }, fontSize = 17.sp, color = scheme.tertiary, fontWeight = FontWeight.SemiBold) }
+        item.natural?.let { n -> TappableKorean("Natural: $n", onWord = { onWord(it, n) }, fontSize = 16.sp, color = scheme.secondary) }
         if (item.explanation.isNotBlank()) Text(item.explanation, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** «Reintentar» el pedido que falló o «Probar con …» el siguiente modelo (Gemini liviano, Azure…). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RetryRow(alternative: String?, onRetry: () -> Unit, onAlternative: () -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        AppOutlinedButton(onClick = onRetry) { Text("Reintentar") }
+        alternative?.let { AppOutlinedButton(onClick = onAlternative) { Text("Probar con $it") } }
+    }
+}
+
+/**
+ * Las palabras impresas en la página, cada una con lo que dice el diccionario (si no la tiene, la IA). Al
+ * tocarla, «Más sobre esto».
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VocabCard(forms: List<String>, gloss: Map<String, String>, onWord: (String, String?) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("VOCABULARIO DE LA PÁGINA", style = MaterialTheme.typography.labelMedium)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            forms.distinct().forEach { form ->
+                val meaning = gloss[form]?.takeIf { it.isNotBlank() }
+                AppTag(if (meaning != null) "$form · $meaning" else form, fontSize = 15.sp) { onWord(form, meaning) }
+            }
+        }
+        Text("El significado es el del diccionario; si no la tiene, el de la IA.", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
     }
 }

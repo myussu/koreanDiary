@@ -292,12 +292,20 @@ class StudyRepository(
     suspend fun usedByAnalyzer(response: CorrectionResponse, analyzer: SentenceAnalyzer, dictionary: KoreanDictionary): List<UsedItemDto> {
         val corrected = response.corrections.map { it.sentence }.toSet()
         val clean = response.sentences.filter { it.number !in corrected }.map { it.text }
+        return usedByAnalyzer(clean, response.used, analyzer, dictionary)
+    }
+
+    /**
+     * Las palabras de tu lista en [clean] (oraciones sin errores) que la IA no puso en [used]. Lo usan
+     * «Revisar» del diario y la revisión del workbook (desde el 2026-11-30, `WorkbookPractice.cleanSentences`).
+     */
+    suspend fun usedByAnalyzer(clean: List<String>, used: List<UsedItemDto>, analyzer: SentenceAnalyzer, dictionary: KoreanDictionary): List<UsedItemDto> {
         if (clean.isEmpty()) return emptyList()
         val lemmas = withContext(Dispatchers.Default) {
             runCatching { SentenceLemmas.lemmasIn(analyzer, dictionary, clean) }.getOrDefault(emptySet())
         }
-        val named = response.used.map { it.form }.toSet()
-        val namedRefs = response.used.mapNotNull { it.itemRef }.toSet()
+        val named = used.map { it.form }.toSet()
+        val namedRefs = used.mapNotNull { it.itemRef }.toSet()
         return lemmas.filter { it !in named }.sorted().mapNotNull { lemma ->
             study.findWord(lemma)?.takeIf { "w${it.id}" !in namedRefs }?.let { w ->
                 UsedItemDto(itemRef = "w${w.id}", form = w.baseForm, kind = w.type, correct = true, meaning = w.meaning)
@@ -798,7 +806,8 @@ class StudyRepository(
             val type = if (v.kind in WORD_KINDS) v.kind else std?.type ?: dict?.wordType ?: "otro"
             study.insertWord(
                 Word(
-                    baseForm = base, type = type, meaning = v.meaning ?: dictionaryMeaning(base),
+                    // El diccionario primero, como en el resto de la app; lo de la IA solo si no la tiene.
+                    baseForm = base, type = type, meaning = dictionaryMeaning(base) ?: v.meaning,
                     level = std?.let { "${it.level}급" } ?: "desconocido",
                     source = ItemSource.WORKBOOK,
                 )
