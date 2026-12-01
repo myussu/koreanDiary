@@ -1,5 +1,8 @@
 package com.jorge.koreandiary.desktop.ui
 
+import com.jorge.koreandiary.desktop.DesktopUpdate
+import com.jorge.koreandiary.desktop.DesktopUpdater
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.*
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.graphics.luminance
@@ -93,7 +96,7 @@ import java.util.Locale
 private enum class Screen { HOME, SCENES, DRAWINGS, SETTINGS, PAGE, STUDY, QUICK_REVIEW, IMPORT }
 
 @Composable
-fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, chooseZip: () -> File?) {
+fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, onInstall: (File) -> Unit = {}, chooseZip: () -> File?) {
     var container by remember { mutableStateOf<AppContainer?>(AppContainer(openDatabase())) }
     val database = container?.database
     val current by rememberUpdatedState(container)
@@ -135,6 +138,18 @@ fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, chooseZip: () 
             onClosed()
         }
     }
+
+    // Actualizaciones: se busca al abrir y cada 6 horas; con «Actualizar y reiniciar» se baja y, ya
+    // comprobada, la app se cierra guardando como siempre e instala (DesktopUpdater).
+    val update by DesktopUpdater.state.collectAsState()
+    LaunchedEffect(Unit) {
+        DesktopUpdater.lastResult()?.let { message = it }
+        while (true) {
+            DesktopUpdater.check(silent = true)
+            delay(6 * 60 * 60 * 1000L)
+        }
+    }
+    LaunchedEffect(update) { (update as? DesktopUpdate.Ready)?.let { onInstall(it.zip) } }
 
     fun applyImport(result: ImportResult) {
         busy = true
@@ -273,6 +288,7 @@ fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, chooseZip: () 
                     if (streak > 0) Text("Racha: $streak " + if (streak == 1) "día" else "días", Modifier.padding(10.dp))
                 }
             }
+            UpdateBanner(update)
             message?.let {
                 Text(it, color = scheme.secondary, modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 10.dp))
             }
@@ -319,6 +335,37 @@ fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, chooseZip: () 
             confirmButton = { AppButton(onClick = { pending = null; applyImport(result) }) { Text("Reemplazar") } },
             dismissButton = { AppTextButton(onClick = { BackupImporter.discard(); pending = null }) { Text("Cancelar") } },
         )
+    }
+}
+
+/** «Hay una versión nueva»: con un botón se baja, se instala al cerrar y la app se vuelve a abrir sola. */
+@Composable
+private fun UpdateBanner(update: DesktopUpdate) {
+    val scheme = MaterialTheme.colorScheme
+    val text: String
+    var action: Pair<String, () -> Unit>? = null
+    when (update) {
+        is DesktopUpdate.Available -> {
+            text = "Hay una versión nueva de la app: ${update.release.versionName} (tienes la ${DesktopUpdater.currentName})."
+            action = "Actualizar y reiniciar" to DesktopUpdater::download
+        }
+        is DesktopUpdate.Downloading -> text = "Bajando la versión ${update.release.versionName}… ${update.percent} %"
+        is DesktopUpdate.Ready -> text = "Instalando la versión ${update.release.versionName}: la app se cierra guardando y se vuelve a abrir sola."
+        is DesktopUpdate.Failed -> {
+            if (update.release == null) return
+            text = update.message
+            action = "Reintentar" to DesktopUpdater::download
+        }
+        else -> return
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 10.dp)
+            .border(1.dp, scheme.outlineVariant).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(text, modifier = Modifier.weight(1f))
+        action?.let { (label, run) -> AppButton(onClick = run) { Text(label) } }
     }
 }
 

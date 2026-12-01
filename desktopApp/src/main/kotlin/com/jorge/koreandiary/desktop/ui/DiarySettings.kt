@@ -1,5 +1,7 @@
 package com.jorge.koreandiary.desktop.ui
 
+import com.jorge.koreandiary.desktop.DesktopUpdate
+import com.jorge.koreandiary.desktop.DesktopUpdater
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -100,6 +102,29 @@ internal fun DiarySettings(c: AppContainer, onBack: () -> Unit, onOpenDrawings: 
                     AppOutlinedButton(onClick = { if (c.kiwi.isInstalled()) c.kiwi.retry() else c.kiwi.download() }) { Text("Reintentar") }
                 }
                 KiwiService.Install.Missing -> AppOutlinedButton(onClick = c.kiwi::download) { Text("Descargar analizador (84 MB)") }
+            }
+            HorizontalDivider()
+            Text("Actualizaciones", style = MaterialTheme.typography.titleMedium)
+            val update by DesktopUpdater.state.collectAsState()
+            Text(
+                "Esta versión: ${DesktopUpdater.currentName}. " + when (val u = update) {
+                    DesktopUpdate.Idle -> "La app busca una versión nueva al abrirse y cada 6 horas."
+                    DesktopUpdate.Checking -> "Buscando…"
+                    DesktopUpdate.UpToDate -> "Es la última."
+                    DesktopUpdate.NotInstalled -> "Hay una versión nueva, pero esta app no corre desde la carpeta del ZIP: bájala de GitHub."
+                    is DesktopUpdate.Available -> "Hay una versión nueva: ${u.release.versionName}."
+                    is DesktopUpdate.Downloading -> "Bajando la ${u.release.versionName}… ${u.percent} %"
+                    is DesktopUpdate.Ready -> "La ${u.release.versionName} está lista: la app se cierra guardando y se vuelve a abrir sola."
+                    is DesktopUpdate.Failed -> u.message
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val working = update is DesktopUpdate.Checking || update is DesktopUpdate.Downloading || update is DesktopUpdate.Ready
+                AppOutlinedButton(onClick = { DesktopUpdater.check() }, enabled = !working) { Text("Buscar actualización") }
+                if (update is DesktopUpdate.Available || (update as? DesktopUpdate.Failed)?.release != null) {
+                    AppButton(onClick = DesktopUpdater::download) { Text("Actualizar y reiniciar") }
+                }
             }
             HorizontalDivider()
             Text("IA", style = MaterialTheme.typography.titleMedium)

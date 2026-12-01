@@ -56,8 +56,22 @@ val indexDrawings = tasks.register("indexDrawings") {
     }
 }
 
+// El número de compilación también va dentro de la app: con él sabe si hay una versión nueva (DesktopUpdater).
+val versionFile = layout.buildDirectory.file("diary-assets/version.txt")
+val writeVersion = tasks.register("writeVersion") {
+    inputs.property("buildNumber", buildNumber.toString())
+    outputs.file(versionFile)
+    // Sin variables del script dentro de doLast: la caché de configuración no las admite.
+    doLast {
+        val file = outputs.files.singleFile
+        file.parentFile.mkdirs()
+        file.writeText(inputs.properties.getValue("buildNumber").toString())
+    }
+}
+
 tasks.processResources {
-    dependsOn(windowsInk, indexDrawings)
+    dependsOn(windowsInk, indexDrawings, writeVersion)
+    from(versionFile)
     from(nativeTarget.map { it.file("release/prueba-reconocedor.exe") }) {
         into("nativo")
         rename { "tinta-windows.exe" }
@@ -73,6 +87,8 @@ tasks.test {
     val screens = layout.buildDirectory.dir("screens").get().asFile
     systemProperty("koreandiary.dataDir", data.absolutePath)
     systemProperty("koreandiary.screens", screens.absolutePath)
+    // Las pruebas de la ventana no buscan actualizaciones en GitHub.
+    systemProperty("koreandiary.updateUrl", "off")
     // Las capturas son salida de la tarea: si Gradle reusa los tests de la caché (el mismo commit ya
     // se probó en la rama), también las restaura y el release no queda sin ellas.
     outputs.dir(screens)
