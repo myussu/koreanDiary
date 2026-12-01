@@ -26,7 +26,7 @@ fun main() = application {
             DiaryApp(
                 closing = closing,
                 onClosed = {
-                    install?.let { DesktopUpdater.launchInstaller(it) }
+                    install?.let { runCatching { DesktopUpdater.launchInstaller(it) } }
                     exitApplication()
                 },
                 onInstall = { zip ->

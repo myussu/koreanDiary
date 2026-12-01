@@ -23,7 +23,7 @@ import java.util.zip.ZipOutputStream
 data class DatabaseFacts(val version: Int, val identityHash: String, val pages: Int)
 
 /** Una copia ya extraída y validada, esperando al próximo arranque para ponerse en su lugar. */
-data class PendingRestore(val kind: String, val exportedAt: Long, val pages: Int)
+data class PendingRestore(val kind: String, val exportedAt: Long, val pages: Int, val rollbackPath: String? = null)
 
 /**
  * Lectura y escritura de copias en disco. Todo es bloqueante: quien llama elige el hilo.
@@ -178,6 +178,15 @@ class BackupFiles(private val context: Context) {
         }
         // Al abrirla SQLite puede dejar archivos auxiliares; al lugar definitivo solo va la base.
         for (suffix in SIDE_FILES) File(db.path + suffix).delete()
+        // Validar settings.json aquí (antes de tocar datos vivos) para que un JSON roto no aborte applyStaged a medias.
+        val settingsFile = File(staged, BackupFormat.SETTINGS)
+        if (settingsFile.exists()) {
+            try {
+                BackupFormat.decodeSettings(JSONObject(settingsFile.readText()))
+            } catch (e: Exception) {
+                throw BackupException("Los ajustes de la copia no se pueden leer.")
+            }
+        }
         // Toda carpeta administrada queda preparada aunque venga vacía: al aplicar,
         // "existe en preparación" quiere decir "falta reemplazarla".
         for (dir in BackupFormat.MANAGED_DIRS) File(staged, BackupFormat.FILES + dir).mkdirs()
@@ -190,8 +199,9 @@ class BackupFiles(private val context: Context) {
     }
 
     /** Deja la copia preparada lista para el próximo arranque. Es lo último que se escribe. */
-    fun markReady(kind: String, manifest: BackupManifest) {
+    fun markReady(kind: String, manifest: BackupManifest, rollbackPath: String? = null) {
         val json = JSONObject().put("kind", kind).put("exportedAt", manifest.exportedAt).put("pages", manifest.pages)
+        if (!rollbackPath.isNullOrBlank()) json.put("rollbackPath", rollbackPath)
         val tmp = File(staging, "READY.tmp")
         tmp.writeText(json.toString())
         if (!tmp.renameTo(marker)) throw IOException("No se pudo dejar lista la copia.")
@@ -201,7 +211,8 @@ class BackupFiles(private val context: Context) {
         if (!marker.exists()) return null
         return try {
             val json = JSONObject(marker.readText())
-            PendingRestore(json.optString("kind", KIND_IMPORT), json.optLong("exportedAt"), json.optInt("pages"))
+            val rollback = if (json.isNull("rollbackPath")) null else json.optString("rollbackPath").takeIf { it.isNotBlank() }
+            PendingRestore(json.optString("kind", KIND_IMPORT), json.optLong("exportedAt"), json.optInt("pages"), rollback)
         } catch (e: JSONException) {
             PendingRestore(KIND_IMPORT, 0, 0)
         }

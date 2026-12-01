@@ -28,8 +28,10 @@ class StudySync(
     private val auth: DriveAuthorization, private val scope: CoroutineScope,
     levels: () -> StudyLevels, setLevels: (StudyLevels) -> Unit,
     lessons: suspend () -> List<String>? = { null },
+    private val pollIntervalMs: Long = 120_000L,
 ) {
-    private val link = if (linkFile.isFile) JSONObject(linkFile.readText()) else JSONObject()
+    // Un drive-link.json truncado o corrupto no debe impedir abrir la app: arranca desconectado.
+    private var link = if (linkFile.isFile) runCatching { JSONObject(linkFile.readText()) }.getOrElse { JSONObject() } else JSONObject()
     private val writer = link.optString("device").ifEmpty { platform + "-" + UUID.randomUUID() }
     private val exchange = StudyExchange(db, writer, levels, setLevels, lessons)
     private val changes = db.syncDao()
@@ -57,10 +59,12 @@ class StudySync(
                     .collect { wake.trySend(Unit) }
             }
         }
-        scope.launch {
-            while (isActive) {
-                delay(120_000)
-                request()
+        if (pollIntervalMs > 0L) {
+            scope.launch {
+                while (isActive) {
+                    delay(pollIntervalMs)
+                    request()
+                }
             }
         }
     }
@@ -78,8 +82,10 @@ class StudySync(
                 val pinned = changes.checkpoint()?.account ?: link.optString("account").ifEmpty { null }
                 require(pinned == null || pinned == user.id) { "Elige la cuenta de Google que ya está vinculada a este diario." }
                 auth.accept(firstToken)
-                link.put("device", writer).put("account", user.id).put("email", user.email).put("connected", true)
-                persist()
+                val next = JSONObject(link.toString())
+                    .put("device", writer).put("account", user.id).put("email", user.email).put("connected", true)
+                persist(next)
+                link = next
                 mutable.update { it.copy(connected = true, email = user.email) }
                 request()
             } catch (e: CancellationException) { throw e }
@@ -90,8 +96,9 @@ class StudySync(
 
     suspend fun disconnect() = withContext(Dispatchers.IO) {
         gate.withLock {
-            link.put("connected", false)
-            persist()
+            val next = JSONObject(link.toString()).put("connected", false)
+            persist(next)
+            link = next
             auth.forget()
             mutable.value = LinkStatus()
         }
@@ -104,13 +111,14 @@ class StudySync(
             try {
                 exchange.reconcile()
                 if (!force && exchange.outgoing().isEmpty() && System.currentTimeMillis() - state.value.lastSync < 120_000) return@withLock true
+                val account = link.optString("account").ifEmpty { null }
                 val token = auth.token()
                 val user = try {
-                    synchronizeStudy(exchange, GoogleStudyDrive(token), link.getString("account"))
+                    synchronizeStudy(exchange, GoogleStudyDrive(token), account)
                 } catch (e: DriveFailure) {
                     if (e.status != 401) throw e
                     auth.invalidate(token)
-                    synchronizeStudy(exchange, GoogleStudyDrive(auth.token()), link.getString("account"))
+                    synchronizeStudy(exchange, GoogleStudyDrive(auth.token()), account)
                 }
                 mutable.update { it.copy(email = user.email, lastSync = changes.checkpoint()?.lastSync ?: 0) }
                 true
@@ -126,10 +134,18 @@ class StudySync(
     suspend fun selection(kind: String) = if (state.value.connected) exchange.dailySelection(kind) else null
     suspend fun lessonGrammar(local: List<String>) = if (state.value.connected) (local + exchange.sharedLessons()).distinct() else local
 
-    private fun persist() {
+    private fun persist(data: JSONObject) {
         linkFile.parentFile?.mkdirs()
         val temp = File(linkFile.parentFile, linkFile.name + ".tmp")
-        temp.writeText(link.toString())
-        Files.move(temp.toPath(), linkFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        try {
+            temp.writeText(data.toString())
+            try {
+                Files.move(temp.toPath(), linkFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                Files.move(temp.toPath(), linkFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            if (temp.exists()) temp.delete()
+        }
     }
 }

@@ -1072,8 +1072,13 @@ private fun CardView(
                         // En una gramática lo que falló es la IA de la explicación (las partes son de palabras).
                         ExplainRetryRow(onRetry = if (state.explain == null || card.kind == ClozeKind.GRAMMAR) vm::explainWithAi else vm::askExplainParts)
                     }
-                    if (card.kind == ClozeKind.GRAMMAR && !state.explaining) {
-                        GrammarActions(card.label, onAskAi = vm::explainWithAi.takeIf { canAskAi(state.explain) })
+                    if (card.kind == ClozeKind.GRAMMAR) {
+                        // «Buscar en internet» sigue disponible aunque la IA cargue; «Explicar también con IA»
+                        // no se duplica mientras carga o si ya hay error/aviso visible.
+                        val askAi = vm::explainWithAi.takeIf {
+                            !state.explaining && !state.explainFailed && state.explainNote == null && canAskAi(state.explain)
+                        }
+                        GrammarActions(card.label, onAskAi = askAi)
                     }
                 }
             }

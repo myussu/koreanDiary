@@ -67,4 +67,23 @@ class StandardCatalogTest {
         assertTrue(GrammarKeys.matches(listOf("V-고 있다 (착용 동사 / Wearing verbs)"), listOf("-고 있다")))
         assertFalse(GrammarKeys.matches(listOf("N(이)라도"), listOf("-라도")))
     }
+
+    /** A13: patrones compuestos de libros con «/» o «N은/는» no deben colisionar con terminaciones básicas. */
+    @Test
+    fun compoundBookPatternsDoNotCollideWithBasicEndings() {
+        assertEquals(setOf("E:하도아서", "E:하도어서"), GrammarKeys.keys("하도 A/V-아서/어서"))
+        assertFalse(GrammarKeys.matches(listOf("하도 A/V-아서/어서"), listOf("-어서")))
+        assertTrue(GrammarKeys.matches(listOf("하도 A/V-아서/어서"), listOf("하도 -아서/어서")))
+
+        assertEquals(setOf("E:아무리아도", "E:아무리어도"), GrammarKeys.keys("아무리 A/V-아도/어도"))
+        assertFalse(GrammarKeys.matches(listOf("아무리 A/V-아도/어도"), listOf("-어도")))
+
+        assertEquals(setOf("E:다는것이다"), GrammarKeys.keys("N은/는 A/V-다는 것이다"))
+        assertTrue(GrammarKeys.matches(listOf("N은/는 A/V-다는 것이다"), listOf("-다는 것이다")))
+
+        // Paréntesis coreanos con barra y alternancias de distinta longitud / 3 variantes.
+        assertEquals(setOf("E:아서", "E:어서"), GrammarKeys.keys("A/V-(아/어)서"))
+        assertEquals(setOf("E:으니까", "E:니까"), GrammarKeys.keys("A/V-으니까/니까"))
+        assertEquals(setOf("E:ㄴ것같다", "E:은것같다", "E:는것같다"), GrammarKeys.keys("A/V-ㄴ/은/는 것 같다"))
+    }
 }

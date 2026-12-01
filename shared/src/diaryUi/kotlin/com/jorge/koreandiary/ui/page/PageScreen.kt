@@ -336,7 +336,17 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
                 },
             )
             (state.phase as? Phase.Busy)?.let { busy ->
-                Surface(color = scheme.background.copy(alpha = 0.85f), modifier = Modifier.fillMaxSize()) {
+                Surface(
+                    color = scheme.background.copy(alpha = 0.85f),
+                    modifier = Modifier.fillMaxSize().pointerInput(Unit) {
+                        // Consumir punteros mientras la IA o el reconocedor trabajan: evita trazos sobre el lienzo debajo.
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        }
+                    },
+                ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,

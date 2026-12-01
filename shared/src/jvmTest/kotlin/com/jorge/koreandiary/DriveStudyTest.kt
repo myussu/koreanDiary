@@ -242,4 +242,94 @@ class DriveStudyTest {
             assertEquals(pick(phone), pick(pc))
         } }
     }
+
+    /** C10: la PC tras importar la base del celular (con `lessons/phone` observado) nunca borra las lecciones en Drive. */
+    @Test fun desktopImportingAndroidBackupDoesNotEraseSyncedLessons() = runBlocking {
+        val cloud = Cloud()
+        val phoneDb = Room.inMemoryDatabaseBuilder<AppDatabase>().setDriver(BundledSQLiteDriver()).build()
+        val pcDb = Room.inMemoryDatabaseBuilder<AppDatabase>().setDriver(BundledSQLiteDriver()).build()
+        try {
+            var phoneLevels = StudyLevels("3A", "base,3A")
+            var pcLevels = StudyLevels("3A", "base,3A")
+            val phoneLessons = listOf("V-(으)ㄹ까 봐", "하도 A/V-아서/어서")
+            val phone = StudyExchange(phoneDb, "phone-a", { phoneLevels }, { phoneLevels = it }, { phoneLessons })
+            // Android sincroniza sus lecciones del workbook.
+            synchronizeStudy(phone, cloud)
+            assertEquals(phoneLessons, phone.sharedLessons())
+            // Simulamos que la PC importó el .zip del celular: copia la tabla sync_changes tal cual (con observed != null).
+            pcDb.syncDao().save(phoneDb.syncDao().all())
+            // La PC no tiene workbook local (`lessonForms = { null }`).
+            val pc = StudyExchange(pcDb, "desktop-b", { pcLevels }, { pcLevels = it }, { null })
+            pc.reconcile()
+            assertTrue("La PC no debe generar tombstone para lessons/phone", pc.outgoing().none { it.key == "lessons/phone" })
+            synchronizeStudy(pc, cloud)
+            synchronizeStudy(phone, cloud)
+            assertEquals(phoneLessons, pc.sharedLessons())
+            assertEquals(phoneLessons, phone.sharedLessons())
+        } finally {
+            phoneDb.close()
+            pcDb.close()
+        }
+    }
+
+    /** A1: un equipo nuevo/vacío con niveles de fábrica (incluso con writer mayor y fullScan multipágina) no pisa los niveles del otro. */
+    @Test fun freshEmptyDeviceNeverOverwritesExistingStudyLevels() = runBlocking {
+        Device("desktop-a").use { pc -> Device("phone-z").use { phone ->
+            // Cloud paginado: entrega de a 1 lote por página para cubrir fullScan multipágina.
+            val pagedCloud = object : StudyDrive {
+                val batches = mutableListOf<List<StudyEdit>>()
+                override fun user() = DriveUser("user1", "test@example.org")
+                override fun startCursor() = batches.size.toString()
+                override fun files(page: String?): DrivePage {
+                    val i = page?.toInt() ?: 0
+                    if (i >= batches.size) return DrivePage(emptyList(), null)
+                    val next = if (i + 1 < batches.size) (i + 1).toString() else null
+                    return DrivePage(listOf(i.toString()), next)
+                }
+                override fun changes(cursor: String) =
+                    DrivePage((cursor.toInt() until batches.size).map(Int::toString), null, batches.size.toString())
+                override fun read(id: String) = batches[id.toInt()].map { StudyEdit.decode(it.encode()) }
+                override fun upload(edits: List<StudyEdit>) { batches += edits }
+            }
+            // La PC ya tiene datos y nivel 4B. Subimos primero la palabra y luego los niveles en otro lote.
+            pc.word("먹다")
+            pc.levels = StudyLevels("4B", "base,4A,4B")
+            synchronizeStudy(pc.exchange, pagedCloud)
+            // Separamos en dos lotes en la nube (página 1 = palabra, página 2 = levels/study) para forzar fullScan en 2 páginas.
+            val all = pagedCloud.batches.single()
+            pagedCloud.batches.clear()
+            pagedCloud.batches += all.filter { it.key.startsWith("word/") }
+            pagedCloud.batches += all.filterNot { it.key.startsWith("word/") }
+
+            // Un celular nuevo (writer "phone-z" > "desktop-a", nivel de fábrica 3A/base,3A) reconcilia antes de sincronizar (como runOnce).
+            phone.exchange.reconcile()
+            assertTrue("Un equipo vacío de fábrica no debe encolar levels/study", phone.exchange.outgoing().isEmpty())
+            synchronizeStudy(phone.exchange, pagedCloud)
+            synchronizeStudy(pc.exchange, pagedCloud)
+            assertEquals(StudyLevels("4B", "base,4A,4B"), phone.levels)
+            assertEquals(StudyLevels("4B", "base,4A,4B"), pc.levels)
+        } }
+    }
+
+    /** A1: un drive-link.json corrupto no hace crashear el arranque de StudySync. */
+    @Test fun corruptDriveLinkFileFallsBackToDisconnected() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("kd-sync-test").toFile()
+        val linkFile = java.io.File(dir, "drive-link.json").apply { writeText("{corrupto") }
+        val db = Room.inMemoryDatabaseBuilder<AppDatabase>().setDriver(BundledSQLiteDriver()).build()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+        try {
+            val dummyAuth = object : DriveAuthorization {
+                override suspend fun token() = ""
+                override suspend fun invalidate(token: String) = Unit
+                override fun forget() = Unit
+            }
+            val sync = StudySync(db, linkFile, "desktop", dummyAuth, scope, { StudyLevels("3A", "base,3A") }, {}, pollIntervalMs = 0L)
+            assertFalse(sync.state.value.connected)
+            assertEquals("", sync.state.value.email)
+        } finally {
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            db.close()
+            dir.deleteRecursively()
+        }
+    }
 }

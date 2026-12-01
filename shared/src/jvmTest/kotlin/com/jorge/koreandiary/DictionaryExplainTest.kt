@@ -217,4 +217,72 @@ class DictionaryExplainTest {
         assertEquals("(figurado) Algo.", DictionaryExplain.cleanDefinition("(FIGURADO) Algo."))
         assertEquals("Sin etiqueta.", DictionaryExplain.cleanDefinition("Sin etiqueta."))
     }
+
+    /** A14 + M11: alternancias de distinta longitud, 3 variantes y paréntesis coreanos con «/». */
+    @Test
+    fun alternanciasDeDistintaLongitudYTresVariantes() {
+        // Distinta longitud: antes se corrompían en -으니니까, -으려려고, -으면면서.
+        assertEquals("-으니까", DictionaryExplain.grammarEntries(dictionary, "A/V-으니까/니까").first().form)
+        assertEquals("-으려고", DictionaryExplain.grammarEntries(dictionary, "V-으려고/려고").first().form)
+        assertEquals("-으면서", DictionaryExplain.grammarEntries(dictionary, "V-으면서/면서").first().form)
+        assertTrue(DictionaryExplain.grammarCandidates("A/V-으니까/니까").none { it.contains("니니") || it.contains("까까") })
+
+        // Tres variantes: antes SLASH.find corría una sola pasada y dejaba una «/» sin expandir.
+        val c1 = DictionaryExplain.grammarCandidates("A/V-ㄴ/은/는 것 같다")
+        assertTrue(listOf("-는 것 같다", "-은 것 같다", "-ㄴ 것 같다").all { it in c1 })
+        assertTrue(c1.none { '/' in it })
+        assertTrue(DictionaryExplain.covers(dictionary, "A/V-ㄴ/은/는 것 같다", true))
+
+        val c2 = DictionaryExplain.grammarCandidates("A/V-ㄴ/은/는데")
+        assertTrue(listOf("-는데", "-은데", "-ㄴ데").all { it in c2 })
+        assertTrue(DictionaryExplain.covers(dictionary, "A/V-ㄴ/은/는데", true))
+
+        // Paréntesis coreano con barra: NOTES ya no lo borra.
+        assertTrue(listOf("-어서", "-아서").all { it in DictionaryExplain.grammarCandidates("A/V-(아/어)서") })
+        assertTrue(DictionaryExplain.covers(dictionary, "A/V-(아/어)서", true))
+    }
+
+    /** A15 + M11: por partes con guion simple sin A/V-, verbos al final y conectivas terminadas en ㄴ/ㄹ. */
+    @Test
+    fun porPartesSinMarcadorYConVerbosYConectivas() {
+        // Guion simple sin A/V-: mismo resultado que con A/V- tanto en explain como en references.
+        val hado = DictionaryExplain.explain(dictionary, "하도 -아서/어서", true)!!
+        assertTrue(hado.fromDictionary && hado.pieces)
+        assertEquals("하도 (extremadamente, excesivamente) + -어서/-아서", hado.meaning)
+        assertNotNull(DictionaryExplain.references(dictionary, "하도 -아서/어서"))
+        assertEquals(
+            DictionaryExplain.explain(dictionary, "V-은 후", true)!!.meaning,
+            DictionaryExplain.explain(dictionary, "-은 후", true)!!.meaning,
+        )
+        assertEquals(
+            DictionaryExplain.explain(dictionary, "A/V-다는 것이다", true)!!.meaning,
+            DictionaryExplain.explain(dictionary, "-다는 것이다", true)!!.meaning,
+        )
+        assertEquals(
+            DictionaryExplain.explain(dictionary, "A/V-다는 것이다", true)!!.meaning,
+            DictionaryExplain.explain(dictionary, "N은/는 -다는 것이다", true)!!.meaning,
+        )
+
+        // Patrón terminado en verbo: cualquier ejemplo mostrado debe usar realmente el verbo (no solo -을지/-기).
+        val moreuda = dictionary.entries("모르다").first { it.isVerb }
+        val jiMoreuda = DictionaryExplain.explain(dictionary, "V-(으)ㄹ지 모르다", true)
+        if (jiMoreuda != null && jiMoreuda.pieces) {
+            assertTrue(
+                "Los ejemplos de V-(으)ㄹ지 모르다 deben contener 모르다",
+                jiMoreuda.examples.all { DictionaryExplain.usesWord(dictionary, moreuda, it.korean) },
+            )
+        }
+        val sijak = dictionary.entries("시작하다").first { it.isVerb }
+        val giSijak = DictionaryExplain.explain(dictionary, "V-기 시작하다", true)
+        if (giSijak != null && giSijak.pieces) {
+            assertTrue(
+                "Los ejemplos de V-기 시작하다 deben contener 시작하다",
+                giSijak.examples.all { DictionaryExplain.usesWord(dictionary, sijak, it.korean) },
+            )
+        }
+
+        // Conectiva terminada en batchim ㄴ (-으면): no debe confundirse con adnominal y exigir sustantivo tras ella.
+        val myeonDoeda = DictionaryExplain.explain(dictionary, "V-으면 되다", true)
+        assertNotNull("V-으면 되다 no debe fallar por falso positivo de modifies() en -으면", myeonDoeda)
+    }
 }

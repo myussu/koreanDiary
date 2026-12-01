@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.sp
 import com.jorge.koreandiary.ai.ItemExplanation
 import com.jorge.koreandiary.ai.WordParts
 import com.jorge.koreandiary.dictionary.WebSearch
+import com.jorge.koreandiary.voice.KoreanSpeech
 
 /**
  * Lo que se sabe de una palabra o una gramática: significado con «Escuchar», origen o partes, cómo
@@ -39,9 +40,9 @@ fun ExplanationBody(
     parts: String? = null,
     partsLoading: Boolean = false,
     onAskParts: (() -> Unit)? = null,
+    voice: KoreanSpeech = rememberKoreanVoice(),
 ) {
     val scheme = MaterialTheme.colorScheme
-    val voice = rememberKoreanVoice()
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (!e.fromDictionary) {
             Text("Según la IA", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
@@ -84,7 +85,8 @@ fun ExplanationBody(
         }
         e.ai?.let { ai ->
             HorizontalDivider(Modifier.padding(vertical = 6.dp), color = scheme.outlineVariant)
-            ExplanationBody(ai)
+            // Reutiliza la misma instancia de voz para no abrir un segundo motor TTS por tarjeta.
+            ExplanationBody(ai, voice = voice)
         }
     }
 }

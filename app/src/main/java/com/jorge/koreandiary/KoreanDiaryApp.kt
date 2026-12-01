@@ -67,11 +67,13 @@ class AppContainer(val app: Application) : DiaryAi {
     /** Para trabajos que deben terminar aunque se cierre la pantalla (p. ej. el guardado final). */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val driveAuth: AndroidDriveAuthorization = AndroidDriveAuthorization(app) { driveSync.state.value.email }
+    // En Android, DriveSyncJob + ConnectivityManager + onResume manejan la cadencia; no hace falta polling cada 2 min.
     val driveSync: StudySync = StudySync(database, java.io.File(app.noBackupFilesDir, "drive-link.json"),
         "phone", driveAuth, appScope,
         { settings.state.value.let { StudyLevels(it.level, it.grammarLevels, it.vocabTest) } },
         { levels -> settings.update { it.copy(level = levels.level, grammarLevels = levels.grammar, vocabTest = levels.vocabTest) } },
-        { workbook.recentLessonGrammar(System.currentTimeMillis()) })
+        { workbook.recentLessonGrammar(System.currentTimeMillis()) },
+        pollIntervalMs = 0L)
 
     /**
      * Kiwi, el analizador de oraciones: se baja desde Ajustes › Escritura y se carga solo cuando una

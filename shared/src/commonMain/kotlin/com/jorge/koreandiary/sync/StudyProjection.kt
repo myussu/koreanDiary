@@ -19,6 +19,15 @@ internal fun JSONArray.strings() = (0 until length()).map { getString(it) }
  */
 data class StudyLevels(val level: String, val grammar: String, val vocabTest: String = "")
 
+/** Clave de los niveles del diario (nivel actual y niveles de gramática a sugerir). */
+internal const val STUDY_LEVELS_KEY = "levels/study"
+
+/** True si los niveles siguen en el valor de fábrica (un equipo recién instalado que aún no eligió nivel). */
+internal fun StudyLevels.isFactoryStudy(): Boolean {
+    val defaults = com.jorge.koreandiary.settings.AppSettings()
+    return level == defaults.level && grammar == defaults.grammarLevels
+}
+
 /**
  * Clave del resultado de la prueba de vocabulario. No tenerla en un equipo no es haberla borrado. Su
  * cuerpo es, como todos, un arreglo JSON (con el texto de la prueba adentro): las versiones anteriores
@@ -88,7 +97,7 @@ internal class StudyProjection(private val db: AppDatabase) {
         for (p in dao.pendingWords()) {
             put("pending/" + p.baseForm, array(p.type, p.meaning, p.createdAt, pageKeys[p.pageId]).toString())
         }
-        put("levels/study", array(levels.level, levels.grammar).toString())
+        put(STUDY_LEVELS_KEY, array(levels.level, levels.grammar).toString())
         if (levels.vocabTest.isNotBlank()) put(VOCAB_TEST_KEY, array(levels.vocabTest).toString())
     }
 

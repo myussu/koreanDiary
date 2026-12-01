@@ -308,6 +308,8 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
     }
 
     fun request(stage: WorkbookStage) {
+        // Guarda síncrona de reentrada: evita doble petición de visión/cuota y doble FSRS en toques rápidos.
+        if (requestJob?.isActive == true) return
         requestJob = viewModelScope.launch {
             val st = _state.value
             val session = st.session ?: return@launch
@@ -401,7 +403,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             geminiModel = s.geminiModel,
             azureDeployment = s.azureDeployment,
             claudeReady = c.isConfigured(ProviderId.CLAUDE),
-            claudeModel = s.claudeTextModel,
+            claudeModel = c.claudeTextModel(),
         )
     }
 
@@ -538,7 +540,8 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 return@launch
             }
             if (c.settings.usageToday(provider.first) >= c.settings.state.value.dailyLimit(provider.first)) {
-                show(WorkbookLookup.Failed("«$clean» no está en el diccionario y llegaste al límite diario de la IA."))
+                val who = c.currentExplainOption()?.label ?: "la IA"
+                show(WorkbookLookup.Failed("«$clean» no está en el diccionario y llegaste al límite diario de $who.") { lookupWord(word, sentence) })
                 return@launch
             }
             try {
@@ -598,7 +601,9 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 return@launch
             }
             if (c.settings.usageToday(provider.first) >= s.dailyLimit(provider.first)) {
-                show(failed(if (known != null) "Llegaste al límite diario de la IA." else "El diccionario no tiene «$form» y llegaste al límite diario de la IA.", retry = false))
+                val who = c.currentExplainOption()?.label ?: "la IA"
+                // retry = true habilita «Probar con …» para pasar al siguiente modelo registrado.
+                show(failed(if (known != null) "Llegaste al límite diario de $who." else "El diccionario no tiene «$form» y llegaste al límite diario de $who.", retry = true))
                 return@launch
             }
             if (known != null) show(explained(known, aiLoading = true))

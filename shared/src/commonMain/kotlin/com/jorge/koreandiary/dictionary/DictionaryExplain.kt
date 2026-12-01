@@ -141,7 +141,10 @@ object DictionaryExplain {
         // Con el analizador decide la oración: en «음악을 들어요» está 듣다 y no 들다.
         analyzer?.let { a -> runCatching { SentenceLemmas.words(a, dictionary, sentence) }.getOrNull() }
             ?.let { words -> return words.any { it.lemma == entry.form } }
-        return sentence.split(Regex("\\s+")).any { token -> dictionary.baseForms(token).any { it.id == entry.id } }
+        return sentence.split(Regex("\\s+")).any { raw ->
+            val token = raw.trim { !Hangul.isSyllable(it) }
+            token.isNotEmpty() && dictionary.baseForms(token).any { it.id == entry.id }
+        }
     }
 
     // ---------------------------------------------------------------- gramática
@@ -253,13 +256,9 @@ object DictionaryExplain {
         // (으) pegado a una letra suelta se une con ella: (으)ㄹ → 을 o ㄹ.
         for ((pattern, options) in COMBOS) forms = forms.flatMap { f -> if (pattern in f) options.map { f.replace(pattern, it) } else listOf(f) }
         for ((pattern, options) in OPTIONAL) forms = forms.flatMap { f -> if (pattern in f) options.map { f.replace(pattern, it) } else listOf(f) }
-        // A/B: una sílaba u otra, con lo que sigue en común (-아/어서 → -어서, -아서). Primero la de la
-        // derecha, que suele ser la general.
-        forms = forms.flatMap { f ->
-            val m = SLASH.find(f) ?: return@flatMap listOf(f)
-            val (a, b) = m.destructured
-            listOf(f.replaceRange(m.range, b), f.replaceRange(m.range, a))
-        }
+        // Alternancias con «/» por token: maneja igual longitud (-아/어서, -아서/어서), distinta longitud
+        // (-으니까/니까, -으려고/려고, -으면서/면서) y múltiples barras (-ㄴ/은/는 것 같다, -ㄴ/은/는데).
+        forms = forms.flatMap(::expandTokenSlashes)
         // Lo que el libro escribe conjugado y el diccionario en su forma: -(으)ㄹ까 봐 → -을까 보다,
         // -고 나서 → -고 나다, 에 비해서 → 에 비하여, -았/었으면 좋겠다 → -으면 좋겠다.
         forms = forms.flatMap { f -> listOf(f) + dictionaryForms(f) }
@@ -270,19 +269,53 @@ object DictionaryExplain {
         return forms.map { it.trim() }.filter { f -> f.any { Hangul.isSyllable(it) } }.distinct().take(24)
     }
 
-    /** Sin corchetes, notas, números ni puntuación; «아서/어서» como «아/어서»; sin el «N은/는» de delante. */
+    /** Sin corchetes, notas latinas, números ni puntuación; «-(아/어)서» → «-아/어서»; sin el «N은/는» de delante. */
     private fun normalized(label: String): String =
-        collapseSlashes(label.replace(BRACKETS, "").replace(NOTES, "").replace(DIGITS, "").replace(PUNCTUATION, "").replace('~', '-').trim())
+        label.replace(BRACKETS, "")
+            .replace(HANGUL_SLASH_PARENS, "$1")
+            .replace(NOTES, "")
+            .replace(DIGITS, "")
+            .replace(PUNCTUATION, "")
+            .replace('~', '-')
+            .trim()
             .replace(NOUN_PHRASE, "")
             .trim()
 
-    /** «아서/어서» → «아/어서»: dos formas enteras que solo cambian en la primera sílaba. */
-    private fun collapseSlashes(text: String): String = FULL_SLASH.replace(text) { m ->
-        val a = m.groupValues[1]
-        val b = m.groupValues[2]
-        var k = 0
-        while (k < minOf(a.length, b.length) - 1 && a[a.length - 1 - k] == b[b.length - 1 - k]) k++
-        if (k >= 1 && a.length - k == 1 && b.length - k == 1) "${a.first()}/${b.first()}${a.takeLast(k)}" else m.value
+    /**
+     * Expande todas las barras «/» dentro de cada token de [f], sin corromper formas de distinta
+     * longitud (-으니까/니까) ni truncar formas con dos o más barras (-ㄴ/은/는 것 같다, -ㄴ/은/는데).
+     */
+    private fun expandTokenSlashes(f: String): List<String> {
+        val tokens = f.split(SPACES).filter { it.isNotEmpty() }
+        if (tokens.isEmpty() || tokens.none { '/' in it }) return listOf(f)
+        var out = listOf("")
+        for (token in tokens) {
+            val choices = expandSlashToken(token)
+            out = out.flatMap { prefix ->
+                choices.map { c -> if (prefix.isEmpty()) c else "$prefix $c" }
+            }.distinct().take(16)
+        }
+        return out
+    }
+
+    private fun expandSlashToken(token: String): List<String> {
+        if ('/' !in token) return listOf(token)
+        val dash = token.startsWith("-")
+        val body = token.removePrefix("-")
+        val alts = body.split('/').filter { it.isNotEmpty() }
+        if (alts.size < 2 || alts.any { !HANGUL_ONLY.matches(it) }) return listOf(token)
+        val last = alts.last()
+        val expanded = if (alts.dropLast(1).all { it.length == 1 } && last.length > 1 && !last.startsWith(alts.first())) {
+            val tail = last.drop(1)
+            (alts.dropLast(1).map { it + tail } + last).reversed()
+        } else if (alts.size == 2 && alts[0] == "으" + alts[1]) {
+            // -으니까/니까, -으려고/려고, -으면서/면서: la forma con «으» va primero (forma principal del diccionario).
+            alts
+        } else {
+            // En alternancias vocálicas o múltiples (-아서/어서, -ㄴ/은/는), la de la derecha suele ser la general.
+            alts.reversed()
+        }
+        return expanded.map { if (dash) "-$it" else it }.distinct()
     }
 
     /** Las formas de diccionario de una forma conjugada al final, y -었으면 sin el pasado (-으면 좋겠다). */
@@ -319,7 +352,8 @@ object DictionaryExplain {
 
     private fun parts(dictionary: KoreanDictionary, label: String): Parts? {
         val clean = normalized(label)
-        val marker = MARKER.find(clean) ?: return null
+        // Aceptar tanto «A/V-» / «V-» / «A-» como guion simple («하도 -아서/어서», «-다는 것이다», «-은 후»).
+        val marker = MARKER.find(clean) ?: DASH_MARKER.find(clean) ?: return null
         val before = clean.substring(0, marker.range.first).trim().split(SPACES).filter { w -> w.any { Hangul.isSyllable(it) } }
         val tokens = clean.substring(marker.range.last + 1).trim().split(SPACES).filter { it.isNotEmpty() }
         if (tokens.isEmpty() || (before.isEmpty() && tokens.size == 1)) return null
@@ -330,9 +364,12 @@ object DictionaryExplain {
         return Parts(words, core, rest)
     }
 
-    /** -은, -는, -을, -ㄹ, -다는, -던: terminan en ㄴ o ㄹ (o 던) y modifican al sustantivo que sigue. */
+    /**
+     * Terminaciones adnominales (관형사형: -은, -는, -을, -ㄹ, -ㄴ, -던, -다는, -라는…) que modifican
+     * a un sustantivo siguiente. Excluye conectivas terminadas en ㄴ/ㄹ como -으면, -지만, -다면, -곤.
+     */
     private fun modifies(form: String): Boolean =
-        form.last() in "ㄴㄹ" || Hangul.finalOf(form) == "ㄴ" || Hangul.finalOf(form) == "ㄹ" || form.endsWith("던")
+        form in ADNOMINAL_EXACT || ADNOMINAL_SUFFIX.containsMatchIn(form)
 
     /** Después de la terminación: un sustantivo si ella modifica ([noun]); si no, la única lectura posible. */
     private fun trailingWord(dictionary: KoreanDictionary, written: String, noun: Boolean): DictEntry? {
@@ -365,12 +402,18 @@ object DictionaryExplain {
             p.words.mapNotNull(::line) + coreLine + p.rest.mapNotNull(::line)).joinToString("\n")
         // Solo ejemplos con la gramática entera (하도 바빠서): de la palabra que traen la terminación o de la
         // terminación que traen la palabra. Si no hay, ninguno: los de la IA, que va debajo, sí la usan.
-        fun usesCore(ex: String) = coreForms.any { f -> runCatching { GrammarMatch.find(ex, f) != null }.getOrDefault(false) }
-        // Adverbios y sustantivos van tal cual (하도, 것); un verbo cambia (모르다 → 몰라요) y no se exige.
+        fun coreMatch(ex: String): IntRange? = coreForms.firstNotNullOfOrNull { f ->
+            runCatching { GrammarMatch.find(ex, f)?.let { it.start until it.end } }.getOrNull()
+        }
+        // Adverbios y sustantivos van tal cual (하도, 것); verbos/adjetivos (모르다 → 몰라요, 시작하다 → 시작해요)
+        // se verifican por lema con usesWord para no colar ejemplos sin el verbo de la construcción.
         val before = p.words.filter { it.pos == "부사" || it.pos.endsWith("명사") }.map { it.form }
+        val beforeVerbs = p.words.filter { it.isVerb }
         // El sustantivo de después, justo después de la terminación: «씻은 후», no «십분 후에». La palabra de antes
         // es un verbo conjugado: ni una del diccionario ni un sustantivo con su partícula (드라마는 뒤에).
         val after = p.rest.filter { it.pos.endsWith("명사") }.map { it.form }
+        val afterVerbs = p.rest.filter { it.isVerb }
+        val afterOther = p.rest.filterNot { it.pos.endsWith("명사") || it.isVerb }.map { it.form }
         fun nounWithParticle(word: String) = PARTICLES.any { particle ->
             val stem = word.removeSuffix(particle)
             // 먹은: 먹 también es un sustantivo (tinta china), pero 먹다 es un verbo.
@@ -386,7 +429,15 @@ object DictionaryExplain {
                 else word.endsWith(tail)
             }
         }
-        fun usesAll(ex: String) = before.all { ex.contains(it) } && usesCore(ex) && after.all { rightAfter(ex, it) }
+        fun usesAll(ex: String): Boolean {
+            val hit = coreMatch(ex) ?: return false
+            val tail = ex.substring(hit.first)
+            return before.all { ex.contains(it) } &&
+                beforeVerbs.all { usesWord(dictionary, it, ex) } &&
+                after.all { rightAfter(ex, it) } &&
+                afterVerbs.all { usesWord(dictionary, it, tail) } &&
+                afterOther.all { tail.contains(it) }
+        }
         val examples = (p.words + p.core + p.rest).flatMap { e -> dictionary.detail(e)?.senses.orEmpty().flatMap { it.examples } }
             .map { it.trim() }.filter(::usesAll).distinct()
             .sortedBy { if (POLITE.containsMatchIn(it)) 0 else 1 }
@@ -547,8 +598,10 @@ object DictionaryExplain {
     )
     private val PARTICLE_PAIRS = setOf("은" to "는", "을" to "를", "과" to "와", "이" to "가")
     private val BRACKETS = Regex("""\[[^\]]*]""")
-    /** Notas entre paréntesis con letras latinas o barras: «(피동 / Passive)». */
-    private val NOTES = Regex("""\([^)]*[A-Za-z/][^)]*\)""")
+    /** Alternancias coreanas entre paréntesis: «-(아/어)서» → «-아/어서». */
+    private val HANGUL_SLASH_PARENS = Regex("""\(([가-힣ㄱ-ㅎ]+(?:/[가-힣ㄱ-ㅎ]+)+)\)""")
+    /** Notas entre paréntesis con letras latinas: «(피동 / Passive)». No borra «-(아/어)서». */
+    private val NOTES = Regex("""\([^)]*[A-Za-z][^)]*\)""")
     private val DIGITS = Regex("""[0-9]""")
     private val LEADING_TAG = Regex("""^\s*(A/V|V/A|A|V)\s*-""")
     private val LEADING_NOUN = Regex("""^\s*N\s*(?=[가-힣(])""")
@@ -559,13 +612,14 @@ object DictionaryExplain {
         "(스)ㅂ" to listOf("습", "ㅂ"),
     )
     private val OPTIONAL = listOf("(으)" to listOf("으", ""), "(이)" to listOf("이", ""), "(느)" to listOf("느", ""), "(스)" to listOf("스", ""), "(아)" to listOf("아", ""))
-    private val SLASH = Regex("""([가-힣ㄱ-ㅎ])/([가-힣ㄱ-ㅎ])""")
-    /** Dos formas enteras separadas por una barra: «아서/어서», «아도/어도». */
-    private val FULL_SLASH = Regex("""([가-힣ㄱ-ㅎ]{2,})/([가-힣ㄱ-ㅎ]{2,})""")
-    /** «N은/는 » delante de una marca de verbo o adjetivo: el tema de la oración, no la gramática. */
-    private val NOUN_PHRASE = Regex("""^\s*N\s*[가-힣]{1,2}(?:/[가-힣]{1,2})?\s+(?=(?:A/V|V/A|A|V)\s*-)""")
-    /** Donde empieza la terminación: «A/V-», «V-», «A-». */
+    private val HANGUL_ONLY = Regex("""^[가-힣ㄱ-ㅎ]+$""")
+    /** «N은/는 » delante de la terminación (con o sin marca A/V): el tema de la oración, no la gramática. */
+    private val NOUN_PHRASE = Regex("""^\s*N\s*[가-힣]{1,2}(?:/[가-힣]{1,2})?\s+(?=(?:A/V|V/A|A|V)?\s*-)""")
+    /** Donde empieza la terminación: «A/V-», «V-», «A-» o guion simple al inicio de un token. */
     private val MARKER = Regex("""(?:A/V|V/A|A|V)\s*-""")
+    private val DASH_MARKER = Regex("""(?:^|\s)-""")
+    private val ADNOMINAL_EXACT = setOf("-ㄴ", "-은", "-는", "-ㄹ", "-을")
+    private val ADNOMINAL_SUFFIX = Regex("""(?:다는|라는|자는|냐는|려는|던|았을|었을|였을|ㄴ단|는단|으란|더란|느냔|으냔|ㄴ달|는달|으랄)$""")
     private val SPACES = Regex("""\s+""")
     /** -았으면, -었으면, -였으면: el diccionario las trae sin el pasado (-으면 좋겠다). */
     private val PAST = Regex("""^-[았었였]으""")

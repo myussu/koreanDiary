@@ -177,6 +177,14 @@ interface DiaryDao {
     @Query("UPDATE pages SET canvasWidth = :canvasWidth, updatedAt = :updatedAt WHERE id = :id")
     suspend fun touchPage(id: Long, canvasWidth: Int, updatedAt: Long)
 
+    /** Guardado de tinta junto con `reviewedLineCount` (p. ej. al salir tras «+ Línea» o Deshacer). */
+    @Query("UPDATE pages SET canvasWidth = :canvasWidth, reviewedLineCount = :reviewedLineCount, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun touchPageWithReviewed(id: Long, canvasWidth: Int, reviewedLineCount: Int, updatedAt: Long)
+
+    /** Actualiza solo `reviewedLineCount` al salir si cambió sin reescribir la tinta. */
+    @Query("UPDATE pages SET reviewedLineCount = :reviewedLineCount, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun touchReviewedLineCount(id: Long, reviewedLineCount: Int, updatedAt: Long)
+
     @Query("UPDATE pages SET status = :status WHERE id = :id")
     suspend fun setPageStatus(id: Long, status: String)
 

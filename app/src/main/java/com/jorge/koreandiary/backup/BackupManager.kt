@@ -96,6 +96,8 @@ class BackupManager(
             val currentPages = database.diaryDao().pageCount()
             if (!files.undo.exists()) throw BackupException("Ya no hay nada que deshacer.")
             val copy = files.undo.inputStream().use { files.extract(it) }
+            val live = files.liveDatabaseFacts()
+            BackupFormat.importProblem(copy, live.version, live.identityHash)?.let { throw BackupException(it) }
             BackupActivity.Confirm(copy, currentPages, undo = true)
         } catch (e: Exception) {
             files.discardStaged()
@@ -115,15 +117,28 @@ class BackupManager(
         val pending = _activity.value as? BackupActivity.Confirm ?: return
         start("Guardando lo que hay ahora, por si quieres volver…") {
             try {
-                if (pending.undo) {
-                    writeInApp(BackupFormat.autoBackupName(UNDO_LABEL, System.currentTimeMillis()))
+                val rollbackPath = if (pending.undo) {
+                    val undoName = BackupFormat.autoBackupName(UNDO_LABEL, System.currentTimeMillis())
+                    writeInApp(undoName)
+                    // Si falla «Deshacer», StartupRestore debe volver a este snapshot previo al deshacer,
+                    // no a `files.undo` (que es justamente la copia que se intenta aplicar).
+                    File(autoDir, undoName).absolutePath
                 } else {
                     val tmp = File(files.undo.path + ".tmp")
                     tmp.parentFile?.mkdirs()
-                    archive(tmp.outputStream())
-                    if (!tmp.renameTo(files.undo)) throw IOException("no se pudo guardar la copia para deshacer")
+                    try {
+                        archive(tmp.outputStream())
+                    } catch (e: Exception) {
+                        tmp.delete()
+                        throw e
+                    }
+                    if (!tmp.renameTo(files.undo)) {
+                        tmp.delete()
+                        throw IOException("no se pudo guardar la copia para deshacer")
+                    }
+                    files.undo.absolutePath
                 }
-                files.markReady(if (pending.undo) BackupFiles.KIND_UNDO else BackupFiles.KIND_IMPORT, pending.incoming)
+                files.markReady(if (pending.undo) BackupFiles.KIND_UNDO else BackupFiles.KIND_IMPORT, pending.incoming, rollbackPath)
             } catch (e: Exception) {
                 files.discardStaged()
                 throw e

@@ -316,11 +316,11 @@ class StudyRepository(
     private suspend fun applyCorrectionNow(page: DiaryPage, response: CorrectionResponse, now: Long): ApplySummary = db.withWriteTransaction {
         val diary = db.diaryDao()
         // La página se pudo borrar mientras la IA respondía (la revisión sigue aunque salgas): de una
-        // página que ya no existe no se guarda nada. Antes quedaban correcciones y oraciones sueltas.
-        if (diary.page(page.id) == null) return@withWriteTransaction ApplySummary(0, 0, 0, 0, 0, 0)
+        // página que ya no existe no se guarda nada. Usamos la fila fresca para ver el estado y las sugerencias actuales.
+        val current = diary.page(page.id) ?: return@withWriteTransaction ApplySummary(0, 0, 0, 0, 0, 0)
         // Además del estado se mira si la página ya dejó repasos: el estado viaja con cada guardado de
         // la tinta, y uno atrasado podría devolverla a "pendiente" con su uso ya contado.
-        val firstReview = page.status != PageStatus.REVIEWED && memory.eventCountForPage(page.id) == 0
+        val firstReview = current.status != PageStatus.REVIEWED && memory.eventCountForPage(current.id) == 0
 
         diary.deleteCorrections(page.id)
         diary.deleteSentences(page.id)
@@ -367,7 +367,7 @@ class StudyRepository(
             )
         }
 
-        val suggested = ItemRef.decodeList(page.suggestedItems).toSet()
+        val suggested = ItemRef.decodeList(current.suggestedItems).toSet()
         // Al revisar otra vez (sigues escribiendo después de revisar) solo cuenta lo que esta página
         // no calificó todavía: lo nuevo que escribiste, p. ej. una de las gramáticas nuevas de la escena.
         val usage = if (firstReview) {
@@ -1087,7 +1087,7 @@ class DiaryRepository(private val db: AppDatabase) {
     /** Guarda los datos de la página sin tocar su tinta (un cambio de estado, de sugerencias, de escena). */
     suspend fun save(page: DiaryPage) = diary.updatePage(page.withoutInk())
 
-    /** La selección puede haber llegado de Drive mientras el editor serializaba la tinta. */
+    /** La selección puede haber llegado de Drive (o la página haberse revisado) mientras el editor serializaba la tinta. */
     suspend fun saveFromEditor(before: DiaryPage, edited: DiaryPage, inkChanged: Boolean, ink: String?): DiaryPage? = db.withWriteTransaction {
         val stored = diary.page(edited.id) ?: return@withWriteTransaction null
         val items = if (stored.suggestedItems == before.suggestedItems) edited.suggestedItems else {
@@ -1100,10 +1100,39 @@ class DiaryRepository(private val db: AppDatabase) {
             val local = com.jorge.koreandiary.scene.SceneData.parse(scene)
             if (local.newGrammar != fresh) scene = local.copy(newGrammar = fresh).toJson()
         }
-        val merged = edited.copy(suggestedItems = items, sceneJson = scene).withoutInk()
+        // Una página ya revisada nunca vuelve a pendiente/borrador por un guardado atrasado del editor
+        // (devolverla a pendiente sacaba la escena de la racha).
+        val status = if (stored.status == PageStatus.REVIEWED) PageStatus.REVIEWED else edited.status
+        val merged = edited.copy(status = status, suggestedItems = items, sceneJson = scene).withoutInk()
         diary.updatePage(merged)
         if (inkChanged) writeInk(edited.id, ink)
         merged
+    }
+
+    /**
+     * Actualiza el estado a revisada (y la escena viva, si aplica) sobre la fila actual de la base sin
+     * tocar la tinta ni columnas editadas después (cuando la revisión termina tras cerrar la pantalla).
+     */
+    suspend fun applyReviewScene(
+        pageId: Long,
+        elements: List<String>,
+        mood: com.jorge.koreandiary.scene.MoodReading?,
+        imagePrompt: String?,
+    ): DiaryPage? = db.withWriteTransaction {
+        val stored = diary.page(pageId) ?: return@withWriteTransaction null
+        val scene = if (stored.kind == PageKind.SCENE) {
+            com.jorge.koreandiary.scene.SceneData.parse(stored.sceneJson)
+                .withElements(elements)
+                .withMood(mood)
+                .withImagePrompt(imagePrompt)
+                .revealWritten(stored.confirmedText.orEmpty())
+                .toJson()
+        } else {
+            stored.sceneJson
+        }
+        val updated = stored.copy(status = PageStatus.REVIEWED, sceneJson = scene, updatedAt = System.currentTimeMillis()).withoutInk()
+        diary.updatePage(updated)
+        updated
     }
 
     /**
@@ -1118,13 +1147,26 @@ class DiaryRepository(private val db: AppDatabase) {
     }
 
     /**
-     * Solo la tinta (y el ancho de la hoja con que se guardó): no toca el estado, para que el
-     * guardado al salir de la página no pise uno que cambió mientras tanto.
+     * Solo la tinta (y el ancho de la hoja con que se guardó, más `reviewedLineCount` si se indica):
+     * no toca el estado, para que el guardado al salir de la página no pise uno que cambió mientras tanto.
      */
-    suspend fun saveInk(id: Long, inkJson: String?, canvasWidth: Int, updatedAt: Long): Unit = db.withWriteTransaction {
+    suspend fun saveInk(
+        id: Long,
+        inkJson: String?,
+        canvasWidth: Int,
+        updatedAt: Long,
+        reviewedLineCount: Int? = null,
+    ): Unit = db.withWriteTransaction {
         if (diary.page(id) == null) return@withWriteTransaction
         writeInk(id, inkJson)
-        diary.touchPage(id, canvasWidth, updatedAt)
+        if (reviewedLineCount != null) diary.touchPageWithReviewed(id, canvasWidth, reviewedLineCount, updatedAt)
+        else diary.touchPage(id, canvasWidth, updatedAt)
+    }
+
+    /** Guarda solo `reviewedLineCount` al salir sin reescribir la tinta. */
+    suspend fun saveReviewedLineCount(id: Long, reviewedLineCount: Int, updatedAt: Long): Unit = db.withWriteTransaction {
+        if (diary.page(id) == null) return@withWriteTransaction
+        diary.touchReviewedLineCount(id, reviewedLineCount, updatedAt)
     }
 
     private suspend fun writeInk(pageId: Long, inkJson: String?) {

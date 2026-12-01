@@ -10,8 +10,10 @@ import com.jorge.koreandiary.scene.art.NewSceneThing
 import com.jorge.koreandiary.settings.SecretStore
 import com.jorge.koreandiary.settings.SettingsStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +30,7 @@ import org.json.JSONObject
 import java.io.File
 import java.text.Collator
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /** Un dibujo nuevo guardado: el dibujo y de dónde salió (qué modelo, cuánto gastó, en qué frase apareció). */
 data class SavedDrawing(
@@ -70,6 +73,14 @@ class SceneDrawings(
     private val dir = File(filesDir, DIR)
     private val pendingFile = File(dir, PENDING)
     private val lock = Mutex()
+    /** Barrera de carga inicial: evita que offer/draw/delete corran antes de leer disco y pisen estado. */
+    private val loaded = CompletableDeferred<Unit>()
+    /** Corrutinas activas de dibujo/redibujo (clave = ko o id) para poder cancelarlas al borrar. */
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    /** Ids borrados por el usuario: un redibujo en vuelo nunca debe resucitar un archivo borrado. */
+    private val deletedIds = ConcurrentHashMap.newKeySet<String>()
+    /** Dibujos actualmente reservados en vuelo (protegido por [lock]) para no superar [DAILY_LIMIT] en paralelo. */
+    private var inFlightDraws = 0
 
     private val _saved = MutableStateFlow<List<SavedDrawing>>(emptyList())
     val saved: StateFlow<List<SavedDrawing>> = _saved.asStateFlow()
@@ -91,8 +102,12 @@ class SceneDrawings(
 
     init {
         scope.launch(Dispatchers.IO) {
-            loadFactory()
-            load()
+            try {
+                loadFactory()
+                lock.withLock { loadLocked() }
+            } finally {
+                loaded.complete(Unit)
+            }
         }
     }
 
@@ -114,7 +129,7 @@ class SceneDrawings(
         }.distinctBy { it.id }.sortedWith(compareBy(Collator.getInstance(Locale.forLanguageTag("es"))) { it.name })
     }
 
-    private fun load() {
+    private fun loadLocked() {
         val list = dir.listFiles { f -> f.name.endsWith(".json") && f.name != PENDING }.orEmpty().mapNotNull { f ->
             runCatching {
                 val json = JSONObject(f.readText())
@@ -128,7 +143,7 @@ class SceneDrawings(
                     meta.optString("ctx"),
                 )
             }.getOrNull()
-        }.sortedBy { it.createdAt }
+        }.filterNot { it.drawing.id in deletedIds }.sortedBy { it.createdAt }
         _saved.value = list
         _pending.value = runCatching {
             val arr = JSONArray(pendingFile.readText())
@@ -147,56 +162,77 @@ class SceneDrawings(
      * puesta, Claude lo dibuja; si no, queda en espera en la ventana de dibujos.
      */
     fun offer(things: List<NewSceneThing>, context: String) {
-        val fresh = things.filter { !known(it.ko) && it.ko !in _jobs.value }
-        if (fresh.isEmpty()) return
-        val s = settings.state.value
-        if (s.sceneDrawAuto && ready()) fresh.forEach { draw(it, context) } else addPending(fresh.map { PendingThing(it, context) })
+        if (things.isEmpty()) return
+        scope.launch {
+            loaded.await()
+            val fresh = things.filter { !known(it.ko) && it.ko !in _jobs.value }
+            if (fresh.isEmpty()) return@launch
+            val s = settings.state.value
+            if (s.sceneDrawAuto && ready()) fresh.forEach { draw(it, context) } else addPending(fresh.map { PendingThing(it, context) })
+        }
     }
 
     /** Dibuja [thing] (desde la revisión o con «Dibujar» en la ventana). */
     fun draw(thing: NewSceneThing, context: String = "") {
         if (_jobs.value[thing.ko] == DrawJob.Drawing) return
         setJob(thing.ko, DrawJob.Drawing)
-        scope.launch {
+        val job = scope.launch {
+            loaded.await()
             val result = runCatching { create(thing, context, replace = null) }
             result.onSuccess {
                 setJob(thing.ko, null)
                 removePending(thing.ko)
             }.onFailure { e ->
-                if (e is CancellationException) throw e
+                if (e is CancellationException) {
+                    setJob(thing.ko, null)
+                    throw e
+                }
                 setJob(thing.ko, DrawJob.Failed(message(e)))
                 addPending(listOf(PendingThing(thing, context)))
             }
         }
+        activeJobs[thing.ko] = job
+        job.invokeOnCompletion { activeJobs.remove(thing.ko, job) }
     }
 
     /** «Dibujar otra vez»: mismo id y mismas palabras, dibujo nuevo. */
     fun redraw(id: String) {
         val old = _saved.value.firstOrNull { it.drawing.id == id } ?: return
         if (_jobs.value[id] == DrawJob.Drawing) return
+        deletedIds.remove(id)
         setJob(id, DrawJob.Drawing)
-        scope.launch {
+        val job = scope.launch {
+            loaded.await()
             runCatching {
                 create(NewSceneThing(old.drawing.keys.firstOrNull() ?: old.drawing.name, old.drawing.name), old.context, replace = old)
             }.onSuccess { setJob(id, null) }.onFailure { e ->
-                if (e is CancellationException) throw e
+                if (e is CancellationException) {
+                    setJob(id, null)
+                    throw e
+                }
                 setJob(id, DrawJob.Failed(message(e)))
             }
         }
+        activeJobs[id] = job
+        job.invokeOnCompletion { activeJobs.remove(id, job) }
     }
 
     fun delete(id: String) {
+        deletedIds += id
+        activeJobs.remove(id)?.cancel()
+        setJob(id, null)
         scope.launch(Dispatchers.IO) {
+            loaded.await()
             lock.withLock {
                 File(dir, "$id.json").delete()
                 _saved.update { list -> list.filterNot { it.drawing.id == id } }
             }
         }
-        setJob(id, null)
     }
 
     /** Quitar de la espera sin dibujar. */
     fun dismiss(ko: String) {
+        activeJobs.remove(ko)?.cancel()
         removePending(ko)
         setJob(ko, null)
     }
@@ -214,20 +250,40 @@ class SceneDrawings(
         return ClaudeClient(key, model())
     }
 
+    /** Reserva atómicamente un cupo diario bajo [lock] antes de llamar a la API. */
+    internal suspend fun reserveDailyQuota() {
+        lock.withLock {
+            if (usedToday() + inFlightDraws >= DAILY_LIMIT) {
+                throw IllegalStateException("Ya se hicieron $DAILY_LIMIT dibujos hoy (el límite cuida tus créditos). Mañana sigue.")
+            }
+            inFlightDraws++
+        }
+    }
+
+    internal suspend fun releaseDailyQuota(billed: Boolean) {
+        lock.withLock {
+            if (billed) settings.registerUse(USAGE)
+            inFlightDraws = (inFlightDraws - 1).coerceAtLeast(0)
+        }
+    }
+
     private suspend fun create(thing: NewSceneThing, context: String, replace: SavedDrawing?) {
         val client = client() ?: throw IllegalStateException("Falta la clave de Claude: ponla en Ajustes › Escenas → «Dibujos nuevos (Claude)».")
-        if (usedToday() >= DAILY_LIMIT) throw IllegalStateException("Ya se hicieron $DAILY_LIMIT dibujos hoy (el límite cuida tus créditos). Mañana sigue.")
-        val existing = (SceneDictionary.elements.map { it.name } + drawings().map { it.name }).distinct()
-        // Primera vuelta, un borrador: con poco esfuerzo piensa lo justo (con el de fábrica, high, llegó a
-        // gastar los 16 000 tokens pensando y no terminó). La revisión, que mira la imagen, piensa más.
+        reserveDailyQuota()
+        var billed = false
         val first = try {
+            val existing = (SceneDictionary.elements.map { it.name } + drawings().map { it.name }).distinct()
+            // Primera vuelta, un borrador: con poco esfuerzo piensa lo justo (con el de fábrica, high, llegó a
+            // gastar los 16 000 tokens pensando y no terminó). La revisión, que mira la imagen, piensa más.
             client.json(DrawingFormat.system, DrawingFormat.request(thing, context, existing), DrawingFormat.schema(), effort = DRAFT_EFFORT)
+                .also { billed = true }
         } catch (e: ClaudeCutOffException) {
             // Se cobró igual: cuenta para el límite del día.
-            settings.registerUse(USAGE)
+            billed = true
             throw e
+        } finally {
+            releaseDailyQuota(billed)
         }
-        settings.registerUse(USAGE)
         var drawing = DrawingFormat.parse(first.json, thing.ko, thing.es)
         var tokensIn = first.inputTokens
         var tokensOut = first.outputTokens
@@ -247,15 +303,17 @@ class SceneDrawings(
             java.util.logging.Logger.getLogger("SceneDrawings").log(java.util.logging.Level.WARNING, "No se pudo revisar el dibujo; queda el primero.", e)
         }
         lock.withLock {
-            drawing = if (replace != null) {
+            if (replace != null) {
+                // Si el usuario borró el dibujo mientras se redibujaba, no lo resucitamos.
+                if (replace.drawing.id in deletedIds || _saved.value.none { it.drawing.id == replace.drawing.id }) return@withLock
                 // Mismo id y las palabras de antes más las nuevas.
-                copyOf(drawing, id = replace.drawing.id, keys = (replace.drawing.keys + drawing.keys).distinct().take(5))
+                drawing = copyOf(drawing, id = replace.drawing.id, keys = (replace.drawing.keys + drawing.keys).distinct().take(5))
             } else {
                 val taken = _saved.value.map { it.drawing.id }.toSet()
                 var id = drawing.id
                 var n = 2
                 while (id in taken || SceneDictionary.element(id) != null) id = "${drawing.id}_${n++}"
-                if (id == drawing.id) drawing else copyOf(drawing, id = id, keys = drawing.keys)
+                if (id != drawing.id) drawing = copyOf(drawing, id = id, keys = drawing.keys)
             }
             val entry = SavedDrawing(drawing, System.currentTimeMillis(), model(), tokensIn, tokensOut, context.take(400))
             withContext(Dispatchers.IO) {
@@ -279,24 +337,30 @@ class SceneDrawings(
     }
 
     private fun addPending(items: List<PendingThing>) {
-        _pending.update { list -> (list + items).distinctBy { it.thing.ko }.takeLast(MAX_PENDING) }
-        savePending()
+        scope.launch(Dispatchers.IO) {
+            loaded.await()
+            lock.withLock {
+                _pending.update { list -> (list + items).distinctBy { it.thing.ko }.takeLast(MAX_PENDING) }
+                writePendingLocked()
+            }
+        }
     }
 
     private fun removePending(ko: String) {
-        _pending.update { list -> list.filterNot { it.thing.ko == ko } }
-        savePending()
-    }
-
-    private fun savePending() {
         scope.launch(Dispatchers.IO) {
+            loaded.await()
             lock.withLock {
-                dir.mkdirs()
-                val arr = JSONArray()
-                _pending.value.forEach { arr.put(JSONObject().put("ko", it.thing.ko).put("es", it.thing.es).put("ctx", it.context)) }
-                pendingFile.writeText(arr.toString())
+                _pending.update { list -> list.filterNot { it.thing.ko == ko } }
+                writePendingLocked()
             }
         }
+    }
+
+    private fun writePendingLocked() {
+        dir.mkdirs()
+        val arr = JSONArray()
+        _pending.value.forEach { arr.put(JSONObject().put("ko", it.thing.ko).put("es", it.thing.es).put("ctx", it.context)) }
+        pendingFile.writeText(arr.toString())
     }
 
     private fun message(e: Throwable): String = when {
@@ -313,7 +377,8 @@ class SceneDrawings(
         /** Carpeta de los de fábrica en los assets de la app. */
         const val FACTORY_DIR = "dibujos"
         private const val PENDING = "pending.json"
-        private const val USAGE = "claude"
+        /** Clave de cuota diaria separada de `ProviderId.CLAUDE` (revisiones y explicaciones). */
+        internal const val USAGE = "claude_drawings"
 
         /** Cuánto piensa Claude en el borrador y en la revisión mirando la imagen. */
         private const val DRAFT_EFFORT = "low"

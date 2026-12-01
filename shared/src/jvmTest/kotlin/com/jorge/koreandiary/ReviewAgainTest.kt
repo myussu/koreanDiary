@@ -15,6 +15,7 @@ import com.jorge.koreandiary.data.standard.StandardCatalog
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -94,6 +95,39 @@ class ReviewAgainTest {
             diary.save(page, "[[0.1,0.1,0,0.5,0.2,0.2,1,0.5]]")
             diary.saveInk(id, "[[0.1,0.1,0,0.5,0.2,0.2,1,0.5]]", 1000, 2_000)
             assertNull(diary.ink(id))
+        } finally {
+            db.close()
+        }
+    }
+
+    /** C2 + C11: saveFromEditor no revierte REVIEWED a PENDING; saveInk guarda reviewedLineCount; applyReviewScene no toca la tinta ni confirmedText. */
+    @Test
+    fun editorSavePreservesReviewedAndBackgroundReviewPreservesInk() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder<AppDatabase>().setDriver(BundledSQLiteDriver()).build()
+        try {
+            val diary = DiaryRepository(db)
+            val dao = db.diaryDao()
+            val day = dao.insertEntry(DiaryEntry(date = "2026-12-01", createdAt = 0))
+            val id = dao.insertPage(DiaryPage(entryId = day, createdAt = 0, updatedAt = 0, kind = PageKind.SCENE, confirmedText = "바다"))
+            val before = dao.page(id)!!
+            // La página pasó a REVIEWED en segundo plano.
+            dao.setPageStatus(id, com.jorge.koreandiary.data.db.PageStatus.REVIEWED)
+            val staleEdit = before.copy(status = com.jorge.koreandiary.data.db.PageStatus.PENDING, updatedAt = 100)
+            val merged = diary.saveFromEditor(before, staleEdit, inkChanged = true, ink = "[[0.1,0.1,0,0.5]]")!!
+            assertEquals(com.jorge.koreandiary.data.db.PageStatus.REVIEWED, merged.status)
+            assertEquals(com.jorge.koreandiary.data.db.PageStatus.REVIEWED, dao.page(id)!!.status)
+
+            // Al salir rápido tras «+ Línea», saveInk persiste también reviewedLineCount.
+            diary.saveInk(id, "[[0.2,0.2,0,0.5]]", 800, 200, reviewedLineCount = 4)
+            assertEquals(4, dao.page(id)!!.reviewedLineCount)
+            assertEquals("[[0.2,0.2,0,0.5]]", diary.ink(id))
+
+            // Una revisión en segundo plano que termina tras cerrar el ViewModel actualiza escena/estado sin pisar tinta ni reviewedLineCount.
+            val updated = diary.applyReviewScene(id, listOf("sea"), null, null)!!
+            assertEquals(4, updated.reviewedLineCount)
+            assertEquals("바다", updated.confirmedText)
+            assertEquals("[[0.2,0.2,0,0.5]]", diary.ink(id))
+            assertTrue(com.jorge.koreandiary.scene.SceneData.parse(updated.sceneJson).elements.contains("sea"))
         } finally {
             db.close()
         }

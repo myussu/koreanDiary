@@ -76,6 +76,9 @@ interface DiaryAi {
         else -> null
     }
 
+    /** Modelo de Gemini para explicaciones (con fallback al valor por defecto si quedó vacío). */
+    fun explainGeminiModel(): String = settings.state.value.explainModel.trim().ifEmpty { AppSettings().explainModel }
+
     /** Lo elegido en Ajustes › IA › Explicaciones, o lo que haya configurado. */
     private fun preferredExplainOption(): ExplainOption? {
         val s = settings.state.value
@@ -83,10 +86,10 @@ interface DiaryAi {
         val claudeReady = isConfigured(ProviderId.CLAUDE)
         val claude = ExplainOption(ProviderId.CLAUDE, claudeTextModel())
         return when {
-            s.explainProvider == ProviderId.AZURE && azureReady -> ExplainOption(ProviderId.AZURE, s.azureDeployment)
+            s.explainProvider == ProviderId.AZURE && azureReady -> ExplainOption(ProviderId.AZURE, s.azureDeployment.trim())
             s.explainProvider == ProviderId.CLAUDE && claudeReady -> claude
-            isConfigured(ProviderId.GEMINI) -> ExplainOption(ProviderId.GEMINI, s.explainModel)
-            azureReady -> ExplainOption(ProviderId.AZURE, s.azureDeployment)
+            isConfigured(ProviderId.GEMINI) -> ExplainOption(ProviderId.GEMINI, explainGeminiModel())
+            azureReady -> ExplainOption(ProviderId.AZURE, s.azureDeployment.trim())
             claudeReady -> claude
             else -> null
         }
@@ -101,7 +104,7 @@ interface DiaryAi {
         return ExplainChoice.options(
             preferred = preferredExplainOption(),
             azureDeployment = s.azureDeployment.takeIf { isConfigured(ProviderId.AZURE) },
-            geminiModels = if (isConfigured(ProviderId.GEMINI)) listOf(s.explainModel, s.geminiModel, s.listenScriptModel) else emptyList(),
+            geminiModels = if (isConfigured(ProviderId.GEMINI)) listOf(explainGeminiModel(), s.geminiModel, s.listenScriptModel) else emptyList(),
             claudeModel = claudeTextModel().takeIf { isConfigured(ProviderId.CLAUDE) },
         )
     }

@@ -134,8 +134,11 @@ fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, onInstall: (Fi
             val old = container
             container = null
             withFrameNanos { }
-            old?.close()
-            onClosed()
+            try {
+                old?.close()
+            } finally {
+                onClosed()
+            }
         }
     }
 
@@ -143,7 +146,7 @@ fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, onInstall: (Fi
     // comprobada, la app se cierra guardando como siempre e instala (DesktopUpdater).
     val update by DesktopUpdater.state.collectAsState()
     LaunchedEffect(Unit) {
-        DesktopUpdater.lastResult()?.let { message = it }
+        withContext(Dispatchers.IO) { runCatching { DesktopUpdater.lastResult() }.getOrNull() }?.let { message = it }
         while (true) {
             DesktopUpdater.check(silent = true)
             delay(6 * 60 * 60 * 1000L)
@@ -167,6 +170,8 @@ fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, onInstall: (Fi
                 container = AppContainer(openDatabase())
                 message = "Listo: ${BackupFormat.pagesLabel(result.pages)} de la copia del " +
                     "${BackupFormat.dateLabel(result.manifest.exportedAt)}."
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 container = AppContainer(openDatabase())
                 message = "No se pudo importar: ${e.message}"
@@ -187,6 +192,8 @@ fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, onInstall: (Fi
                 busy = false
                 // Si esta computadora ya tiene páginas, se pide confirmación antes de reemplazarlas.
                 if (existing == 0) applyImport(result) else pending = result
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: BackupException) {
                 message = e.message
                 busy = false

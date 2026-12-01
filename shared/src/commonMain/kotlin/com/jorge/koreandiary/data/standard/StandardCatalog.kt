@@ -120,35 +120,80 @@ class StandardCatalog(private val loadLines: (String) -> List<String>) {
  */
 object GrammarKeys {
     private val BRACKETS = Regex("""\[[^\]]*]""")
-    /** Notas entre paréntesis con letras latinas o barras: "(피동 / Passive)". */
-    private val NOTES = Regex("""\([^)]*[A-Za-z/][^)]*\)""")
+    /** Alternancias coreanas entre paréntesis: «-(아/어)서» → «-아/어서». */
+    private val HANGUL_SLASH_PARENS = Regex("""\(([가-힣ㄱ-ㅎ]+(?:/[가-힣ㄱ-ㅎ]+)+)\)""")
+    /** Notas entre paréntesis con letras latinas: "(피동 / Passive)". No borra «(아/어)». */
+    private val NOTES = Regex("""\([^)]*[A-Za-z][^)]*\)""")
     private val DIGITS = Regex("""[0-9]""")
-    private val MARKERS = Regex("""(?<![A-Za-z])(A/V|A|V|N)(?![A-Za-z])""")
-    private val ENDING = Regex("""(^\s*-)|((?<![A-Za-z])(A/V|A|V)\s*-)""")
+    /** Tema delante de la terminación («N은/는 A/V-다는 것이다»): no es parte de la clave gramatical. */
+    private val NOUN_PHRASE = Regex("""^\s*N\s*[가-힣]{1,2}(?:/[가-힣]{1,2})?\s+(?=(?:A/V|V/A|A|V)?\s*-)""")
+    private val MARKERS = Regex("""(?<![A-Za-z])(A/V|V/A|A|V|N)(?![A-Za-z])""")
+    private val ENDING = Regex("""(^\s*-)|((?<![A-Za-z])(A/V|V/A|A|V)\s*-)|(\s-[가-힣ㄱ-ㅎ(])""")
     private val OPTIONAL = Regex("""\(([^)]*)\)""")
+    private val VARIANT_SEP = Regex("""[,|]|\s+/\s+""")
+    private val SPACES = Regex("""\s+""")
     private val HANGUL_SYLLABLE = Regex("""[가-힣]""")
+    private val HANGUL_ONLY = Regex("""^[가-힣ㄱ-ㅎ]+$""")
 
     fun keys(patterns: List<String>): Set<String> = patterns.flatMap { keys(it) }.toSet()
 
     fun keys(raw: String): Set<String> {
-        val s = raw.replace(BRACKETS, "").replace(NOTES, "").replace(DIGITS, "")
+        val s = raw.replace(BRACKETS, "")
+            .replace(HANGUL_SLASH_PARENS, "$1")
+            .replace(NOTES, "")
+            .replace(DIGITS, "")
         val out = linkedSetOf<String>()
-        // Comas y "|" separan variantes; "/" separa alternativas ("아서/어서", "ㄴ/는다고").
-        for (variant in s.split(',', '|')) {
-            val kind = if (ENDING.containsMatchIn(variant)) "E" else "P"
-            val clean = variant.replace(MARKERS, " ")
-            val pieces = clean.split('/')
-            // Una sílaba sola solo vale si no viene de partir alternativas ("-고" sí; el "아" de "아/어" no).
-            val minLength = if (pieces.size == 1) 1 else 2
-            for (piece in pieces) {
-                // (으), (이), (요): una versión sin lo opcional y otra con ello.
-                for (candidate in listOf(piece.replace(OPTIONAL, ""), piece.replace(OPTIONAL, "$1"))) {
-                    val key = joinBatchim(candidate.filterNot { it.isWhitespace() || it == '-' || it == '~' || it == '?' || it == '.' })
-                    if (key.length >= minLength && HANGUL_SYLLABLE.containsMatchIn(key)) out += "$kind:$key"
-                }
+        // Comas, "|" y " / " (con espacios) separan variantes completas; "/" dentro de un token expande
+        // solo ese token ("하도 -아서/어서" → "하도 -아서", "하도 -어서", sin colisionar con "-어서").
+        for (variant in s.split(VARIANT_SEP)) {
+            val trimmed = variant.trim()
+            if (trimmed.isEmpty()) continue
+            val kind = if (ENDING.containsMatchIn(trimmed)) "E" else "P"
+            val clean = trimmed.replace(NOUN_PHRASE, "").replace(MARKERS, " ").trim()
+            // Primero (으), (이), (요): una versión sin lo opcional y otra con ello; luego expansión local de "/".
+            val optionalExpanded = listOf(clean.replace(OPTIONAL, ""), clean.replace(OPTIONAL, "$1")).distinct()
+            for (form in optionalExpanded.flatMap(::expandTokenSlashes)) {
+                val key = joinBatchim(form.filterNot { it.isWhitespace() || it == '-' || it == '~' || it == '?' || it == '.' })
+                if (key.isNotEmpty() && HANGUL_SYLLABLE.containsMatchIn(key)) out += "$kind:$key"
             }
         }
         return out
+    }
+
+    /**
+     * Expande barras dentro de cada token sin partir la frase entera:
+     * - «하도 -아서/어서» → «하도 -아서», «하도 -어서»
+     * - «-아/어서» → «-아서», «-어서»
+     * - «-ㄴ/은/는 것 같다» → «-ㄴ 것 같다», «-은 것 같다», «-는 것 같다»
+     * - «-으니까/니까» → «-으니까», «-니까»
+     */
+    private fun expandTokenSlashes(text: String): List<String> {
+        val tokens = text.split(SPACES).filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return emptyList()
+        var forms = listOf("")
+        for (token in tokens) {
+            val choices = expandSlashToken(token)
+            forms = forms.flatMap { prefix ->
+                choices.map { c -> if (prefix.isEmpty()) c else "$prefix $c" }
+            }.distinct().take(16)
+        }
+        return forms
+    }
+
+    private fun expandSlashToken(token: String): List<String> {
+        if ('/' !in token) return listOf(token)
+        val dash = token.startsWith("-") || token.startsWith("~")
+        val body = token.trimStart('-', '~')
+        val alts = body.split('/').filter { it.isNotEmpty() }
+        if (alts.size < 2 || alts.any { !HANGUL_ONLY.matches(it) }) return listOf(token)
+        val last = alts.last()
+        val expanded = if (alts.dropLast(1).all { it.length == 1 } && last.length > 1 && !last.startsWith(alts.first())) {
+            val tail = last.drop(1)
+            alts.dropLast(1).map { it + tail } + last
+        } else {
+            alts
+        }
+        return expanded.map { if (dash) "-$it" else it }.distinct()
     }
 
     /** "(으)ㄹ" del libro queda como "으ㄹ": se une en la sílaba "을" como en el estándar (-을, -은, -음, -읍). */

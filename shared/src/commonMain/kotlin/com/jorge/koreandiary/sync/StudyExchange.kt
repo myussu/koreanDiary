@@ -36,10 +36,19 @@ class StudyExchange(
             val changed = mutableSetOf<String>()
             val written = mutableSetOf<String>()
             val revision = if (prior.isEmpty()) 0L else maxOf(System.currentTimeMillis(), (prior.values.maxOf { it.revision }) + 1)
-            // Las semillas son permanentes. El resto compara la proyección, incluso si el registro remoto
-            // todavía no tiene una palabra o página local a la que enlazar.
+            // Un equipo recién instalado (sin checkpoint ni datos propios y con niveles de fábrica) no
+            // debe emitir `levels/study` antes de recibir la copia de Drive: en empate de revisión (o
+            // durante un fullScan de varias páginas) pisaría el nivel real del otro equipo.
+            val skipFactoryLevels = dao.checkpoint() == null &&
+                prior.values.none { it.writer == device } &&
+                local.keys.all { it == STUDY_LEVELS_KEY || it in prior } &&
+                currentLevels.isFactoryStudy()
+            // Las semillas son permanentes y las lecciones solo las emite el equipo que tiene workbook
+            // (si la PC importa una copia del celular, `prior` trae `lessons/phone` observado y la PC
+            // no tiene `lessonForms`: emitir null borraría las lecciones sincronizadas en Drive).
             for (k in local.keys + prior.keys) {
-                if (k.startsWith("seed/") && k !in local) continue
+                if ((k.startsWith("seed/") || k.startsWith("lessons/")) && k !in local) continue
+                if (k == STUDY_LEVELS_KEY && skipFactoryLevels) continue
                 if (k == VOCAB_TEST_KEY && k !in local) {
                     // Este equipo no tiene la prueba (p. ej. tras restaurar una copia): se toma la registrada.
                     if (vocabTestIn(prior[k]?.body) != null) changed += k

@@ -49,6 +49,7 @@ class BackupStateStore(context: Context) {
         private const val QUOTA_LIMIT_BYTES = "quotaLimitBytes"
         private const val NOTICE = "notice"
         private const val UNVERIFIED = "restoreUnverified"
+        private const val ROLLBACK_PATH = "restoreRollbackPath"
         private const val AUTO_FOLDER = "autoFolder"
         private const val AUTO_FOLDER_NAME = "autoFolderName"
         private const val LAST_AUTO_AT = "lastAutoAt"
@@ -93,8 +94,17 @@ class BackupStateStore(context: Context) {
         /** Se puso una copia en su lugar y todavía no se comprobó que la base abre. */
         fun isUnverified(context: Context): Boolean = open(context).getBoolean(UNVERIFIED, false)
 
-        fun setUnverified(context: Context, value: Boolean) {
-            open(context).edit().putBoolean(UNVERIFIED, value).commit()
+        /** Ruta del .zip al que hay que volver si falla la restauración en curso (null = `antes-de-importar.zip`). */
+        fun rollbackPath(context: Context): String? = open(context).getString(ROLLBACK_PATH, null)?.takeIf { it.isNotBlank() }
+
+        fun setUnverified(context: Context, value: Boolean, rollbackPath: String? = null) {
+            val edit = open(context).edit().putBoolean(UNVERIFIED, value)
+            if (value) {
+                if (rollbackPath.isNullOrBlank()) edit.remove(ROLLBACK_PATH) else edit.putString(ROLLBACK_PATH, rollbackPath)
+            } else {
+                edit.remove(ROLLBACK_PATH)
+            }
+            edit.commit()
         }
     }
 }

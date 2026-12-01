@@ -70,12 +70,17 @@ class AppContainer(val database: AppDatabase) : DiaryAi {
             .bufferedReader(Charsets.UTF_8).use { it.readLines() }
 
     suspend fun close() {
-        for (save in openPages) save()
-        pending.complete()
-        pending.join()
-        services.coroutineContext.job.cancelAndJoin()
-        kiwi.close()
-        database.close()
+        try {
+            for (save in openPages) runCatching { save() }
+            pending.complete()
+            // Evitar que una llamada HTTP larga (p. ej. Claude) congele el cierre indefinidamente.
+            withTimeoutOrNull(15_000L) { pending.join() }
+            pending.cancel()
+        } finally {
+            runCatching { withTimeoutOrNull(5_000L) { services.coroutineContext.job.cancelAndJoin() } }
+            runCatching { kiwi.close() }
+            runCatching { database.close() }
+        }
     }
 }
 

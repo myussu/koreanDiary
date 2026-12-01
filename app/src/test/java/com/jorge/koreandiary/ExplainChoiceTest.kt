@@ -46,4 +46,15 @@ class ExplainChoiceTest {
         assertEquals(listOf(claude, hydrogen), ExplainChoice.options(claude, null, listOf("gemini-4-hydrogen"), "claude-opus-5-5"))
         assertEquals("Claude", claude.label)
     }
+
+    /** A18: espacios alrededor del modelo elegido no deben duplicar opciones ni dejar modelos en blanco. */
+    @Test
+    fun recortaEspaciosYDescartaPreferredVacio() {
+        val padded = ExplainOption(ProviderId.GEMINI, "  gemini-3.8-flash  ")
+        val options = ExplainChoice.options(padded, null, listOf("gemini-3.8-flash", "gemini-3.5-flash-lite"))
+        assertEquals(listOf(flash, lite), options)
+
+        val blankPreferred = ExplainOption(ProviderId.GEMINI, "   ")
+        assertEquals(listOf(flash, lite), ExplainChoice.options(blankPreferred, null, listOf("gemini-3.8-flash", "gemini-3.5-flash-lite")))
+    }
 }

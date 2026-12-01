@@ -21,7 +21,7 @@ object ExplainChoice {
      * Claude (se paga por uso: al final).
      */
     fun options(preferred: ExplainOption?, azureDeployment: String?, geminiModels: List<String>, claudeModel: String? = null): List<ExplainOption> =
-        (listOfNotNull(preferred, azureDeployment?.let { ExplainOption(ProviderId.AZURE, it.trim()) }) +
+        (listOfNotNull(preferred?.copy(model = preferred.model.trim()), azureDeployment?.let { ExplainOption(ProviderId.AZURE, it.trim()) }) +
             geminiModels.map { ExplainOption(ProviderId.GEMINI, it.trim()) } +
             listOfNotNull(claudeModel?.let { ExplainOption(ProviderId.CLAUDE, it.trim()) }))
             .filter { it.model.isNotBlank() }

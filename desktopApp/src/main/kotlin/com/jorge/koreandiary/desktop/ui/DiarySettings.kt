@@ -52,7 +52,18 @@ internal fun DiarySettings(c: AppContainer, onBack: () -> Unit, onOpenDrawings: 
                     keys.filterValues { it.isNotBlank() }.forEach { (id, value) -> c.secrets.put(id, value) }
                     // Lo que esta pantalla no edita se conserva como está ahora: la prueba de vocabulario
                     // (pudo llegar por Drive con Ajustes abierto) y el renglón de la hoja.
-                    c.settings.update { now -> draft.copy(vocabTest = now.vocabTest, lineRatio = now.lineRatio) }
+                    // Normalizamos modelos/endpoints para no guardar valores vacíos o con espacios (HTTP 404).
+                    val defaults = AppSettings()
+                    val normalized = draft.copy(
+                        geminiModel = draft.geminiModel.trim().ifEmpty { defaults.geminiModel },
+                        explainModel = draft.explainModel.trim().ifEmpty { defaults.explainModel },
+                        claudeModel = draft.claudeModel.trim().ifEmpty { ClaudeClient.DEFAULT_MODEL },
+                        claudeTextModel = draft.claudeTextModel.trim().ifEmpty { ClaudeClient.DEFAULT_TEXT_MODEL },
+                        azureEndpoint = draft.azureEndpoint.trim(),
+                        azureDeployment = draft.azureDeployment.trim(),
+                    )
+                    draft = normalized
+                    c.settings.update { now -> normalized.copy(vocabTest = now.vocabTest, lineRatio = now.lineRatio) }
                     keys.clear()
                     "Ajustes guardados."
                 }.getOrElse { "No se pudieron guardar los ajustes: " + it.message }
@@ -199,7 +210,7 @@ private fun explainingNow(c: AppContainer, s: AppSettings): String {
     return when {
         s.explainProvider == ProviderId.AZURE && azureReady -> "Ahora explica Azure (despliegue «${s.azureDeployment}»). Cada consulta cuenta en su límite diario."
         s.explainProvider == ProviderId.CLAUDE && claudeReady -> "Ahora explica Claude ($claudeName). Se paga por uso y cuenta en su límite diario."
-        geminiReady -> "Ahora explica Gemini con ${s.explainModel.trim().ifEmpty { "gemini-3.8-flash" }}" +
+        geminiReady -> "Ahora explica Gemini con ${s.explainModel.trim().ifEmpty { AppSettings().explainModel }}" +
             (if (s.explainProvider == ProviderId.AZURE) " porque Azure no está configurado." else if (s.explainProvider == ProviderId.CLAUDE) " porque Claude no está configurado." else ".") +
             " Su capa gratis da menos consultas al día que el modelo de corregir."
         azureReady -> "Ahora explica Azure (despliegue «${s.azureDeployment}»): Gemini no está configurado."

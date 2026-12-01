@@ -58,6 +58,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 /** El sistema presenta el texto y, para una página manuscrita, la hoja que se adjunta. */
 data class PageShare(val prompt: String, val strokes: List<InkStroke> = emptyList(), val width: Int = 0, val height: Int = 0, val lineHeight: Float = 0f)
@@ -158,7 +160,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
 
     private val _state = MutableStateFlow(PageUiState())
     /** El diccionario de la escena con los dibujos de fábrica y los nuevos sumados. */
-    private var lexicon = SceneDictionary.withCustom(c.sceneDrawings.drawings())
+    @Volatile private var lexicon = SceneDictionary.withCustom(c.sceneDrawings.drawings())
     val state: StateFlow<PageUiState> = _state.asStateFlow()
 
     val corrections: StateFlow<List<Correction>> = c.diary.corrections(pageId)
@@ -171,15 +173,15 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     /** Reacción de la mascota; vuelve a "normal" sola tras unos segundos. */
     private val _mascotMood = MutableStateFlow(MascotMood.IDLE)
     val mascotMood: StateFlow<MascotMood> = _mascotMood.asStateFlow()
-    private var mascotJob: Job? = null
+    private val mascotJob = AtomicReference<Job?>(null)
 
     private fun react(mood: MascotMood, holdMs: Long = 7_000) {
-        mascotJob?.cancel()
         _mascotMood.value = mood
-        mascotJob = viewModelScope.launch {
+        val next = viewModelScope.launch {
             delay(holdMs)
             _mascotMood.value = MascotMood.IDLE
         }
+        mascotJob.getAndSet(next)?.cancel()
     }
 
     private val _howTo = MutableStateFlow<HowTo>(HowTo.Idle)
@@ -188,6 +190,9 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     private val _explain = MutableStateFlow<ExplainCard?>(null)
     val explain: StateFlow<ExplainCard?> = _explain.asStateFlow()
     private var explainJob: Job? = null
+    /** Claves pedidas en el `explainJob` en curso, para detectar si el usuario pidió otra tarjeta mientras tanto. */
+    @Volatile private var explainRequestedKeys: Set<String> = emptySet()
+    @Volatile private var explainRecheck = false
 
     private val _shareIntents = Channel<PageShare>(Channel.BUFFERED)
     val shareIntents = _shareIntents.receiveAsFlow()
@@ -195,14 +200,16 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     private val _feedback = Channel<Feedback>(Channel.CONFLATED)
     val feedback = _feedback.receiveAsFlow()
 
-    private var width = 0f
-    private var height = 0f
-    private var lineHeight = 0f
+    @Volatile private var width = 0f
+    @Volatile private var height = 0f
+    @Volatile private var lineHeight = 0f
     /** La tinta guardada ya está en pantalla. Hasta entonces no se escribe tinta en la base. */
-    private var strokesLoaded = false
+    @Volatile private var strokesLoaded = false
     private var loadingStrokes = false
     /** La lista de trazos que ya está en la base: si no cambió, guardar la página no reescribe la tinta. */
-    private var savedStrokes: List<InkStroke>? = null
+    @Volatile private var savedStrokes: List<InkStroke>? = null
+    /** Último `reviewedLineCount` ya persistido en la base, para guardarlo también en `onCleared()`. */
+    @Volatile private var savedReviewedLineCount = -1
     /** Recuerda el texto de cada trazo ya guardado: cada guardado convierte solo lo nuevo. */
     private val inkWriter = InkJsonWriter()
     /** Cada paso guarda los trazos y la zona revisada (insertar una línea puede moverla). */
@@ -287,10 +294,14 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     private suspend fun showPage(page: DiaryPage) {
         // Lo que sumó «Actualizar sugerencias» va primero, para que se vea.
         val chips = loadSuggestions(page)
+        if (savedReviewedLineCount < 0) savedReviewedLineCount = page.reviewedLineCount
         _state.update { it.copy(page = page, suggestions = chips.filterNot { c -> c.isNew }, newGrammar = chips.filter { c -> c.isNew }) }
         if (page.kind == PageKind.SCENE) {
-            // Hasta que se lea la tinta, la escena parte del texto ya confirmado.
-            if (lineTexts.isEmpty()) detected = lexicon.detect(page.confirmedText.orEmpty(), c.kiwi.loadedOrNull())
+            // Hasta que se lea la tinta, la escena parte del texto ya confirmado (Kiwi JNI fuera de Main).
+            if (lineTexts.isEmpty()) {
+                val confirmed = page.confirmedText.orEmpty()
+                detected = withContext(Dispatchers.Default) { lexicon.detect(confirmed, c.kiwi.loadedOrNull()) }
+            }
             publishScene()
             // En una escena, Kiwi (si está bajado) mira cada palabra para que 산 de «어제 산 옷» no traiga
             // una montaña. Se carga en segundo plano y la escena se vuelve a armar cuando está.
@@ -412,7 +423,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     }
 
     /** Cuándo quedó el primer cambio sin guardar (0 = todo guardado). */
-    private var dirtySince = 0L
+    @Volatile private var dirtySince = 0L
 
     /**
      * Guarda un rato después del último trazo, no entre letra y letra: cada guardado escribe toda la
@@ -460,8 +471,14 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
             canvasWidth = if (w > 0f) w.toInt() else page.canvasWidth,
             updatedAt = System.currentTimeMillis(),
         )
-        val merged = c.diary.saveFromEditor(page, updated, inkChanged, inkJson) ?: return@withLock null
+        val merged = c.diary.saveFromEditor(page, updated, inkChanged, inkJson)
+        if (merged == null) {
+            // La página ya no existe en la base (p. ej. borrada externamente o en otro flujo): volver atrás.
+            if (!deleted) _state.update { it.copy(missing = true) }
+            return@withLock null
+        }
         if (inkChanged) savedStrokes = strokes
+        savedReviewedLineCount = merged.reviewedLineCount
         if (merged.suggestedItems != updated.suggestedItems) showPage(merged)
         else _state.update { it.copy(page = merged) }
         merged
@@ -583,9 +600,12 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
      */
     private fun fetchExplanations() {
         if (explainJob?.isActive == true) {
+            val openKey = _explain.value?.chip?.key
+            if (openKey != null && openKey !in explainRequestedKeys) explainRecheck = true
             updateExplain { it.copy(loading = true, note = null, canRetry = false) }
             return
         }
+        explainRecheck = false
         explainJob = viewModelScope.launch {
             val settings = c.settings.state.value
             // El modelo de las explicaciones (Ajustes › IA › Explicaciones), más fuerte que el de corregir.
@@ -593,7 +613,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
             val providerId = explainer?.first
             val api = explainer?.second
             if (providerId == null || api == null) {
-                updateExplain { it.copy(note = "Para ver el significado con ejemplos naturales, configura Gemini (es gratis), Claude o Azure en Ajustes › IA.") }
+                updateExplain { it.copy(loading = false, note = "Para ver el significado con ejemplos naturales, configura Gemini (es gratis), Claude o Azure en Ajustes › IA.") }
                 return@launch
             }
             if (c.settings.usageToday(providerId) >= settings.dailyLimit(providerId)) {
@@ -610,7 +630,17 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
                 .filter { c.explanations.get(it.key) == null }
                 .take(MAX_EXPLAIN)
                 .map { it.label to it.isGrammar }
-            if (missing.isEmpty()) return@launch
+            if (missing.isEmpty()) {
+                // La explicación ya estaba guardada (o llegó en paralelo): refrescar la tarjeta abierta.
+                val current = _explain.value ?: return@launch
+                val found = c.knownExplanation(current.chip.label, current.chip.isGrammar, meaningOf(current.chip))
+                _explain.update { openNow ->
+                    if (openNow?.chip == current.chip) openNow.copy(explanation = found, loading = false, note = null, canRetry = false) else openNow
+                }
+                return@launch
+            }
+            val askedKeys = missing.map { ExplanationStore.key(it.first, it.second) }.toSet()
+            explainRequestedKeys = askedKeys
             updateExplain { it.copy(loading = true, note = null, canRetry = false) }
             val error = try {
                 val raw = api.complete(CorrectionRequest(c.explainPrompt(missing)))
@@ -625,18 +655,31 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
                 throw e
             } catch (e: Exception) {
                 e.message ?: e.javaClass.simpleName
+            } finally {
+                explainRequestedKeys = emptySet()
             }
             // La tarjeta abierta puede ser otra que la que se tocó primero.
             val current = _explain.value ?: return@launch
             val found = c.knownExplanation(current.chip.label, current.chip.isGrammar, meaningOf(current.chip))
-            // Solo se avisa si a esta tarjeta le faltaba la IA (con el diccionario entero no hacía falta).
-            val missingAi = current.wantsAi && c.explanations.get(current.chip.key) == null
-            _explain.value = current.copy(
-                explanation = found,
-                loading = false,
-                note = if (missingAi) error ?: "La IA no devolvió esta sugerencia." else null,
-                canRetry = missingAi,
-            )
+            val stillNeedsAi = current.wantsAi && c.explanations.get(current.chip.key) == null
+            // Si mientras corría este lote el usuario pidió IA para otra tarjeta que no iba en `askedKeys`,
+            // no estampamos un error falso: lanzamos una nueva consulta para esa tarjeta.
+            if (stillNeedsAi && error == null && (current.chip.key !in askedKeys || explainRecheck)) {
+                explainRecheck = false
+                explainJob = null
+                fetchExplanations()
+                return@launch
+            }
+            // Actualización atómica para no pisar `parts`/`partsLoading` de un `askExplainParts()` concurrente.
+            _explain.update { openNow ->
+                if (openNow?.chip != current.chip) openNow
+                else openNow.copy(
+                    explanation = found,
+                    loading = false,
+                    note = if (stillNeedsAi) error ?: "La IA no devolvió esta sugerencia." else null,
+                    canRetry = stillNeedsAi,
+                )
+            }
         }
     }
 
@@ -741,22 +784,27 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         }.mapNotNull { it.ref }
         addSuggested(refs)
         val idea = lastIdea ?: return
-        val page = _state.value.page ?: return
-        val scene = SceneData.parse(page.sceneJson)
-        val updated = if (isScene) {
-            // La idea dicha, y lo que la IA vio en ella (elementos y tono) esperando a que lo escribas:
-            // la escena reacciona a la tinta, no a lo que pensabas escribir. Si ya está escrito, aparece.
-            val words = PendingScene.wordsFrom(r.response.words.map { it.first }, r.response.mine.text)
-            scene.withIdea(SceneIdea(idea, r.shown))
-                .withPending(PendingScene(r.response.sceneElements, r.response.sceneMood, words))
-                .revealWritten(liveText())
-        } else {
-            scene.withIdea(SceneIdea(idea, r.shown))
+        val written = if (isScene) liveText() else ""
+        val words = if (isScene) PendingScene.wordsFrom(r.response.words.map { it.first }, r.response.mine.text) else emptyList()
+        var sceneChanged = false
+        // El merge sobre `sceneJson` ocurre dentro de `persist` (bajo `saveMutex`) para no pisar cambios concurrentes.
+        persist { page ->
+            val scene = SceneData.parse(page.sceneJson)
+            val updated = if (page.kind == PageKind.SCENE) {
+                // La idea dicha, y lo que la IA vio en ella (elementos y tono) esperando a que lo escribas:
+                // la escena reacciona a la tinta, no a lo que pensabas escribir. Si ya está escrito, aparece.
+                scene.withIdea(SceneIdea(idea, r.shown))
+                    .withPending(PendingScene(r.response.sceneElements, r.response.sceneMood, words))
+                    .revealWritten(written)
+            } else {
+                scene.withIdea(SceneIdea(idea, r.shown))
+            }
+            if (updated == scene) page else {
+                sceneChanged = true
+                page.copy(sceneJson = updated.toJson())
+            }
         }
-        if (updated != scene) {
-            persist { it.copy(sceneJson = updated.toJson()) }
-            if (isScene) publishScene()
-        }
+        if (sceneChanged && isScene) publishScene()
     }
 
     // ---------- Actualizar sugerencias ----------
@@ -850,7 +898,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
      */
     private val readCache = HashMap<Long, String>()
     /** Lo que el diccionario encuentra en la tinta (en vivo). */
-    private var detected: List<SceneElement> = emptyList()
+    @Volatile private var detected: List<SceneElement> = emptyList()
     private var liveJob: Job? = null
 
     /**
@@ -962,12 +1010,18 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     private suspend fun addSuggested(refs: List<ItemRef>) {
         // También en páginas revisadas: si usas una de estas en lo que sigues escribiendo, la próxima
         // revisión la cuenta (cada ítem se califica una sola vez por página, ver StudyRepository.applyCorrection).
-        val page = _state.value.page ?: return
-        val existing = ItemRef.decodeList(page.suggestedItems)
-        val merged = ((refs - existing.toSet()) + existing).distinct()
-        if (merged.size == existing.size) return
-        val updated = persist { it.copy(suggestedItems = merged.joinToString(",") { r -> "${r.type}:${r.id}" }) } ?: return
-        showPage(updated)
+        if (refs.isEmpty()) return
+        var added = false
+        val updated = persist { page ->
+            val existing = ItemRef.decodeList(page.suggestedItems)
+            val merged = ((refs - existing.toSet()) + existing).distinct()
+            if (merged.size == existing.size) page
+            else {
+                added = true
+                page.copy(suggestedItems = merged.joinToString(",") { r -> "${r.type}:${r.id}" })
+            }
+        } ?: return
+        if (added) showPage(updated)
     }
 
     fun confirm(text: String, provider: String) {
@@ -1003,6 +1057,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
                 setPhase(Phase.Busy("$name está revisando tu página…"))
                 // En el scope de la app: si sales de la página mientras la IA responde, la corrección
                 // igual se guarda (el ViewModel se limpia al volver atrás).
+                reviewOutcomes.remove(pageId)
                 reviewing.update { it + pageId }
                 c.appScope.launch {
                     try {
@@ -1012,16 +1067,22 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
                         )
                         val raw = api.complete(CorrectionRequest(prompt))
                         c.settings.registerUse(provider)
-                        applyResponse(raw)
+                        val summaryMessage = applyResponse(raw)
+                        reviewOutcomes[pageId] = ReviewOutcome(success = true, message = summaryMessage)
                     } catch (e: ProviderException) {
                         val msg = if (e.offline) "Sin conexión. La página quedó pendiente de revisión." else e.message
+                        reviewOutcomes[pageId] = ReviewOutcome(success = false, message = msg)
                         setPhase(Phase.Writing, msg)
                     } catch (e: ParseException) {
-                        setPhase(Phase.Writing, "La respuesta de $name no se pudo leer: ${e.message}")
+                        val msg = "La respuesta de $name no se pudo leer: ${e.message}"
+                        reviewOutcomes[pageId] = ReviewOutcome(success = false, message = msg)
+                        setPhase(Phase.Writing, msg)
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        setPhase(Phase.Writing, "Error inesperado con $name: ${e.message ?: e.javaClass.simpleName}")
+                        val msg = "Error inesperado con $name: ${e.message ?: e.javaClass.simpleName}"
+                        reviewOutcomes[pageId] = ReviewOutcome(success = false, message = msg)
+                        setPhase(Phase.Writing, msg)
                     } finally {
                         reviewing.update { it - pageId }
                     }
@@ -1049,31 +1110,37 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         }
     }
 
-    private suspend fun applyResponse(raw: String) {
+    private suspend fun applyResponse(raw: String): String? {
         val response = CorrectionParser.parse(raw)
         // Borraste la página mientras la IA respondía: no hay dónde aplicar la respuesta.
-        if (deleted) return
-        val page = _state.value.page ?: return
+        if (deleted) return null
+        val page = _state.value.page ?: return null
         // Una sola transacción: correcciones, FSRS y el estado "revisada" quedan todos o ninguno.
         // Con Kiwi, lo de tu lista que usaste bien y la IA no nombró también cuenta para el repaso.
         val summary = c.study.applyCorrection(page, response, System.currentTimeMillis(), analyzer = c.kiwi.analyzer())
-        if (deleted) return
-        _state.update { it.copy(reviewSeq = it.reviewSeq + 1) }
-        // El estado ya está en la base; esto lo refleja en pantalla y guarda la tinta más reciente.
-        // En una escena, suma lo que la IA vio en la página a la escena viva.
-        persist {
-            val scene = if (it.kind == PageKind.SCENE) {
-                SceneData.parse(it.sceneJson).withElements(response.sceneElements).withMood(response.sceneMood)
-                    .withImagePrompt(response.sceneImagePrompt).revealWritten(it.confirmedText.orEmpty()).toJson()
-            } else {
-                it.sceneJson
+        if (deleted) return null
+        // Si esta instancia ya se cerró (el usuario salió o reabrió otra), actualizamos solo estado/escena
+        // sobre la fila viva de la base sin tocar `page_ink`, `reviewedLineCount` ni `confirmedText`.
+        val savedPage = if (cleared) {
+            c.diary.applyReviewScene(page.id, response.sceneElements, response.sceneMood, response.sceneImagePrompt)
+        } else {
+            _state.update { it.copy(reviewSeq = it.reviewSeq + 1) }
+            // El estado ya está en la base; esto lo refleja en pantalla y guarda la tinta más reciente.
+            // En una escena, suma lo que la IA vio en la página a la escena viva.
+            persist {
+                val scene = if (it.kind == PageKind.SCENE) {
+                    SceneData.parse(it.sceneJson).withElements(response.sceneElements).withMood(response.sceneMood)
+                        .withImagePrompt(response.sceneImagePrompt).revealWritten(it.confirmedText.orEmpty()).toJson()
+                } else {
+                    it.sceneJson
+                }
+                it.copy(status = PageStatus.REVIEWED, sceneJson = scene)
             }
-            it.copy(status = PageStatus.REVIEWED, sceneJson = scene)
-        }
-        if (isScene) {
-            publishScene()
+        } ?: return null
+        if (!cleared && isScene) publishScene()
+        if (savedPage.kind == PageKind.SCENE && response.sceneNew.isNotEmpty()) {
             // Lo que se ve y no tiene dibujo: Claude lo dibuja (o queda en espera en «Dibujos de la escena»).
-            if (response.sceneNew.isNotEmpty()) c.sceneDrawings.offer(response.sceneNew, page.confirmedText.orEmpty())
+            c.sceneDrawings.offer(response.sceneNew, savedPage.confirmedText.orEmpty())
         }
         val parts = buildList {
             add(if (summary.corrections == 0) "¡Sin errores!" else countOf(summary.corrections, "corrección", "correcciones"))
@@ -1086,17 +1153,21 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
             if (summary.notes > 0) add(countOf(summary.notes, "nota de sentido", "notas de sentido"))
             if (summary.pendingWords > 0) add("${summary.pendingWords} por revisar en Estudio")
         }
-        react(
-            when {
-                summary.corrections == 0 -> MascotMood.HAPPY
-                summary.newWords + summary.newGrammar > 0 -> MascotMood.SURPRISED
-                else -> MascotMood.ENCOURAGE
-            }
-        )
-        _feedback.trySend(if (summary.corrections == 0) Feedback.SUCCESS else Feedback.TICK)
         val hint = if (summary.corrections > 0) " Reescribe las correcciones debajo y pulsa “Verificar”." else ""
-        setPhase(Phase.Writing, parts.joinToString(" · ") + "." + hint)
-        if (summary.corrections == 0) c.onSceneFinished?.invoke(_state.value.page)
+        val message = parts.joinToString(" · ") + "." + hint
+        if (!cleared) {
+            react(
+                when {
+                    summary.corrections == 0 -> MascotMood.HAPPY
+                    summary.newWords + summary.newGrammar > 0 -> MascotMood.SURPRISED
+                    else -> MascotMood.ENCOURAGE
+                }
+            )
+            _feedback.trySend(if (summary.corrections == 0) Feedback.SUCCESS else Feedback.TICK)
+            setPhase(Phase.Writing, message)
+        }
+        if (summary.corrections == 0) c.onSceneFinished?.invoke(savedPage)
+        return message
     }
 
     /**
@@ -1201,6 +1272,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         _state.update { it.copy(phase = phase, message = message) }
 
     @Volatile private var deleted = false
+    @Volatile private var cleared = false
 
     fun deletePage(onDone: () -> Unit) {
         val page = _state.value.page ?: return
@@ -1214,39 +1286,82 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     }
 
     override fun onCleared() {
+        cleared = true
         c.openPages -= flush
         if (speechUsed) speech.release()
         // Guardado final: el scope del ViewModel ya se canceló, así que se usa el de la app.
         if (deleted) return
-        val page = _state.value.page ?: return
+        val page = _state.value.page
         val strokes = _state.value.strokes
         val w = width
+        val reviewedLinesChanged = page != null && savedReviewedLineCount >= 0 && page.reviewedLineCount != savedReviewedLineCount
+
+        // Registramos el trabajo de cierre por `pageId` para que reabrir la misma página enseguida
+        // espere a que termine antes de leer tinta/estado (evita pisar trazos o borrar la página reabierta).
+        fun launchClosing(block: suspend () -> Unit) {
+            val prev = closingJobs[pageId]
+            val job = c.appScope.launch {
+                prev?.join()
+                saveMutex.withLock { block() }
+            }
+            closingJobs[pageId] = job
+            job.invokeOnCompletion { closingJobs.remove(pageId, job) }
+        }
+
+        if (page == null) {
+            // Saliste antes de que `init` terminara de leer `diary.page(pageId)`: si era un borrador vacío, borrarlo.
+            launchClosing {
+                val stored = c.diary.page(pageId) ?: return@launchClosing
+                if (stored.status == PageStatus.DRAFT && stored.confirmedText.isNullOrBlank() && c.diary.ink(pageId) == null) {
+                    c.diary.deletePage(pageId)
+                }
+            }
+            return
+        }
         val emptyDraft = page.status == PageStatus.DRAFT && page.confirmedText.isNullOrBlank()
         if (!strokesLoaded) {
             // Saliste antes de que cargara la tinta guardada: la lista en memoria no es la página.
-            c.appScope.launch {
+            launchClosing {
                 val saved = c.diary.ink(page.id)
                 when {
                     // Alcanzaste a escribir algo: va después de lo que ya estaba guardado.
                     strokes.isNotEmpty() && w > 0f ->
-                        c.diary.saveInk(page.id, InkSerializer.toJson(InkSerializer.fromJson(saved, w) + strokes, w), w.toInt(), System.currentTimeMillis())
+                        c.diary.saveInk(
+                            page.id,
+                            InkSerializer.toJson(InkSerializer.fromJson(saved, w) + strokes, w),
+                            w.toInt(),
+                            System.currentTimeMillis(),
+                            reviewedLineCount = if (reviewedLinesChanged) page.reviewedLineCount else null,
+                        )
                     // Página abierta por error y sin nada escrito ni guardado: se borra.
                     saved == null && emptyDraft -> c.diary.deletePage(page.id)
+                    reviewedLinesChanged -> c.diary.saveReviewedLineCount(page.id, page.reviewedLineCount, System.currentTimeMillis())
                 }
             }
             return
         }
         // Página abierta por error y sin escribir nada: se borra en vez de quedar vacía en la lista.
         if (strokes.isEmpty() && emptyDraft) {
-            c.appScope.launch { c.diary.deletePage(page.id) }
+            launchClosing { c.diary.deletePage(page.id) }
             return
         }
-        // Solo la tinta, y solo si cambió desde el último guardado: una revisión que sigue en curso
-        // puede cambiar el estado después de esto. Sin trazos no queda tinta guardada.
-        if (w > 0f && strokes !== savedStrokes) {
-            c.appScope.launch {
-                val json = if (strokes.isEmpty()) null else inkWriter.toJson(strokes, w)
-                c.diary.saveInk(page.id, json, w.toInt(), System.currentTimeMillis())
+        // Solo la tinta (y `reviewedLineCount` si se movieron líneas con «+ Línea»/Deshacer) y solo si cambió:
+        // una revisión que sigue en curso puede cambiar el estado después de esto. Sin trazos no queda tinta guardada.
+        val inkChanged = w > 0f && strokes !== savedStrokes
+        if (inkChanged || reviewedLinesChanged) {
+            launchClosing {
+                if (inkChanged) {
+                    val json = if (strokes.isEmpty()) null else inkWriter.toJson(strokes, w)
+                    c.diary.saveInk(
+                        page.id,
+                        json,
+                        w.toInt(),
+                        System.currentTimeMillis(),
+                        reviewedLineCount = if (reviewedLinesChanged) page.reviewedLineCount else null,
+                    )
+                } else {
+                    c.diary.saveReviewedLineCount(page.id, page.reviewedLineCount, System.currentTimeMillis())
+                }
             }
         }
     }
@@ -1273,6 +1388,8 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
             }
         }
         viewModelScope.launch {
+            // Si una instancia previa de esta misma página todavía está guardando al cerrarse, esperamos primero.
+            closingJobs[pageId]?.join()
             val page = c.diary.page(pageId)
             if (page == null) {
                 // Sin página no hay dónde guardar: antes la hoja se mostraba igual y lo escrito se perdía.
@@ -1288,13 +1405,17 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
             if (pageId in reviewing.value) {
                 setPhase(Phase.Busy("La IA sigue revisando esta página…"))
                 reviewing.first { pageId !in it }
+                val outcome = reviewOutcomes.remove(pageId)
                 val fresh = c.diary.page(pageId) ?: return@launch
                 showPage(fresh)
                 _state.update { it.copy(reviewSeq = it.reviewSeq + 1) }
-                setPhase(
-                    Phase.Writing,
-                    if (fresh.status == PageStatus.REVIEWED) "La revisión terminó mientras no estabas. Reescribe las correcciones y pulsa “Verificar”." else null,
-                )
+                val notice = when {
+                    outcome != null && !outcome.success -> outcome.message
+                    outcome != null && outcome.success -> outcome.message ?: "La revisión terminó mientras no estabas. Reescribe las correcciones y pulsa “Verificar”."
+                    fresh.status == PageStatus.REVIEWED -> "La revisión terminó mientras no estabas. Reescribe las correcciones y pulsa “Verificar”."
+                    else -> null
+                }
+                setPhase(Phase.Writing, notice)
             }
             c.database.syncDao().observeSelection(pageId).collect { selection ->
                 saveMutex.withLock {
@@ -1309,8 +1430,14 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     }
 
     companion object {
+        private data class ReviewOutcome(val success: Boolean, val message: String?)
+
         /** Páginas con una revisión de la IA en curso; sigue aunque salgas de la página. */
         private val reviewing = MutableStateFlow<Set<Long>>(emptySet())
+        /** Resultado real (éxito o error) de la última revisión en segundo plano por página. */
+        private val reviewOutcomes = ConcurrentHashMap<Long, ReviewOutcome>()
+        /** Guardados/borrados finales de `onCleared()` en curso por `pageId`, para que reabrir espere. */
+        private val closingJobs = ConcurrentHashMap<Long, Job>()
 
         /**
          * Pausa después del último trazo antes de leer el renglón para la escena viva. Leerlo es una
