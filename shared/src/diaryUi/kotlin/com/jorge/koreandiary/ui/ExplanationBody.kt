@@ -2,18 +2,23 @@ package com.jorge.koreandiary.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jorge.koreandiary.ai.ItemExplanation
 import com.jorge.koreandiary.ai.WordParts
+import com.jorge.koreandiary.dictionary.WebSearch
 
 /**
  * Lo que se sabe de una palabra o una gramática: significado con «Escuchar», origen o partes, cómo
@@ -23,6 +28,9 @@ import com.jorge.koreandiary.ai.WordParts
  *
  * Para una palabra nativa el diccionario no dice de qué partes se forma: con [onAskParts] sale
  * «¿De qué partes se forma?», que se le pregunta a la IA; su respuesta llega en [parts].
+ *
+ * En una gramática, debajo de la del diccionario (entera o por partes) va la de la IA si ya está
+ * ([ItemExplanation.ai]), marcada «Según la IA» (pedido por Jorge el 2026-12-01).
  */
 @Composable
 fun ExplanationBody(
@@ -68,10 +76,40 @@ fun ExplanationBody(
             }
         }
         if (e.fromDictionary) {
-            Text("Del diccionario 한국어기초사전", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+            Text(
+                if (e.pieces) "Del diccionario 한국어기초사전, por partes" else "Del diccionario 한국어기초사전",
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+        e.ai?.let { ai ->
+            HorizontalDivider(Modifier.padding(vertical = 6.dp), color = scheme.outlineVariant)
+            ExplanationBody(ai)
         }
     }
 }
+
+/**
+ * Debajo de una gramática: «Explicar también con IA» ([onAskAi], cuando solo está la del diccionario) y
+ * «Buscar en internet», que abre Google con la gramática como la escribe tu libro (pedido por Jorge el
+ * 2026-12-01: muchas ya están explicadas con ejemplos en internet, aunque el diccionario no las tenga).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun GrammarActions(label: String, onAskAi: (() -> Unit)?, modifier: Modifier = Modifier) {
+    val uriHandler = LocalUriHandler.current
+    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        onAskAi?.let { AppTextButton(onClick = it, modifier = Modifier.testTag("explicacion_ia")) { Text("Explicar también con IA") } }
+        AppTextButton(
+            // Sin navegador (raro) no pasa nada.
+            onClick = { runCatching { uriHandler.openUri(WebSearch.grammarUrl(label)) } },
+            modifier = Modifier.testTag("explicacion_internet"),
+        ) { Text("Buscar en internet") }
+    }
+}
+
+/** ¿Se ofrece «Explicar también con IA»? Una gramática que el diccionario explica entera y sin la IA todavía. */
+fun canAskAi(e: ItemExplanation?): Boolean = e != null && e.fromDictionary && !e.pieces && e.ai == null
 
 /**
  * «Partes: …», el desglose de la IA. Si las partes no forman [form] letra por letra

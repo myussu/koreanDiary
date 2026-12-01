@@ -70,6 +70,12 @@ class FixedResponsesTest {
         assertTrue(explained.all { !it.structure.isNullOrBlank() })
         assertTrue(Prompts.explainItems("", "3A", 3, listOf("꿈꾸다" to false)).contains("\"p\": de qué partes se forma"))
         assertEquals(explained[0], ExplainParser.fromJson(ExplainParser.toJson(explained[0])))
+        // Con lo que dice el diccionario de la gramática (debajo del ítem), se siguen leyendo los ítems.
+        val grounded = Prompts.explainItems("", "3B", 3, listOf("하도 A/V-아서/어서" to true), mapOf("하도 A/V-아서/어서" to "하도: extremadamente"))
+        assertTrue(grounded.lines().contains("  Según el diccionario 한국어기초사전: 하도: extremadamente"))
+        assertTrue(grounded.contains("no la contradigas"))
+        assertEquals(listOf("하도 A/V-아서/어서"), ExplainParser.parse(FixedResponses.answer(grounded)).map { it.form })
+        assertFalse(Prompts.explainItems("", "3A", 3, listOf("-느라고" to true)).contains("no la contradigas"))
     }
 
     @Test

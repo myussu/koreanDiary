@@ -15,6 +15,7 @@ import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.ink.HandwritingRecognizer
 import com.jorge.koreandiary.kiwi.KiwiService
 import com.jorge.koreandiary.scene.SceneDrawings
+import com.jorge.koreandiary.ai.ClaudeClient
 import com.jorge.koreandiary.settings.*
 import kotlinx.coroutines.launch
 
@@ -137,7 +138,7 @@ internal fun DiarySettings(c: AppContainer, onBack: () -> Unit, onOpenDrawings: 
             Field("Límite diario de Gemini", draft.geminiDailyLimit.toString()) { it.toIntOrNull()?.let { n -> draft = draft.copy(geminiDailyLimit = n.coerceAtLeast(0)) } }
             Field("Límite diario de Azure", draft.azureDailyLimit.toString()) { it.toIntOrNull()?.let { n -> draft = draft.copy(azureDailyLimit = n.coerceAtLeast(0)) } }
             // Claude revisa con la clave de los dibujos (Escenas, más abajo).
-            Field("Modelo de Claude para revisar", draft.claudeTextModel) { draft = draft.copy(claudeTextModel = it) }
+            Field("Modelo de Claude para revisar y explicar", draft.claudeTextModel) { draft = draft.copy(claudeTextModel = it) }
             Choices("Cuánto piensa Claude", listOf("low" to "Poco", "medium" to "Medio", "high" to "Mucho"), draft.claudeEffort) { draft = draft.copy(claudeEffort = it) }
             Field("Límite diario de Claude", draft.claudeDailyLimit.toString()) { it.toIntOrNull()?.let { n -> draft = draft.copy(claudeDailyLimit = n.coerceAtLeast(0)) } }
             KeyFields(c, keys, listOf(SecretStore.GEMINI_KEY to "Gemini", SecretStore.AZURE_KEY to "Azure")) { message = it }
@@ -147,7 +148,7 @@ internal fun DiarySettings(c: AppContainer, onBack: () -> Unit, onOpenDrawings: 
                 "Quién explica palabras y gramática: tocar una palabra, «Más sobre esto», las tarjetas de sugerencias y las traducciones del repaso rápido. Conviene un modelo más fuerte que el de corregir: un desglose inventado desvía el estudio.",
                 style = MaterialTheme.typography.bodySmall,
             )
-            Choices("Explicar con", apis, draft.explainProvider) { draft = draft.copy(explainProvider = it) }
+            Choices("Explicar con", apis + (ProviderId.CLAUDE to "Claude"), draft.explainProvider) { draft = draft.copy(explainProvider = it) }
             Field("Modelo de Gemini para explicaciones", draft.explainModel) { draft = draft.copy(explainModel = it) }
             // Si pulsaste «Probar con …» porque el elegido falló, se dice y se puede volver (como en el celular).
             val override by c.explainOverride.collectAsState()
@@ -193,13 +194,17 @@ internal fun DiarySettings(c: AppContainer, onBack: () -> Unit, onOpenDrawings: 
 private fun explainingNow(c: AppContainer, s: AppSettings): String {
     val azureReady = c.isConfigured(ProviderId.AZURE)
     val geminiReady = c.isConfigured(ProviderId.GEMINI)
+    val claudeReady = c.isConfigured(ProviderId.CLAUDE)
+    val claudeName = s.claudeTextModel.trim().ifEmpty { ClaudeClient.DEFAULT_TEXT_MODEL }
     return when {
         s.explainProvider == ProviderId.AZURE && azureReady -> "Ahora explica Azure (despliegue «${s.azureDeployment}»). Cada consulta cuenta en su límite diario."
+        s.explainProvider == ProviderId.CLAUDE && claudeReady -> "Ahora explica Claude ($claudeName). Se paga por uso y cuenta en su límite diario."
         geminiReady -> "Ahora explica Gemini con ${s.explainModel.trim().ifEmpty { "gemini-3.8-flash" }}" +
-            (if (s.explainProvider == ProviderId.AZURE) " porque Azure no está configurado." else ".") +
+            (if (s.explainProvider == ProviderId.AZURE) " porque Azure no está configurado." else if (s.explainProvider == ProviderId.CLAUDE) " porque Claude no está configurado." else ".") +
             " Su capa gratis da menos consultas al día que el modelo de corregir."
         azureReady -> "Ahora explica Azure (despliegue «${s.azureDeployment}»): Gemini no está configurado."
-        else -> "Configura Gemini o Azure (sus claves están arriba) y pulsa «Guardar ajustes»."
+        claudeReady -> "Ahora explica Claude ($claudeName): Gemini no está configurado."
+        else -> "Configura Gemini, Claude o Azure (sus claves están arriba; la de Claude, en Escenas) y pulsa «Guardar ajustes»."
     }
 }
 

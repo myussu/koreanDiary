@@ -31,6 +31,7 @@ import com.jorge.koreandiary.dictionary.DictionaryLookup
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
 import com.jorge.koreandiary.dictionary.WordLookupResult
 import com.jorge.koreandiary.settings.ExplainChoice
+import com.jorge.koreandiary.ui.canAskAi
 import com.jorge.koreandiary.settings.ExplainOption
 import com.jorge.koreandiary.settings.ProviderId
 import com.jorge.koreandiary.ui.DrillState
@@ -96,10 +97,22 @@ sealed interface WorkbookLookup {
     data class Dict(val result: WordLookupResult, val sentence: String?) : WorkbookLookup
     /** No está en el diccionario: la explicó la IA (se marca). */
     data class Ai(val gloss: WordGloss, val sentence: String?) : WorkbookLookup
-    data class Explained(val label: String, val explanation: ItemExplanation) : WorkbookLookup
+    /**
+     * La explicación de una gramática o una palabra impresa. [aiLoading], [aiNote] y [retry]: lo de la IA, que
+     * va debajo de lo del diccionario; [askAi]: «Explicar también con IA».
+     */
+    data class Explained(
+        val label: String,
+        val explanation: ItemExplanation,
+        val isGrammar: Boolean = false,
+        val aiLoading: Boolean = false,
+        val aiNote: String? = null,
+        val retry: (() -> Unit)? = null,
+        val askAi: (() -> Unit)? = null,
+    ) : WorkbookLookup
     data class Breakdown(val result: SentenceBreakdown.Result) : WorkbookLookup
-    /** [retry]: si falló la IA, con «Reintentar» y «Probar con …». */
-    data class Failed(val message: String, val retry: (() -> Unit)? = null) : WorkbookLookup
+    /** [retry]: si falló la IA, con «Reintentar» y «Probar con …». [grammar]: con «Buscar en internet». */
+    data class Failed(val message: String, val grammar: String? = null, val retry: (() -> Unit)? = null) : WorkbookLookup
 }
 
 /** Las tarjetas para Anki de una página: qué se propone, qué está marcado y qué ya tiene Anki. */
@@ -521,7 +534,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 return@launch
             }
             val provider = c.explainProvider() ?: run {
-                show(WorkbookLookup.Failed("«$clean» no está en el diccionario. Para que la IA la explique, configura Gemini o Azure en Ajustes › IA."))
+                show(WorkbookLookup.Failed("«$clean» no está en el diccionario. Para que la IA la explique, configura Gemini, Claude o Azure en Ajustes › IA."))
                 return@launch
             }
             if (c.settings.usageToday(provider.first) >= c.settings.state.value.dailyLimit(provider.first)) {
@@ -545,43 +558,64 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
     /**
      * Una gramática o una palabra impresa: «Más sobre esto», como en el repaso. Primero el diccionario (cómo
      * se une, ejemplos que de verdad la usan, «Escuchar»); si no lo tiene, la explicación ya guardada; si
-     * tampoco, se pide a la IA una vez y queda guardada, marcada «Según la IA».
+     * tampoco, se pide a la IA una vez y queda guardada, marcada «Según la IA». Una gramática que el
+     * diccionario solo tiene por partes (하도 A/V-아서/어서) sale por partes y la IA explica debajo la entera;
+     * [withAi]: «Explicar también con IA» en una que el diccionario sí tiene (pedido por Jorge el 2026-12-01).
      */
-    fun explainItem(label: String, isGrammar: Boolean, meaning: String?) {
+    fun explainItem(label: String, isGrammar: Boolean, meaning: String?, withAi: Boolean = false) {
         val form = label.trim()
         if (form.isEmpty()) return
         lookupJob?.cancel()
         _state.update { it.copy(lookup = WorkbookLookup.Loading("Buscando «$form»…")) }
         lookupJob = viewModelScope.launch {
-            c.knownExplanation(form, isGrammar, meaning)?.let {
-                show(WorkbookLookup.Explained(form, it))
+            val known = c.knownExplanation(form, isGrammar, meaning)
+            val askAi = { explainItem(label, isGrammar, meaning, withAi = true) }
+            fun explained(e: ItemExplanation, aiLoading: Boolean = false, aiNote: String? = null, retry: Boolean = false) =
+                WorkbookLookup.Explained(
+                    form, e, isGrammar,
+                    aiLoading = aiLoading,
+                    aiNote = aiNote,
+                    retry = askAi.takeIf { retry },
+                    askAi = askAi.takeIf { isGrammar && canAskAi(e) && !aiLoading && aiNote == null },
+                )
+            if (known != null && !withAi && !c.needsAi(known)) {
+                show(explained(known))
                 return@launch
             }
+            // Con lo del diccionario a la vista, lo que pase con la IA va debajo; sin nada, en su lugar.
+            fun failed(message: String, retry: Boolean): WorkbookLookup =
+                if (known != null) explained(known, aiNote = message, retry = retry)
+                else WorkbookLookup.Failed(message, grammar = form.takeIf { isGrammar }, retry = askAi.takeIf { retry })
             val s = c.settings.state.value
             val provider = c.explainProvider() ?: run {
-                show(WorkbookLookup.Failed("El diccionario no tiene «$form». Para que la IA lo explique, configura Gemini o Azure en Ajustes › IA."))
+                show(
+                    failed(
+                        if (known != null) "Para que la IA también la explique, configura Gemini, Claude o Azure en Ajustes › IA."
+                        else "El diccionario no tiene «$form». Para que la IA lo explique, configura Gemini, Claude o Azure en Ajustes › IA.",
+                        retry = false,
+                    )
+                )
                 return@launch
             }
             if (c.settings.usageToday(provider.first) >= s.dailyLimit(provider.first)) {
-                show(WorkbookLookup.Failed("El diccionario no tiene «$form» y llegaste al límite diario de la IA."))
+                show(failed(if (known != null) "Llegaste al límite diario de la IA." else "El diccionario no tiene «$form» y llegaste al límite diario de la IA.", retry = false))
                 return@launch
             }
+            if (known != null) show(explained(known, aiLoading = true))
             try {
                 val asked = listOf(form to isGrammar)
-                val raw = provider.second.complete(CorrectionRequest(Prompts.explainItems(s.profile, s.level, s.standardLevel, asked)))
+                val raw = provider.second.complete(CorrectionRequest(c.explainPrompt(asked)))
                 c.settings.registerUse(provider.first)
                 c.explanations.putAll(ExplanationStore.match(asked, ExplainParser.parse(raw)))
-                val found = c.explanations.get(ExplanationStore.key(form, isGrammar))
-                show(
-                    if (found != null) WorkbookLookup.Explained(form, found)
-                    else WorkbookLookup.Failed("La IA no devolvió esta explicación.") { explainItem(label, isGrammar, meaning) }
-                )
+                val found = c.knownExplanation(form, isGrammar, meaning)
+                val gotAi = c.explanations.get(ExplanationStore.key(form, isGrammar)) != null
+                show(if (found != null && gotAi) explained(found) else failed("La IA no devolvió esta explicación.", retry = true))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ProviderException) {
-                show(WorkbookLookup.Failed(c.explainError(e, provider.first)) { explainItem(label, isGrammar, meaning) })
+                show(failed(c.explainError(e, provider.first), retry = true))
             } catch (e: Exception) {
-                show(WorkbookLookup.Failed(e.message ?: e.javaClass.simpleName) { explainItem(label, isGrammar, meaning) })
+                show(failed(e.message ?: e.javaClass.simpleName, retry = true))
             }
         }
     }

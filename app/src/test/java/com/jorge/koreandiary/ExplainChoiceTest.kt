@@ -37,4 +37,13 @@ class ExplainChoiceTest {
         assertEquals("Azure", azure.label)
         assertEquals("gemini-4-hydrogen", hydrogen.label)
     }
+
+    @Test
+    fun claudeTambienExplica() {
+        // Pedido por Jorge el 2026-12-01. Se paga por uso: va al final de «Probar con …», salvo que lo elijas.
+        val claude = ExplainOption(ProviderId.CLAUDE, "claude-opus-5-5")
+        assertEquals(listOf(hydrogen, azure, lite, claude), ExplainChoice.options(hydrogen, "gpt-mini", listOf("gemini-4-hydrogen", "gemini-3.5-flash-lite"), "claude-opus-5-5"))
+        assertEquals(listOf(claude, hydrogen), ExplainChoice.options(claude, null, listOf("gemini-4-hydrogen"), "claude-opus-5-5"))
+        assertEquals("Claude", claude.label)
+    }
 }

@@ -18,7 +18,10 @@ object DictionaryExplain {
     fun explain(dictionary: KoreanDictionary, label: String, isGrammar: Boolean, meaning: String? = null, analyzer: SentenceAnalyzer? = null): ItemExplanation? =
         if (isGrammar) explainGrammar(dictionary, label) else explainWord(dictionary, label, meaning, analyzer)
 
-    /** ¿Lo tiene el diccionario? Barato: no lee el detalle. */
+    /**
+     * ¿Lo tiene el diccionario entero? Barato: no lee el detalle. Una gramática que solo tiene por partes
+     * (하도 + -아서) no cuenta: esa también se le pide a la IA, que explica la entera.
+     */
     fun covers(dictionary: KoreanDictionary, label: String, isGrammar: Boolean): Boolean =
         if (isGrammar) grammarEntries(dictionary, label).isNotEmpty() else dictionary.isWord(label)
 
@@ -156,7 +159,7 @@ object DictionaryExplain {
 
     private fun explainGrammar(dictionary: KoreanDictionary, label: String): ItemExplanation? {
         val entries = grammarFamily(dictionary, label)
-        val main = entries.firstOrNull() ?: return null
+        val main = entries.firstOrNull() ?: return explainParts(dictionary, label)
         val details = entries.mapNotNull { e -> dictionary.detail(e)?.let { e to it } }
         val mainSenses = details.firstOrNull { it.first == main }?.second?.senses.orEmpty().filter { it.definition != null || it.lemma != null }
         val first = mainSenses.firstOrNull() ?: return null
@@ -166,17 +169,21 @@ object DictionaryExplain {
             val patterns = mainSenses.flatMap { it.patterns }.distinct().take(2)
             if (patterns.isNotEmpty()) add("Se usa con: " + patterns.joinToString(" · "))
         }.joinToString("\n").ifBlank { null }
-        // Ejemplos de todas sus formas (-을 수 있다 y -ㄹ 수 있다), solo los que de verdad la usan.
-        val examples = details.flatMap { (e, d) ->
+        // Ejemplos de todas sus formas (-을 수 있다 y -ㄹ 수 있다), solo los que de verdad la usan, de cada
+        // sentido por turno: si tu libro la usa en el segundo (-(으)ㄹ까 봐: por miedo a que…), también sale.
+        val bySense = details.flatMap { (e, d) ->
             val expression = e.pos == "품사 없음"
-            d.senses.flatMap { it.examples }.map { it.trim() }.filter { ex ->
-                when {
-                    !e.grammar -> ex.contains(e.form) // 때문: va suelto, después de un espacio
-                    !GrammarMatch.locatable(e.form) -> true
-                    else -> GrammarMatch.find(ex, e.form, expression) != null
-                }
+            d.senses.map { sense ->
+                sense.examples.map { it.trim() }.filter { ex ->
+                    when {
+                        !e.grammar -> ex.contains(e.form) // 때문: va suelto, después de un espacio
+                        !GrammarMatch.locatable(e.form) -> true
+                        else -> GrammarMatch.find(ex, e.form, expression) != null
+                    }
+                }.sortedBy { if (POLITE.containsMatchIn(it)) 0 else 1 }
             }
-        }.distinct().sortedBy { if (POLITE.containsMatchIn(it)) 0 else 1 }.take(MAX_EXAMPLES).map { ExampleSentence(it, null) }
+        }
+        val examples = roundRobin(bySense, MAX_EXAMPLES).sortedBy { if (POLITE.containsMatchIn(it)) 0 else 1 }.map { ExampleSentence(it, null) }
         return ItemExplanation(
             form = main.form,
             meaning = definition,
@@ -239,7 +246,7 @@ object DictionaryExplain {
      * «-(으)ㄹ 수 있다» → «-을 수 있다», «-ㄹ 수 있다»; «-아/어서» → «-어서», «-아서»; «N이랑» → «이랑».
      */
     fun grammarCandidates(label: String): List<String> {
-        val clean = label.replace(BRACKETS, "").replace(NOTES, "").replace(DIGITS, "").replace(PUNCTUATION, "").replace('~', '-').trim()
+        val clean = normalized(label)
         var forms = clean.split(',', '|').map { it.trim() }.filter { it.isNotEmpty() }.map { v ->
             v.replace(LEADING_TAG, "-").replace(LEADING_NOUN, "").replace(INNER_TAG, " ").replace(Regex("\\s+"), " ").trim()
         }
@@ -253,11 +260,205 @@ object DictionaryExplain {
             val (a, b) = m.destructured
             listOf(f.replaceRange(m.range, b), f.replaceRange(m.range, a))
         }
+        // Lo que el libro escribe conjugado y el diccionario en su forma: -(으)ㄹ까 봐 → -을까 보다,
+        // -고 나서 → -고 나다, 에 비해서 → 에 비하여, -았/었으면 좋겠다 → -으면 좋겠다.
+        forms = forms.flatMap { f -> listOf(f) + dictionaryForms(f) }
         // «-기 때문에» está como «-기 때문» (y «N 때문에», como el sustantivo 때문); «-은 대신에», con el 에.
         forms = forms.flatMap { f -> if (f.removePrefix("-").length >= 3 && f.endsWith("에")) listOf(f, f.dropLast(1)) else listOf(f) }
         // Con y sin guion: las terminaciones lo llevan (-느라고), las partículas no (이랑).
         forms = forms.flatMap { f -> listOf(f, if (f.startsWith("-")) f.removePrefix("-") else "-$f") }
-        return forms.map { it.trim() }.filter { f -> f.any { Hangul.isSyllable(it) } }.distinct().take(16)
+        return forms.map { it.trim() }.filter { f -> f.any { Hangul.isSyllable(it) } }.distinct().take(24)
+    }
+
+    /** Sin corchetes, notas, números ni puntuación; «아서/어서» como «아/어서»; sin el «N은/는» de delante. */
+    private fun normalized(label: String): String =
+        collapseSlashes(label.replace(BRACKETS, "").replace(NOTES, "").replace(DIGITS, "").replace(PUNCTUATION, "").replace('~', '-').trim())
+            .replace(NOUN_PHRASE, "")
+            .trim()
+
+    /** «아서/어서» → «아/어서»: dos formas enteras que solo cambian en la primera sílaba. */
+    private fun collapseSlashes(text: String): String = FULL_SLASH.replace(text) { m ->
+        val a = m.groupValues[1]
+        val b = m.groupValues[2]
+        var k = 0
+        while (k < minOf(a.length, b.length) - 1 && a[a.length - 1 - k] == b[b.length - 1 - k]) k++
+        if (k >= 1 && a.length - k == 1 && b.length - k == 1) "${a.first()}/${b.first()}${a.takeLast(k)}" else m.value
+    }
+
+    /** Las formas de diccionario de una forma conjugada al final, y -었으면 sin el pasado (-으면 좋겠다). */
+    private fun dictionaryForms(f: String): List<String> {
+        val out = mutableListOf<String>()
+        val words = f.split(' ')
+        if (words.size > 1) {
+            val head = words.dropLast(1).joinToString(" ")
+            val last = words.last()
+            AUXILIARY[last]?.let { out += "$head $it" }
+            for (suffix in listOf("해서", "해")) {
+                if (last.endsWith(suffix) && last.length > suffix.length) {
+                    out += "$head ${last.removeSuffix(suffix)}하여"
+                    out += "$head ${last.removeSuffix(suffix)}하다"
+                    break
+                }
+            }
+        }
+        if (PAST.containsMatchIn(f)) out += f.replaceFirst(PAST, "-으")
+        return out
+    }
+
+    // ---------------------------------------------------------------- por partes
+
+    /**
+     * Una gramática que el libro escribe junto con palabras y el diccionario tiene por separado (pedido por
+     * Jorge el 2026-12-01, con «하도 A/V-아서/어서»): las palabras de delante (하도), la terminación (-아서) y
+     * las de después (것이다, 모르다). Solo si cada palabra tiene una sola entrada posible: con varias
+     * (점: punto, lunar…) el diccionario no sabe cuál es y explica la IA. Después de una terminación que
+     * modifica (-은 후, -다는 것) va un sustantivo: 후 «después» y no 후 «¡fu!»; si no, una palabra que se lee
+     * de dos formas (위해: 危害 o 위하다) tampoco sirve.
+     */
+    private class Parts(val words: List<DictEntry>, val core: List<DictEntry>, val rest: List<DictEntry>)
+
+    private fun parts(dictionary: KoreanDictionary, label: String): Parts? {
+        val clean = normalized(label)
+        val marker = MARKER.find(clean) ?: return null
+        val before = clean.substring(0, marker.range.first).trim().split(SPACES).filter { w -> w.any { Hangul.isSyllable(it) } }
+        val tokens = clean.substring(marker.range.last + 1).trim().split(SPACES).filter { it.isNotEmpty() }
+        if (tokens.isEmpty() || (before.isEmpty() && tokens.size == 1)) return null
+        val core = grammarFamily(dictionary, "-" + tokens.first().removePrefix("-")).takeIf { it.isNotEmpty() } ?: return null
+        val words = before.map { w -> leadingWord(dictionary, w) ?: return null }
+        val noun = core.all { modifies(it.form) }
+        val rest = tokens.drop(1).map { t -> trailingWord(dictionary, t.removeSuffix("이다").ifEmpty { t }, noun) ?: return null }
+        return Parts(words, core, rest)
+    }
+
+    /** -은, -는, -을, -ㄹ, -다는, -던: terminan en ㄴ o ㄹ (o 던) y modifican al sustantivo que sigue. */
+    private fun modifies(form: String): Boolean =
+        form.last() in "ㄴㄹ" || Hangul.finalOf(form) == "ㄴ" || Hangul.finalOf(form) == "ㄹ" || form.endsWith("던")
+
+    /** Después de la terminación: un sustantivo si ella modifica ([noun]); si no, la única lectura posible. */
+    private fun trailingWord(dictionary: KoreanDictionary, written: String, noun: Boolean): DictEntry? {
+        val direct = dictionary.entries(written).filter { !it.grammar }
+        if (noun) return direct.filter { it.pos.endsWith("명사") }.distinctBy { it.id }.singleOrNull()
+        val base = runCatching { dictionary.baseForms(written) }.getOrDefault(emptyList()).filter { !it.grammar }
+        return (direct + base).distinctBy { it.id }.singleOrNull()
+    }
+
+    /** La palabra si el diccionario tiene una sola que encaje (delante de una terminación, el adverbio si hay varias). */
+    private fun leadingWord(dictionary: KoreanDictionary, written: String): DictEntry? {
+        val direct = dictionary.entries(written).filter { !it.grammar }
+        val found = direct.ifEmpty { runCatching { dictionary.baseForms(written) }.getOrDefault(emptyList()).filter { !it.grammar } }
+        val adverbs = found.filter { it.pos == "부사" }
+        return (if (found.size > 1 && adverbs.size == 1) adverbs else found).distinctBy { it.id }.singleOrNull()
+    }
+
+    private fun explainParts(dictionary: KoreanDictionary, label: String): ItemExplanation? {
+        val p = parts(dictionary, label) ?: return null
+        val coreForms = p.core.map { it.form }.distinct()
+        val coreDetails = p.core.mapNotNull { e -> dictionary.detail(e)?.let { e to it } }
+        val coreSenses = coreDetails.firstOrNull()?.second?.senses.orEmpty().filter { it.definition != null || it.lemma != null }
+        if (coreSenses.isEmpty()) return null
+        fun line(e: DictEntry): String? = wordSenses(dictionary, e)?.let { "${e.form}: $it" }
+        val coreName = coreForms.joinToString("/")
+        val coreLine = "$coreName: " + coreSenses.take(3).mapIndexed { i, s ->
+            (if (coreSenses.size > 1) "${i + 1}) " else "") + (s.definition?.let(::cleanDefinition) ?: s.lemma?.let(::lemmaText).orEmpty())
+        }.joinToString(" ")
+        val usage = (listOf("Tu libro la escribe junta; el diccionario la tiene por partes:") +
+            p.words.mapNotNull(::line) + coreLine + p.rest.mapNotNull(::line)).joinToString("\n")
+        // Solo ejemplos con la gramática entera (하도 바빠서): de la palabra que traen la terminación o de la
+        // terminación que traen la palabra. Si no hay, ninguno: los de la IA, que va debajo, sí la usan.
+        fun usesCore(ex: String) = coreForms.any { f -> runCatching { GrammarMatch.find(ex, f) != null }.getOrDefault(false) }
+        // Adverbios y sustantivos van tal cual (하도, 것); un verbo cambia (모르다 → 몰라요) y no se exige.
+        val before = p.words.filter { it.pos == "부사" || it.pos.endsWith("명사") }.map { it.form }
+        // El sustantivo de después, justo después de la terminación: «씻은 후», no «십분 후에». La palabra de antes
+        // es un verbo conjugado: ni una del diccionario ni un sustantivo con su partícula (드라마는 뒤에).
+        val after = p.rest.filter { it.pos.endsWith("명사") }.map { it.form }
+        fun nounWithParticle(word: String) = PARTICLES.any { particle ->
+            val stem = word.removeSuffix(particle)
+            // 먹은: 먹 también es un sustantivo (tinta china), pero 먹다 es un verbo.
+            stem.isNotEmpty() && stem != word && dictionary.entries(stem).any { it.pos.endsWith("명사") } &&
+                dictionary.entries(stem + "다").none { it.pos == "동사" || it.pos == "형용사" }
+        }
+        fun rightAfter(ex: String, noun: String) = Regex("""(\S+)\s+""" + Regex.escape(noun)).findAll(ex).any { m ->
+            val word = m.groupValues[1]
+            dictionary.entries(word).none { !it.grammar } && !nounWithParticle(word) && coreForms.any { f ->
+                // Al final de la palabra (씻은, 그친), no en medio (그런지: la ㄴ de 런).
+                val tail = f.trimStart('-')
+                if (tail.length == 1 && Hangul.isJamo(tail[0])) Hangul.finalOf(word)?.let(Hangul::compat) == Hangul.compat(tail)
+                else word.endsWith(tail)
+            }
+        }
+        fun usesAll(ex: String) = before.all { ex.contains(it) } && usesCore(ex) && after.all { rightAfter(ex, it) }
+        val examples = (p.words + p.core + p.rest).flatMap { e -> dictionary.detail(e)?.senses.orEmpty().flatMap { it.examples } }
+            .map { it.trim() }.filter(::usesAll).distinct()
+            .sortedBy { if (POLITE.containsMatchIn(it)) 0 else 1 }
+            .take(MAX_EXAMPLES).map { ExampleSentence(it, null) }
+        return ItemExplanation(
+            form = (p.words.map { it.form } + coreForms.first() + p.rest.map { it.form }).joinToString(" "),
+            meaning = (p.words.map { w -> gloss(dictionary, w)?.let { "${w.form} ($it)" } ?: w.form } + coreName +
+                p.rest.map { w -> gloss(dictionary, w)?.let { "${w.form} ($it)" } ?: w.form }).joinToString(" + "),
+            usage = usage,
+            conjugation = attachNote(coreForms),
+            examples = examples,
+            structure = null,
+            fromDictionary = true,
+            pieces = true,
+        )
+    }
+
+    /**
+     * Lo que dice el diccionario de una gramática que se le pide a la IA, para que explique sobre eso y no
+     * desde cero (pedido por Jorge el 2026-12-01): la entrada entera si la tiene; si no, sus partes, solo si
+     * son seguras ([parts]: 하도 «extremadamente…» + -아서 «causa o fundamento…»). Con partes dudosas, nada:
+     * la IA explica sola, como antes (en -ㄴ/는다고 하다, el -는다고 del diccionario es el de «para…», no el
+     * de «dice que»). Null si no hay nada seguro.
+     */
+    fun references(dictionary: KoreanDictionary, label: String): String? {
+        grammarLine(dictionary, grammarFamily(dictionary, label))?.let { return it }
+        val p = parts(dictionary, label) ?: return null
+        val lines = p.words.mapNotNull { wordLine(dictionary, it) } + listOfNotNull(grammarLine(dictionary, p.core)) +
+            p.rest.mapNotNull { wordLine(dictionary, it) }
+        return lines.joinToString(" · ").ifEmpty { null }
+    }
+
+    private fun wordLine(dictionary: KoreanDictionary, e: DictEntry): String? = wordSenses(dictionary, e)?.let { "${e.form}: $it" }
+
+    /**
+     * Los dos primeros sentidos de una palabra, con su traducción y su definición: «1) atrás. Lugar… 2) después,
+     * luego. Tiempo…» (en -은 뒤 importa el segundo). Null si no tiene.
+     */
+    private fun wordSenses(dictionary: KoreanDictionary, e: DictEntry): String? {
+        val senses = dictionary.detail(e)?.senses.orEmpty().filter { it.lemma != null || it.definition != null }.take(2)
+        if (senses.isEmpty()) return null
+        return senses.mapIndexed { i, s ->
+            (if (senses.size > 1) "${i + 1}) " else "") +
+                listOfNotNull(s.lemma?.let(::lemmaText), s.definition?.let(::cleanDefinition)).distinct().joinToString(". ")
+        }.joinToString(" ")
+    }
+
+    /** Lo que significa una palabra en pocas: las traducciones de sus dos primeros sentidos (뒤: atrás, después, luego). */
+    private fun gloss(dictionary: KoreanDictionary, e: DictEntry): String? {
+        val senses = dictionary.detail(e)?.senses.orEmpty().filter { it.lemma != null || it.definition != null }
+        val words = senses.take(2).mapNotNull { it.lemma?.let(::lemmaText) }
+            .flatMap { it.split(',') }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        return words.take(4).joinToString(", ").ifEmpty { senses.firstOrNull()?.definition?.let(::cleanDefinition)?.let { shorten(it, 40) } }
+    }
+
+    /** De cada lista por turno, sin repetir, hasta [max]. */
+    private fun roundRobin(lists: List<List<String>>, max: Int): List<String> {
+        val out = LinkedHashSet<String>()
+        var i = 0
+        while (out.size < max && lists.any { it.size > i }) {
+            for (l in lists) if (out.size < max) l.getOrNull(i)?.let { out += it }
+            i++
+        }
+        return out.toList()
+    }
+
+    /** «-어서/-아서: 1) … 2) …»: las definiciones de una gramática del diccionario, o null si no hay. */
+    private fun grammarLine(dictionary: KoreanDictionary, family: List<DictEntry>): String? {
+        val senses = family.firstOrNull()?.let { dictionary.detail(it) }?.senses.orEmpty().filter { it.definition != null }
+        if (senses.isEmpty()) return null
+        return family.map { it.form }.distinct().joinToString("/") + ": " +
+            senses.take(3).mapIndexed { i, s -> (if (senses.size > 1) "${i + 1}) " else "") + cleanDefinition(s.definition!!) }.joinToString(" ")
     }
 
     /**
@@ -359,5 +560,18 @@ object DictionaryExplain {
     )
     private val OPTIONAL = listOf("(으)" to listOf("으", ""), "(이)" to listOf("이", ""), "(느)" to listOf("느", ""), "(스)" to listOf("스", ""), "(아)" to listOf("아", ""))
     private val SLASH = Regex("""([가-힣ㄱ-ㅎ])/([가-힣ㄱ-ㅎ])""")
+    /** Dos formas enteras separadas por una barra: «아서/어서», «아도/어도». */
+    private val FULL_SLASH = Regex("""([가-힣ㄱ-ㅎ]{2,})/([가-힣ㄱ-ㅎ]{2,})""")
+    /** «N은/는 » delante de una marca de verbo o adjetivo: el tema de la oración, no la gramática. */
+    private val NOUN_PHRASE = Regex("""^\s*N\s*[가-힣]{1,2}(?:/[가-힣]{1,2})?\s+(?=(?:A/V|V/A|A|V)\s*-)""")
+    /** Donde empieza la terminación: «A/V-», «V-», «A-». */
+    private val MARKER = Regex("""(?:A/V|V/A|A|V)\s*-""")
+    private val SPACES = Regex("""\s+""")
+    /** -았으면, -었으면, -였으면: el diccionario las trae sin el pasado (-으면 좋겠다). */
+    private val PAST = Regex("""^-[았었였]으""")
+    /** Partículas que se pegan a un sustantivo: «드라마는» no es un verbo con -는. */
+    private val PARTICLES = listOf("은", "는", "이", "가", "을", "를", "의", "도", "만", "에", "와", "과", "로", "으로", "에서", "부터", "까지")
+    /** Verbos auxiliares que el libro escribe conjugados. */
+    private val AUXILIARY = mapOf("봐" to "보다", "봐요" to "보다", "나서" to "나다", "나면" to "나다")
     private val PUNCTUATION = Regex("""[?!.…]""")
 }

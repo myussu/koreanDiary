@@ -264,9 +264,16 @@ object Prompts {
     /**
      * Significado y ejemplos naturales de las sugerencias del diario, todas en una llamada:
      * al tocar la primera se piden las de la página y quedan guardadas para siempre.
-     * [items]: forma y si es gramática.
+     * [items]: forma y si es gramática. [references]: lo que dice el 한국어기초사전 de una gramática (entera o
+     * sus partes), para que la IA explique sobre eso y no lo contradiga (pedido por Jorge el 2026-12-01).
      */
-    fun explainItems(profile: String, level: String, standardLevel: Int, items: List<Pair<String, Boolean>>): String = buildString {
+    fun explainItems(
+        profile: String,
+        level: String,
+        standardLevel: Int,
+        items: List<Pair<String, Boolean>>,
+        references: Map<String, String> = emptyMap(),
+    ): String = buildString {
         appendLine("Eres profesor de coreano. Un estudiante hispanohablante de nivel $level (≈ nivel $standardLevel de 6 del 국제 통용 한국어 표준 교육과정) escribe su diario a mano y la app le sugirió estas palabras y gramáticas. Explica cada una y muestra cómo la usaría un coreano en la vida diaria. Responde SOLO con un objeto JSON válido, sin texto extra ni bloques de código.")
         appendLine(SPANISH)
         if (profile.isNotBlank()) {
@@ -275,7 +282,14 @@ object Prompts {
         }
         appendLine()
         appendLine("ÍTEMS:")
-        items.forEach { (form, isGrammar) -> appendLine("- $form (${if (isGrammar) "gramática" else "palabra"})") }
+        items.forEach { (form, isGrammar) ->
+            appendLine("- $form (${if (isGrammar) "gramática" else "palabra"})")
+            references[form]?.let { appendLine("  Según el diccionario 한국어기초사전: $it") }
+        }
+        if (items.any { references[it.first] != null }) {
+            appendLine()
+            appendLine("Donde dice «Según el diccionario 한국어기초사전», tu explicación tiene que coincidir con eso: complétala, no la contradigas. Si la gramática junta palabras y una terminación (하도 + -아서), di en \"p\" qué aporta cada parte.")
+        }
         appendLine()
         appendLine(
             """

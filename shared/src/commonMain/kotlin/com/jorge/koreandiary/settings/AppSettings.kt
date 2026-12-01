@@ -41,9 +41,10 @@ data class AppSettings(
     val azureEffort: String = "low",
     val azureDailyLimit: Int = 30,
     /**
-     * Quién explica palabras y gramática (desgloses, «Más sobre esto», tocar una palabra): Azure o
-     * Gemini con [explainModel], más fuertes que el modelo de corregir porque un desglose inventado
-     * desvía el estudio (pedido por Jorge el 2026-11-20). Si Azure no está configurado, Gemini.
+     * Quién explica palabras y gramática (desgloses, «Más sobre esto», tocar una palabra): Azure,
+     * Gemini con [explainModel] o Claude (con [claudeTextModel], desde el 2026-12-01), más fuertes que
+     * el modelo de corregir porque un desglose inventado desvía el estudio (pedido por Jorge el
+     * 2026-11-20). Si el elegido no está configurado, Gemini.
      */
     val explainProvider: String = ProviderId.AZURE,
     /** Modelo de Gemini para las explicaciones. */
