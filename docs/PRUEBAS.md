@@ -291,6 +291,13 @@ En Ajustes › IA, «Usar respuestas fijas de prueba» hace lo mismo que la vers
 - [ ] Repaso rápido: responder en el recuadro con el lápiz o el ratón y «Comprobar» (Windows lee la letra; hace falta «Escritura a mano» del idioma coreano), o con «Teclado». La rueda del ratón sobre el recuadro no mueve lo escrito. «Escuchar» usa la voz coreana de Windows; si no está instalada, lo dice.
 - [ ] «Prueba de vocabulario» hasta «Listo»; cerrar la app y abrirla: «Tu nivel» sigue mostrando el resultado.
 - [ ] Ajustes: los grupos General, Escritura, IA y Escenas en una página; «Guardar ajustes».
+- [ ] Actualizaciones (`DesktopUpdaterTest` prueba el script de verdad): para el camino entero, arma dos versiones
+  (`GITHUB_RUN_NUMBER=900` y `=901` antes de `:desktopApp:createDistributable`), comprime la 901 como
+  `KoreanDiary-windows.zip` (con la carpeta `KoreanDiary` adentro) junto a un `version.json` con su SHA-256, y abre la 900 con
+  `$env:JAVA_TOOL_OPTIONS = "-Dkoreandiary.dataDir=C:\otra\carpeta -Dkoreandiary.updateUrl=file:///…/version.json"`. El inicio
+  dice «Hay una versión nueva» y «Actualizar y reiniciar» la cierra y la vuelve a abrir como 901 (Ajustes › Actualizaciones
+  dice «Esta versión: 1.0.901»). Con `-Dkoreandiary.autoUpdate=true` lo hace sin tocar el botón; `update\actualizar.log`
+  termina en «Actualizada.». Probado así el 2026-12-01.
 
 ### Sincronización con Drive (solo con la cuenta de Jorge)
 

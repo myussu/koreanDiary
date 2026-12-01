@@ -200,6 +200,7 @@ object Features {
                 desktop("«Importar copia del celular…»: trae el .zip exportado en el celular. Si la PC ya tenía páginas, pide confirmación y guarda lo anterior."),
                 desktop("Ajustes en una sola página, con los grupos del celular: General (nivel, niveles de gramática, perfil, mascota), Escritura (lápiz y «Descargar analizador»), IA (con qué revisar y explicar, modelos y claves de esta PC) y Escenas. «Guardar ajustes» los aplica."),
                 desktop("Tema claro u oscuro según el de Windows."),
+                desktop("Se actualiza sola: al abrirla (y cada 6 horas) busca una versión nueva y «Actualizar y reiniciar» la baja, cierra guardando y la vuelve a abrir. En Ajustes, «Actualizaciones» › «Buscar actualización»."),
             ),
         ),
     )

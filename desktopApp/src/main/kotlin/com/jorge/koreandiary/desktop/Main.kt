@@ -15,13 +15,26 @@ import java.io.File
 fun main() = application {
     val state = rememberWindowState(width = 1200.dp, height = 820.dp)
     var closing by remember { mutableStateOf(false) }
+    // La versión nueva ya bajada y comprobada: se instala cuando la app termina de cerrarse.
+    var install by remember { mutableStateOf<File?>(null) }
     Window(onCloseRequest = { closing = true }, title = "Korean Diary", state = state) {
         LaunchedEffect(window) {
             withFrameNanos { }
             com.jorge.koreandiary.ink.WindowsPen.attach(window)
         }
         KoreanDiaryTheme(dark = isSystemInDarkTheme()) {
-            DiaryApp(closing = closing, onClosed = ::exitApplication, chooseZip = { chooseZip(window) })
+            DiaryApp(
+                closing = closing,
+                onClosed = {
+                    install?.let { DesktopUpdater.launchInstaller(it) }
+                    exitApplication()
+                },
+                onInstall = { zip ->
+                    install = zip
+                    closing = true
+                },
+                chooseZip = { chooseZip(window) },
+            )
         }
     }
 }

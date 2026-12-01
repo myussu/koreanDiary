@@ -2,7 +2,9 @@ name: Escritorio
 
 # Versión de escritorio para Windows. Corre los tests de :shared en Windows, arma la app con su
 # propia JRE (no hace falta instalar Java) y la publica en el release "escritorio", aparte del
-# release "latest" del APK. Se publica desde cualquier rama: es para probar.
+# release "latest" del APK. Se publica solo desde main: desde la 1.0 con DesktopUpdater, la app de
+# Windows se actualiza sola desde este release (como el celular con "latest"). Las demás ramas dejan
+# el ZIP como artefacto.
 on:
   push:
     paths:
@@ -61,13 +63,34 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path desktopApp/build/compose/binaries/main/app/KoreanDiary -DestinationPath KoreanDiary-windows.zip
 
+      # Lo que lee la app para saber si hay una versión nueva y comprobar el ZIP bajado (sin BOM: org.json no lo acepta).
+      - name: version.json
+        shell: pwsh
+        env:
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          $sha = (Get-FileHash KoreanDiary-windows.zip -Algorithm SHA256).Hash.ToLower()
+          $info = [ordered]@{
+            versionCode = [int]$env:GITHUB_RUN_NUMBER
+            versionName = "1.0.$env:GITHUB_RUN_NUMBER"
+            commit = "$env:GITHUB_SHA"
+            sha256 = $sha
+            zip = "KoreanDiary-windows.zip"
+            size = (Get-Item KoreanDiary-windows.zip).Length
+            notes = "$env:COMMIT_MSG"
+          }
+          [IO.File]::WriteAllText("version.json", ($info | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+          Get-Content version.json
+
       - uses: actions/upload-artifact@v7
         with:
           name: koreandiary-windows-${{ github.run_number }}
-          path: KoreanDiary-windows.zip
+          path: |
+            KoreanDiary-windows.zip
+            version.json
 
       - name: Publicar release "escritorio"
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
@@ -78,7 +101,7 @@ jobs:
           shopt -s nullglob
           screens=(desktopApp/build/screens/*.png)
           gh release delete escritorio --yes --cleanup-tag || true
-          gh release create escritorio KoreanDiary-windows.zip "${screens[@]}" \
+          gh release create escritorio KoreanDiary-windows.zip version.json "${screens[@]}" \
             --prerelease \
             --target "$GITHUB_SHA" \
             --title "Escritorio 1.0.${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})" \

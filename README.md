@@ -16,7 +16,9 @@ Desde la versión 0.1.4 la app se actualiza sola: al abrirla consulta `version.j
 
 ## Diario, Escenas y Estudio en Windows
 
-Descomprime **KoreanDiary-windows.zip** completo y abre **KoreanDiary.exe** dentro de la carpeta **KoreanDiary**. El programa incluye Java. Tus páginas se guardan en `%APPDATA%\KoreanDiary`, por lo que puedes reemplazar la carpeta del programa al recibir otro ZIP.
+Descomprime **KoreanDiary-windows.zip** completo y abre **KoreanDiary.exe** dentro de la carpeta **KoreanDiary**. El programa incluye Java. Tus páginas se guardan en `%APPDATA%\KoreanDiary`, aparte del programa.
+
+Después se actualiza sola (desde la versión que trae este aviso; la primera vez hay que bajar el ZIP a mano): al abrirla, y cada 6 horas mientras está abierta, consulta `version.json` del release `escritorio`. Si hay una compilación más nueva, el inicio muestra «Hay una versión nueva» con **Actualizar y reiniciar**, que la baja, comprueba su SHA-256, cierra la app guardando el diario, reemplaza los archivos del programa y la vuelve a abrir. También está en **Ajustes → Actualizaciones → Buscar actualización**. Tus datos no se tocan, y lo que hayas puesto en la carpeta del programa tampoco.
 
 En **Nueva página** o **Escenas → Nueva escena** puedes escribir con el lápiz, el ratón o **Teclado**. Para que Windows lea tu letra, activa **Escritura a mano** en las opciones del idioma coreano. **Ajustes** permite elegir el proveedor de corrección y descargar el analizador Kiwi. Con **Compartir con un chat** puedes copiar la consulta y pegar la respuesta sin configurar una clave.
 
