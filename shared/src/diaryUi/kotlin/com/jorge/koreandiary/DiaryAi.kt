@@ -57,8 +57,8 @@ interface DiaryAi {
     /**
      * Para explicar palabras y gramática (desgloses, «Más sobre esto», tocar una palabra, las tarjetas
      * de sugerencias): un modelo más fuerte que el de corregir, porque un desglose inventado desvía el
-     * estudio (Ajustes › IA › Explicaciones). Azure si lo elegiste y está configurado; si no, Gemini
-     * con el modelo de explicaciones; si Gemini tampoco está, Azure. Sin ninguno, null.
+     * estudio (Ajustes › IA › Explicaciones). Azure o Claude si lo elegiste y está configurado; si no,
+     * Gemini con el modelo de explicaciones; si Gemini tampoco está, Azure y luego Claude. Sin ninguno, null.
      */
     fun explainProvider(): Pair<String, CorrectionProvider>? {
         val o = currentExplainOption() ?: return null
@@ -80,13 +80,20 @@ interface DiaryAi {
     private fun preferredExplainOption(): ExplainOption? {
         val s = settings.state.value
         val azureReady = isConfigured(ProviderId.AZURE)
+        val claudeReady = isConfigured(ProviderId.CLAUDE)
+        val claude = ExplainOption(ProviderId.CLAUDE, claudeTextModel())
         return when {
             s.explainProvider == ProviderId.AZURE && azureReady -> ExplainOption(ProviderId.AZURE, s.azureDeployment)
+            s.explainProvider == ProviderId.CLAUDE && claudeReady -> claude
             isConfigured(ProviderId.GEMINI) -> ExplainOption(ProviderId.GEMINI, s.explainModel)
             azureReady -> ExplainOption(ProviderId.AZURE, s.azureDeployment)
+            claudeReady -> claude
             else -> null
         }
     }
+
+    /** El modelo de Claude para revisar y explicar (Ajustes › IA › Claude). */
+    fun claudeTextModel(): String = settings.state.value.claudeTextModel.trim().ifEmpty { ClaudeClient.DEFAULT_TEXT_MODEL }
 
     /** Los modelos registrados con los que se puede explicar, el elegido primero. */
     fun explainOptions(): List<ExplainOption> {
@@ -95,6 +102,7 @@ interface DiaryAi {
             preferred = preferredExplainOption(),
             azureDeployment = s.azureDeployment.takeIf { isConfigured(ProviderId.AZURE) },
             geminiModels = if (isConfigured(ProviderId.GEMINI)) listOf(s.explainModel, s.geminiModel, s.listenScriptModel) else emptyList(),
+            claudeModel = claudeTextModel().takeIf { isConfigured(ProviderId.CLAUDE) },
         )
     }
 
@@ -115,10 +123,31 @@ interface DiaryAi {
     /**
      * «Más sobre esto» y las tarjetas de sugerencias: primero el 한국어기초사전, sin IA; si no lo
      * tiene, la explicación de la IA ya guardada. Null: hay que preguntarle a la IA. [meaning] (lo
-     * que dice tu lista) elige el homónimo y el sentido que estudias.
+     * que dice tu lista) elige el homónimo y el sentido que estudias. En una gramática van las dos (pedido
+     * por Jorge el 2026-12-01): la del diccionario (entera o por partes) y, debajo, la de la IA si ya está.
      */
-    suspend fun knownExplanation(label: String, isGrammar: Boolean, meaning: String? = null): ItemExplanation? =
-        dictionaryExplanation(label, isGrammar, meaning) ?: explanations.get(ExplanationStore.key(label, isGrammar))
+    suspend fun knownExplanation(label: String, isGrammar: Boolean, meaning: String? = null): ItemExplanation? {
+        val dict = dictionaryExplanation(label, isGrammar, meaning)
+        val stored = explanations.get(ExplanationStore.key(label, isGrammar))
+        return if (dict != null && isGrammar && stored != null) dict.copy(ai = stored) else dict ?: stored
+    }
+
+    /** ¿Hay que pedirle a la IA? Si no hay nada, o si de la gramática el diccionario solo tiene las partes. */
+    fun needsAi(known: ItemExplanation?): Boolean = known == null || known.awaitsAi
+
+    /**
+     * El pedido de explicaciones a la IA, con lo que dice el diccionario de cada gramática (entera o sus
+     * partes) para que explique sobre eso y no desde cero.
+     */
+    suspend fun explainPrompt(items: List<Pair<String, Boolean>>): String {
+        val s = settings.state.value
+        val references = withContext(Dispatchers.Default) {
+            items.filter { it.second }.mapNotNull { (form, _) ->
+                runCatching { DictionaryExplain.references(dictionary, form) }.getOrNull()?.let { form to it }
+            }.toMap()
+        }
+        return Prompts.explainItems(s.profile, s.level, s.standardLevel, items, references)
+    }
 
     /** ¿El diccionario tiene esta palabra o gramática? Sin leer el detalle: para no pedírsela a la IA. */
     suspend fun dictionaryCovers(label: String, isGrammar: Boolean): Boolean =
@@ -154,7 +183,7 @@ interface DiaryAi {
      * desglosa: la IA con el modelo de las explicaciones. Devuelve las partes, o null y por qué.
      */
     suspend fun askParts(word: String, sentence: String): Pair<String?, String?> {
-        val provider = explainProvider() ?: return null to "Para pedir las partes, configura Gemini o Azure en Ajustes › IA."
+        val provider = explainProvider() ?: return null to "Para pedir las partes, configura Gemini, Claude o Azure en Ajustes › IA."
         if (settings.usageToday(provider.first) >= settings.state.value.dailyLimit(provider.first)) return null to "Llegaste al límite diario de la IA."
         return try {
             val raw = provider.second.complete(CorrectionRequest(ConversationPrompts.word(word, sentence.ifBlank { word })))
@@ -180,6 +209,7 @@ interface DiaryAi {
         return when {
             providerId == ProviderId.GEMINI && code == 400 && e.message.orEmpty().contains("API key", ignoreCase = true) ->
                 "Tu clave de Gemini no es válida: revísala en Ajustes › IA."
+            providerId == ProviderId.CLAUDE && code == 401 -> "Tu clave de Claude no es válida: revísala en Ajustes."
             providerId == ProviderId.GEMINI && code == 429 ->
                 "Se acabó por ahora la cuota gratis de $name. Reintenta más tarde o prueba con otro modelo."
             code == 429 -> "$name llegó a su límite por ahora. Reintenta más tarde o prueba con otro modelo."

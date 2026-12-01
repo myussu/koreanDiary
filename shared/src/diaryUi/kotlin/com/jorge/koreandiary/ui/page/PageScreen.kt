@@ -86,6 +86,8 @@ import com.jorge.koreandiary.ui.AppTextButton
 import com.jorge.koreandiary.ui.AppToggle
 import com.jorge.koreandiary.ui.LocalPaperStyle
 import com.jorge.koreandiary.ui.ExplanationBody
+import com.jorge.koreandiary.ui.GrammarActions
+import com.jorge.koreandiary.ui.canAskAi
 import com.jorge.koreandiary.ui.ReviewLevelsLine
 import com.jorge.koreandiary.ui.testIds
 import com.jorge.koreandiary.ui.ScrollRow
@@ -227,6 +229,7 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
             onCloseExplain = vm::closeExplain,
             onRetryExplain = vm::retryExplain,
             onAskExplainParts = vm::askExplainParts,
+            onAskAiExplain = vm::askAiExplain,
             onHowTo = { howToOpen = !howToOpen },
             mascot = if (settings.showMascot) {
                 { PageMascot(container, mascotMood, 36.dp, Modifier.padding(end = 6.dp)) }
@@ -463,6 +466,7 @@ private fun SuggestionsBar(
     onCloseExplain: () -> Unit,
     onRetryExplain: () -> Unit,
     onAskExplainParts: () -> Unit,
+    onAskAiExplain: () -> Unit,
     onHowTo: () -> Unit,
     mascot: (@Composable () -> Unit)? = null,
 ) {
@@ -516,7 +520,7 @@ private fun SuggestionsBar(
                 )
             }
         }
-        explain?.let { SuggestionCard(it, onClose = onCloseExplain, onRetry = onRetryExplain, onAskParts = onAskExplainParts) }
+        explain?.let { SuggestionCard(it, onClose = onCloseExplain, onRetry = onRetryExplain, onAskParts = onAskExplainParts, onAskAi = onAskAiExplain) }
         if (selected == null && chips.any { it.isGap }) {
             Text(
                 "“+” = posible laguna: de tu nivel según el estándar, pero no está en tus listas.",
@@ -534,7 +538,7 @@ private fun SuggestionsBar(
  * mano que escribe no la tape; tiene alto máximo y desplazamiento para no comerse el papel.
  */
 @Composable
-private fun SuggestionCard(card: ExplainCard, onClose: () -> Unit, onRetry: () -> Unit, onAskParts: () -> Unit) {
+private fun SuggestionCard(card: ExplainCard, onClose: () -> Unit, onRetry: () -> Unit, onAskParts: () -> Unit, onAskAi: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val chip = card.chip
     val e = card.explanation
@@ -579,6 +583,7 @@ private fun SuggestionCard(card: ExplainCard, onClose: () -> Unit, onRetry: () -
         // Falló la IA (saturada, sin cuota…): reintentar o probar con otro modelo registrado.
         if (card.canRetry && !card.loading) ExplainRetryRow(onRetry = onRetry)
         if (card.partsFailed && !card.partsLoading) ExplainRetryRow(onRetry = onAskParts)
+        if (chip.isGrammar) GrammarActions(chip.label, onAskAi = onAskAi.takeIf { canAskAi(e) && !card.loading })
     }
 }
 

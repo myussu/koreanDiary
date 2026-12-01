@@ -117,7 +117,18 @@ data class ItemExplanation(
     val fromDictionary: Boolean = false,
     /** Del diccionario: pronunciación, sinónimos y contrarios, mismo hanja y modismos. */
     val extras: DictionaryExtras? = null,
-)
+    /**
+     * Del diccionario por partes (pedido por Jorge el 2026-12-01): tu libro junta palabras y una terminación
+     * que el diccionario tiene por separado (하도 A/V-아서/어서 = 하도 + -아서/-어서). La IA explica además la
+     * gramática entera, en [ai].
+     */
+    val pieces: Boolean = false,
+    /** En una gramática del diccionario, la explicación de la IA que va debajo (marcada «Según la IA»). */
+    val ai: ItemExplanation? = null,
+) {
+    /** Solo están las partes del diccionario: falta que la IA explique la gramática entera. */
+    val awaitsAi: Boolean get() = pieces && ai == null
+}
 
 data class ExampleSentence(val korean: String, val english: String?)
 

@@ -316,7 +316,7 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(ProviderId.AZURE to "Azure OpenAI", ProviderId.GEMINI to "Gemini").forEach { (id, label) ->
+                        listOf(ProviderId.AZURE to "Azure OpenAI", ProviderId.GEMINI to "Gemini", ProviderId.CLAUDE to "Claude").forEach { (id, label) ->
                             AppToggle(label, s.explainProvider == id) { container.settings.update { it.copy(explainProvider = id) } }
                         }
                     }
@@ -326,6 +326,8 @@ fun SettingsScreen(
                     )
                     val azureReady = container.isConfigured(ProviderId.AZURE)
                     val geminiReady = container.isConfigured(ProviderId.GEMINI)
+                    val claudeReady = container.isConfigured(ProviderId.CLAUDE)
+                    val claudeName = claudeTextModel.trim().ifEmpty { ClaudeClient.DEFAULT_TEXT_MODEL }
                     // Si pulsaste «Probar con …» porque el elegido falló, se dice y se puede volver.
                     val override by container.explainOverride.collectAsStateWithLifecycle()
                     override?.let { o ->
@@ -338,11 +340,13 @@ fun SettingsScreen(
                     Text(
                         when {
                             s.explainProvider == ProviderId.AZURE && azureReady -> "Ahora explica Azure (despliegue «${s.azureDeployment}»). Cada consulta cuenta en su límite diario."
+                            s.explainProvider == ProviderId.CLAUDE && claudeReady -> "Ahora explica Claude ($claudeName). Se paga por uso y cuenta en su límite diario."
                             geminiReady -> "Ahora explica Gemini con ${explainModel.trim().ifEmpty { "gemini-3.8-flash" }}" +
-                                (if (s.explainProvider == ProviderId.AZURE) " porque Azure no está configurado." else ".") +
+                                (if (s.explainProvider == ProviderId.AZURE) " porque Azure no está configurado." else if (s.explainProvider == ProviderId.CLAUDE) " porque Claude no está configurado." else ".") +
                                 " Su capa gratis da menos consultas al día que el modelo de corregir."
                             azureReady -> "Ahora explica Azure (despliegue «${s.azureDeployment}»): Gemini no está configurado."
-                            else -> "Configura Gemini o Azure más abajo."
+                            claudeReady -> "Ahora explica Claude ($claudeName): Gemini no está configurado."
+                            else -> "Configura Gemini, Claude o Azure más abajo."
                         },
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -395,13 +399,13 @@ fun SettingsScreen(
 
                 Section("Claude") {
                     Text(
-                        "La API de Anthropic: revisa el diario y el workbook como Gemini y Azure (elige «Claude» al revisar). Se paga por uso, con la misma clave de los dibujos de las escenas (console.anthropic.com).",
+                        "La API de Anthropic: revisa el diario y el workbook como Gemini y Azure (elige «Claude» al revisar) y puede explicar palabras y gramática (Explicaciones, más arriba). Se paga por uso, con la misma clave de los dibujos de las escenas (console.anthropic.com).",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     SecretKeyField(container, SecretStore.CLAUDE_KEY, "Clave de API de Claude")
                     OutlinedTextField(
                         value = claudeTextModel, onValueChange = { claudeTextModel = it },
-                        label = { Text("Modelo para revisar") }, placeholder = { Text(ClaudeClient.DEFAULT_TEXT_MODEL) },
+                        label = { Text("Modelo para revisar y explicar") }, placeholder = { Text(ClaudeClient.DEFAULT_TEXT_MODEL) },
                         singleLine = true, modifier = Modifier.fillMaxWidth(),
                     )
                     Text("Cuánto piensa", style = MaterialTheme.typography.labelLarge)

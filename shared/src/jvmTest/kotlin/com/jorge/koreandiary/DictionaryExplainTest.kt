@@ -2,8 +2,11 @@ package com.jorge.koreandiary
 
 import com.jorge.koreandiary.dictionary.DictionaryExplain
 import com.jorge.koreandiary.dictionary.GrammarMatch
+import com.jorge.koreandiary.dictionary.Hangul
 import com.jorge.koreandiary.dictionary.KoreanDictionary
+import com.jorge.koreandiary.dictionary.WebSearch
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -87,6 +90,71 @@ class DictionaryExplainTest {
         assertTrue("-을까요" in DictionaryExplain.grammarCandidates("-(으)ㄹ까요?"))
         assertTrue("-는다고" in DictionaryExplain.grammarCandidates("-ㄴ/는다고"))
         assertTrue("-기 때문" in DictionaryExplain.grammarCandidates("-기 때문에"))
+    }
+
+    @Test
+    fun notacionDeLosLibros() {
+        // Dos formas enteras con barra, el «N은/는» de delante y la forma conjugada al final.
+        assertTrue(listOf("-아서", "-어서").all { it in DictionaryExplain.grammarCandidates("A/V-아서/어서") })
+        assertEquals(DictionaryExplain.grammarCandidates("A/V-다는 것이다"), DictionaryExplain.grammarCandidates("N은/는 A/V-다는 것이다"))
+        assertEquals("-을까 보다", DictionaryExplain.grammarEntries(dictionary, "V-(으)ㄹ까 봐").first().form)
+        assertEquals("-고 나다", DictionaryExplain.grammarEntries(dictionary, "V-고 나서").first().form)
+        assertEquals("에 비하여", DictionaryExplain.grammarEntries(dictionary, "N에 비해서").first().form)
+        assertEquals("-으면 좋겠다", DictionaryExplain.grammarEntries(dictionary, "A/V-았/었으면 좋겠다").first().form)
+    }
+
+    @Test
+    fun gramaticaDelLibroPorPartes() {
+        // Pedido por Jorge el 2026-12-01: ningún diccionario trae «하도 A/V-아서/어서» junta, sí sus partes.
+        val e = DictionaryExplain.explain(dictionary, "하도 A/V-아서/어서", true)!!
+        assertTrue(e.fromDictionary && e.pieces && e.awaitsAi)
+        assertEquals("하도 (extremadamente, excesivamente) + -어서/-아서", e.meaning)
+        assertTrue(e.usage!!.contains("causa o fundamento"))
+        assertTrue(e.examples.isNotEmpty() && e.examples.all { it.korean.contains("하도") })
+        // No cuenta como cubierta: también se le pide a la IA, que explica la entera debajo.
+        assertFalse(DictionaryExplain.covers(dictionary, "하도 A/V-아서/어서", true))
+        assertTrue(DictionaryExplain.covers(dictionary, "A/V-아서/어서", true))
+        assertTrue(DictionaryExplain.explain(dictionary, "아무리 A/V-아도/어도", true)!!.examples.all { it.korean.contains("아무리") })
+        // Solo ejemplos con la combinación entera: el sustantivo justo después de la terminación («먹은 뒤에», no
+        // «며칠 뒤에» ni «드라마는 뒤에»).
+        assertTrue(DictionaryExplain.explain(dictionary, "A/V-다는 것이다", true)!!.examples.all { it.korean.contains("다는 것") })
+        for (label in listOf("V-은 뒤", "V-은 후")) {
+            val noun = label.takeLast(1)
+            val examples = DictionaryExplain.explain(dictionary, label, true)!!.examples
+            assertTrue(label, examples.isNotEmpty() && examples.all { ex ->
+                ex.korean.split(' ').zipWithNext().any { (a, b) -> b.startsWith(noun) && Hangul.finalOf(a) == "ㄴ" }
+            })
+        }
+        // Una palabra con varias entradas (점: punto, adivinación…): el diccionario no sabe cuál es.
+        assertNull(DictionaryExplain.explain(dictionary, "A/V-다는 점이다", true))
+        // Después de -은, el sustantivo: 후 «después» y no 후 «¡fu!».
+        assertEquals("-은/-ㄴ + 후 (después, luego)", DictionaryExplain.explain(dictionary, "V-은 후", true)!!.meaning)
+        // 위해 se lee de dos formas (危害 o 위하다): la explica la IA sola, como antes.
+        assertNull(DictionaryExplain.explain(dictionary, "V-기 위해", true))
+    }
+
+    @Test
+    fun loQueSeLePasaALaIa() {
+        val parts = DictionaryExplain.references(dictionary, "하도 A/V-아서/어서")!!
+        assertTrue(parts.contains("하도: extremadamente") && parts.contains("causa o fundamento"))
+        // Entera, con todos sus sentidos: la IA elige el que usa tu libro («por miedo a que…»).
+        assertTrue(DictionaryExplain.references(dictionary, "V-(으)ㄹ까 봐")!!.contains("miedo"))
+        // Partes dudosas, nada: el -는다고 del diccionario es el de «para…», no el de «dice que».
+        assertNull(DictionaryExplain.references(dictionary, "A/V-ㄴ/는다고 하다"))
+    }
+
+    @Test
+    fun ejemplosDeCadaSentido() {
+        // -을까 보다: el segundo sentido («por miedo a que…») también trae su ejemplo.
+        assertTrue(DictionaryExplain.explain(dictionary, "V-(으)ㄹ까 봐", true)!!.examples.any { it.korean.contains("까 봐 ") })
+    }
+
+    @Test
+    fun buscarEnInternet() {
+        assertEquals(
+            "https://www.google.com/search?q=%ED%95%98%EB%8F%84+A%2FV-%EC%95%84%EC%84%9C%2F%EC%96%B4%EC%84%9C+%EB%AC%B8%EB%B2%95",
+            WebSearch.grammarUrl(" 하도  A/V-아서/어서 "),
+        )
     }
 
     @Test

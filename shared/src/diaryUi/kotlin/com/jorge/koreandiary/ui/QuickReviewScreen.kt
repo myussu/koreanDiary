@@ -545,9 +545,16 @@ class QuickReviewViewModel(private val c: AppContainer) : ViewModel() {
     /**
      * «Más sobre esto» al cerrar una tarjeta: significado, origen, uso, formas y ejemplos. Primero del
      * 한국어기초사전, sin IA; si no lo tiene, de las explicaciones ya guardadas (las mismas de las
-     * sugerencias) y si tampoco, se pide a la IA una vez y queda guardada, marcada «Según la IA».
+     * sugerencias) y si tampoco, se pide a la IA una vez y queda guardada, marcada «Según la IA». Una
+     * gramática que el diccionario solo tiene por partes (하도 A/V-아서/어서) sale por partes y la IA explica
+     * debajo la entera (pedido por Jorge el 2026-12-01).
      */
-    fun explain() {
+    fun explain() = explainCard(withAi = false)
+
+    /** «Explicar también con IA» en una gramática que el diccionario sí tiene, o «Reintentar» si falló la IA. */
+    fun explainWithAi() = explainCard(withAi = true)
+
+    private fun explainCard(withAi: Boolean) {
         val card = _state.value.card ?: return
         if (_state.value.explaining) return
         val isGrammar = card.kind == ClozeKind.GRAMMAR
@@ -557,22 +564,25 @@ class QuickReviewViewModel(private val c: AppContainer) : ViewModel() {
         val index = _state.value.index
         _state.update { it.copy(explaining = true, explainNote = null, explainFailed = false) }
         viewModelScope.launch {
-            c.knownExplanation(card.label, isGrammar, card.meaning)?.let { found ->
-                _state.update { if (it.index == index) it.copy(explain = found, explaining = false) else it }
+            val known = c.knownExplanation(card.label, isGrammar, card.meaning)
+            if (known != null && !withAi && !c.needsAi(known)) {
+                _state.update { if (it.index == index) it.copy(explain = known, explaining = false) else it }
                 return@launch
             }
+            // Lo del diccionario (por partes) se ve mientras llega la IA.
+            if (known != null) _state.update { if (it.index == index) it.copy(explain = known) else it }
             val settings = c.settings.state.value
             val provider = c.explainProvider()
             var failed = false
             val note = when {
-                provider == null -> "Para ver más, configura Gemini (es gratis) en Ajustes › IA."
+                provider == null -> (if (known == null) "Para ver más" else "Para que la IA también la explique") + ", configura Gemini (es gratis), Claude o Azure en Ajustes › IA."
                 c.settings.usageToday(provider.first) >= settings.dailyLimit(provider.first) -> "Llegaste al límite diario de ${c.currentExplainOption()?.label ?: "la IA"}.".also { failed = true }
                 else -> try {
-                    val asked = listOf(card.label to (card.kind == ClozeKind.GRAMMAR))
-                    val raw = provider.second.complete(CorrectionRequest(Prompts.explainItems(settings.profile, settings.level, settings.standardLevel, asked)))
+                    val asked = listOf(card.label to isGrammar)
+                    val raw = provider.second.complete(CorrectionRequest(c.explainPrompt(asked)))
                     c.settings.registerUse(provider.first)
                     c.explanations.putAll(ExplanationStore.match(asked, ExplainParser.parse(raw)))
-                    if (c.explanations.get(key) == null) "La IA no devolvió esta explicación." else null
+                    if (c.explanations.get(key) == null) "La IA no devolvió esta explicación.".also { failed = true } else null
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -580,8 +590,9 @@ class QuickReviewViewModel(private val c: AppContainer) : ViewModel() {
                     roundError(e, provider.first)
                 }
             }
-            val found = c.explanations.get(key)
-            _state.update { if (it.index == index) it.copy(explain = found, explaining = false, explainNote = note, explainFailed = failed && found == null) else it }
+            val found = c.knownExplanation(card.label, isGrammar, card.meaning)
+            val gotAi = c.explanations.get(key) != null
+            _state.update { if (it.index == index) it.copy(explain = found, explaining = false, explainNote = note, explainFailed = failed && !gotAi) else it }
         }
     }
 
@@ -1058,7 +1069,11 @@ private fun CardView(
                     }
                     state.explainNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.error) }
                     if (state.explainFailed && !state.explaining && !state.explainPartsLoading) {
-                        ExplainRetryRow(onRetry = if (state.explain == null) vm::explain else vm::askExplainParts)
+                        // En una gramática lo que falló es la IA de la explicación (las partes son de palabras).
+                        ExplainRetryRow(onRetry = if (state.explain == null || card.kind == ClozeKind.GRAMMAR) vm::explainWithAi else vm::askExplainParts)
+                    }
+                    if (card.kind == ClozeKind.GRAMMAR && !state.explaining) {
+                        GrammarActions(card.label, onAskAi = vm::explainWithAi.takeIf { canAskAi(state.explain) })
                     }
                 }
             }

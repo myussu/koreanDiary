@@ -123,6 +123,11 @@ data class ExplainCard(
     val partsLoading: Boolean = false,
     /** Falló la IA al pedir las partes: sale «Reintentar» o «Probar con …». */
     val partsFailed: Boolean = false,
+    /**
+     * A esta tarjeta le falta la IA: no hay nada, la gramática solo está por partes en el diccionario o
+     * pulsaste «Explicar también con IA». Solo entonces se avisa si la IA no la devolvió.
+     */
+    val wantsAi: Boolean = false,
 )
 
 data class PageUiState(
@@ -530,8 +535,10 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         }
         viewModelScope.launch {
             val known = c.knownExplanation(chip.label, chip.isGrammar, meaningOf(chip))
-            _explain.value = ExplainCard(chip, known)
-            if (known == null) fetchExplanations()
+            // Sin nada, o una gramática que el diccionario solo tiene por partes: también se le pide a la IA.
+            val wantsAi = c.needsAi(known)
+            _explain.value = ExplainCard(chip, known, wantsAi = wantsAi)
+            if (wantsAi) fetchExplanations()
         }
     }
 
@@ -559,6 +566,14 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
 
     fun retryExplain() = fetchExplanations()
 
+    /** «Explicar también con IA» en una gramática que el diccionario sí tiene: la IA la explica debajo. */
+    fun askAiExplain() {
+        val card = _explain.value ?: return
+        if (card.loading) return
+        updateExplain { it.copy(wantsAi = true, note = null, canRetry = false) }
+        fetchExplanations()
+    }
+
     private fun updateExplain(transform: (ExplainCard) -> ExplainCard) = _explain.update { it?.let(transform) }
 
     /**
@@ -578,7 +593,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
             val providerId = explainer?.first
             val api = explainer?.second
             if (providerId == null || api == null) {
-                updateExplain { it.copy(note = "Para ver el significado con ejemplos naturales, configura Gemini (es gratis) en Ajustes › IA.") }
+                updateExplain { it.copy(note = "Para ver el significado con ejemplos naturales, configura Gemini (es gratis), Claude o Azure en Ajustes › IA.") }
                 return@launch
             }
             if (c.settings.usageToday(providerId) >= settings.dailyLimit(providerId)) {
@@ -587,8 +602,8 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
                 return@launch
             }
             val open = _explain.value?.chip
-            // La abierta (no la tiene el diccionario) y las demás que el diccionario tampoco tiene: esas
-            // se explican sin IA al tocarlas.
+            // La abierta y las demás que el diccionario no tiene enteras (las que sí tiene se explican sin
+            // IA al tocarlas; las que tiene por partes, con las partes y la IA debajo).
             val others = (_state.value.newGrammar + _state.value.suggestions).filter { it.key != open?.key && !c.dictionaryCovers(it.label, it.isGrammar) }
             val missing = (listOfNotNull(open) + others)
                 .distinctBy { it.key }
@@ -598,8 +613,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
             if (missing.isEmpty()) return@launch
             updateExplain { it.copy(loading = true, note = null, canRetry = false) }
             val error = try {
-                val prompt = Prompts.explainItems(settings.profile, settings.level, settings.standardLevel, missing)
-                val raw = api.complete(CorrectionRequest(prompt))
+                val raw = api.complete(CorrectionRequest(c.explainPrompt(missing)))
                 c.settings.registerUse(providerId)
                 c.explanations.putAll(ExplanationStore.match(missing, ExplainParser.parse(raw)))
                 null
@@ -615,11 +629,13 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
             // La tarjeta abierta puede ser otra que la que se tocó primero.
             val current = _explain.value ?: return@launch
             val found = c.knownExplanation(current.chip.label, current.chip.isGrammar, meaningOf(current.chip))
+            // Solo se avisa si a esta tarjeta le faltaba la IA (con el diccionario entero no hacía falta).
+            val missingAi = current.wantsAi && c.explanations.get(current.chip.key) == null
             _explain.value = current.copy(
                 explanation = found,
                 loading = false,
-                note = error ?: if (found == null) "La IA no devolvió esta sugerencia." else null,
-                canRetry = found == null,
+                note = if (missingAi) error ?: "La IA no devolvió esta sugerencia." else null,
+                canRetry = missingAi,
             )
         }
     }

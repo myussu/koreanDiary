@@ -32,6 +32,7 @@ import com.jorge.koreandiary.ui.BreakdownView
 import com.jorge.koreandiary.ui.DictionaryEntries
 import com.jorge.koreandiary.ui.ExplainRetryRow
 import com.jorge.koreandiary.ui.ExplanationBody
+import com.jorge.koreandiary.ui.GrammarActions
 import com.jorge.koreandiary.ui.PartsLine
 
 private val SPACES = Regex("(?<=\\s)|(?=\\s)")
@@ -112,11 +113,19 @@ internal fun LookupDialog(lookup: WorkbookLookup, onClose: () -> Unit, onBreakdo
                     is WorkbookLookup.Explained -> {
                         Text(lookup.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         ExplanationBody(lookup.explanation)
+                        if (lookup.aiLoading) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth(), color = scheme.primary, trackColor = scheme.surfaceContainerHighest)
+                            Text("La IA explica la gramática entera…", style = MaterialTheme.typography.bodySmall)
+                        }
+                        lookup.aiNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.error) }
+                        lookup.retry?.let { ExplainRetryRow(onRetry = it) }
+                        if (lookup.isGrammar) GrammarActions(lookup.label, onAskAi = lookup.askAi)
                     }
                     is WorkbookLookup.Breakdown -> BreakdownView(lookup.result)
                     is WorkbookLookup.Failed -> {
                         Text(lookup.message)
                         lookup.retry?.let { ExplainRetryRow(onRetry = it) }
+                        lookup.grammar?.let { GrammarActions(it, onAskAi = null) }
                     }
                 }
             }

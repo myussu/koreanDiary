@@ -70,6 +70,8 @@ object Features {
             listOf(
                 both("«Nueva página» trae sugerencias de palabras y gramática según tu repaso; las marcadas con «+» son nuevas de tu nivel."),
                 both("Toca una sugerencia para ver lo que dice el diccionario 한국어기초사전, sin IA: significado (el sentido de tu lista primero) con «Escuchar», cómo se pronuncia si no suena como se escribe (같이 [가치]), otros sentidos, sinónimos y contrarios, origen (은메달 = 은 銀 + medal) y otras palabras con el mismo hanja (學: 학교, 학생…), modismos y refranes, cómo se une una gramática (-을 tras consonante, -ㄹ tras vocal), sus formas y ejemplos. En palabras nativas, «¿De qué partes se forma?» (IA). Si el diccionario no la tiene, la explica la IA y sale «Según la IA»."),
+                both("Una gramática que tu libro escribe junto con palabras (하도 A/V-아서/어서) sale del diccionario por partes: 하도 «extremadamente» + -아서/-어서 con sus sentidos, y ejemplos que las usan juntas. Debajo, «Según la IA», la gramática entera, explicada sobre lo que dice el diccionario. Así en las sugerencias, en «Más sobre esto» del repaso rápido y, en el celular, en el workbook."),
+                both("En una gramática que el diccionario sí tiene, «Explicar también con IA» agrega debajo la explicación de la IA. En cualquier gramática, «Buscar en internet» abre Google con la gramática como la escribe tu libro."),
                 both("«¿Cómo digo?»: «Dictar» o escribes la idea en español; la ayuda llega por partes: palabras, «Más ayuda» (cómo unirlas) y «Ver la frase», a tu nivel y, si cambia, la natural. Igual en el diario, las escenas y la conversación."),
                 both("«Actualizar» en las sugerencias: lee lo que llevas escrito y suma palabras y gramática que encajan con lo que cuentas (también después de «Revisar»). Lo que viste hace poco en el workbook y lo que fallaste hace poco va primero, si encaja."),
                 both("Notas de sentido (≈): si lo escrito dice otra cosa que lo que dijiste en «¿Cómo digo?», «Revisar» avisa sin pedir reescribir; «Descartar» si cambiaste de idea."),
@@ -189,8 +191,8 @@ object Features {
                 phone("Escritura: grosor del lápiz, presión del S Pen, «Solo el S Pen dibuja» (el dedo desplaza) y «Descargar modelo de escritura coreana» (una sola vez). «Descargar analizador» (Kiwi, 84 MB, una sola vez; mejor con Wi-Fi): hace que tocar una palabra, el repaso rápido, la escena viva, «Revisar» y «Desglosar» miren la oración entera; «Quitar» lo borra."),
                 phone("IA: proveedor por defecto, Gemini, Azure o Claude, con «Probar conexión»."),
                 both("IA › Claude: la API de Anthropic revisa el diario y el workbook como Gemini y Azure («Claude» en «Revisar con»), con el modelo para revisar (claude-opus-5-5), «Cuánto piensa» y el límite diario. Usa la clave de los dibujos de las escenas."),
-                both("IA › Explicaciones: quién explica lo que el diccionario no tiene (palabras o gramática que no están, las partes de una palabra nativa) y traduce el repaso rápido. Azure o un modelo de Gemini más fuerte que el de corregir, para que los desgloses sean confiables."),
-                both("Si ese modelo falla (saturado, sin cuota, sin acceso), sale «Reintentar» o «Probar con …» otro modelo que ya tengas en Ajustes (Azure, el de corregir de Gemini, el de Escuchar). El cambio dura hasta cerrar la app; en IA › Explicaciones se ve y «Volver al elegido» lo deshace."),
+                both("IA › Explicaciones: quién explica lo que el diccionario no tiene (palabras o gramática que no están, la gramática entera debajo de sus partes, las partes de una palabra nativa) y traduce el repaso rápido. Azure, Claude o un modelo de Gemini más fuerte que el de corregir, para que los desgloses sean confiables."),
+                both("Si ese modelo falla (saturado, sin cuota, sin acceso), sale «Reintentar» o «Probar con …» otro modelo que ya tengas en Ajustes (Azure, el de corregir de Gemini, el de Escuchar, Claude). El cambio dura hasta cerrar la app; en IA › Explicaciones se ve y «Volver al elegido» lo deshace."),
                 both("Escenas: «Escena viva» (encender o apagar los dibujos en acuarela de abajo) y «Dibujos nuevos (Claude)»: tu clave de la API de Claude, el modelo, «Probar conexión», «Dibujar al revisar una escena» y «Ver dibujos». Como mucho 12 dibujos por día."),
                 phone("Hablar y escuchar: turnos, corrección durante la conversación, pista automática, texto borroso, voz y modelos; en Escuchar, narrador, velocidad, pausas y micrófono de los audífonos."),
                 phone("Copia y actualizaciones: «Exportar copia» e «Importar copia» (.zip; las claves de API no viajan). La app avisa cuando hay una versión nueva («Buscar actualización») y se instala con «Actualizar ahora»."),
@@ -253,8 +255,8 @@ object Features {
             steps = listOf(
                 FlowStep(
                     "Abres una página",
-                    "Llega con sugerencias de palabras y gramática según tu repaso; las marcadas con «+» son nuevas de tu nivel. Toca una para ver lo que dice el diccionario: significado, origen y ejemplos.",
-                    listOf("Nueva página"),
+                    "Llega con sugerencias de palabras y gramática según tu repaso; las marcadas con «+» son nuevas de tu nivel. Toca una para ver lo que dice el diccionario: significado, origen y ejemplos. En una gramática, «Buscar en internet» la busca en Google.",
+                    listOf("Nueva página", "Buscar en internet"),
                 ),
                 FlowStep(
                     "Escribes en la hoja",
