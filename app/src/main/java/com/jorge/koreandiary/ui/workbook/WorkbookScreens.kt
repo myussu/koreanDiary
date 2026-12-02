@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -82,6 +83,7 @@ import com.jorge.koreandiary.ui.AppTextButton
 import com.jorge.koreandiary.ui.AppToggle
 import com.jorge.koreandiary.ui.DrillCard
 import com.jorge.koreandiary.workbook.WorkbookPractice
+import com.jorge.koreandiary.workbook.WorkbookStore
 import com.jorge.koreandiary.ui.formatDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -130,7 +132,8 @@ fun WorkbookListScreen(container: AppContainer, onBack: () -> Unit, onOpen: (Lon
                     val status = when {
                         s.reviewRaw != null -> "revisada · ${s.exerciseCount} ejercicios"
                         s.hintsRaw != null -> "con pistas · ${s.exerciseCount} ejercicios"
-                        s.pagePhoto != null -> "foto lista"
+                        s.pagePhotos.size > 1 -> "${s.pagePhotos.size} fotos listas"
+                        s.pagePhotos.isNotEmpty() -> "foto lista"
                         else -> "sin foto"
                     }
                     Text(status, style = MaterialTheme.typography.bodySmall)
@@ -162,18 +165,28 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         if (ok) vm.onPhoto(pendingStage, captureUri)
     }
-    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
-        if (uri != null) vm.onPhoto(pendingStage, uri)
+    val gallery = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(WorkbookStore.MAX_PHOTOS_PER_STAGE),
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) vm.onPhotos(pendingStage, uris)
     }
     fun takePhoto(stage: WorkbookStage) {
         pendingStage = stage
         runCatching { camera.launch(captureUri) }
-            .onFailure { vm.showMessage("No se pudo abrir la cámara en este dispositivo.") }
+            .onFailure { vm.showMessage("No se pudo abrir la cámara en este dispositivo.", stage) }
     }
     fun pickPhoto(stage: WorkbookStage) {
         pendingStage = stage
         runCatching { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-            .onFailure { vm.showMessage("No se pudo abrir la galería en este dispositivo.") }
+            .onFailure { vm.showMessage("No se pudo abrir la galería en este dispositivo.", stage) }
+    }
+    fun pasteFromClipboard(stage: WorkbookStage) {
+        val text = runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+        }.getOrNull()
+        if (text.isNullOrBlank()) vm.showMessage("El portapapeles está vacío.", stage)
+        else vm.submitPaste(text)
     }
     val ankiPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         vm.onAnkiPermission(granted)
@@ -244,7 +257,7 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
             vm.providerOptions.forEach { (id, label) -> AppToggle(label, state.provider == id) { vm.setProvider(id) } }
         }
 
-        // Paso 1: la página.
+        // Paso 1: la página (una o varias fotos consecutivas si la indicación sigue en otra página).
         StepHeader("1. La página")
         LessonPicker(
             focus = state.focus,
@@ -254,51 +267,59 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
             onToggle = vm::toggleFocus,
             onClear = vm::clearFocus,
         )
-        val pagePhoto = vm.photoFile(session?.pagePhoto)
-        if (pagePhoto != null) PhotoPreview(pagePhoto)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            AppButton(onClick = { takePhoto(WorkbookStage.HINTS) }, enabled = state.busy == null) {
-                Text(if (pagePhoto == null) "Tomar foto" else "Otra foto")
-            }
-            AppOutlinedButton(onClick = { pickPhoto(WorkbookStage.HINTS) }, enabled = state.busy == null) { Text("Galería") }
-        }
-        // Sin pistas aún, o cambiaste la gramática de la lección después de pedirlas.
-        if (pagePhoto != null && (state.hints == null || state.focus != session?.focus.orEmpty())) {
-            AppOutlinedButton(onClick = { vm.request(WorkbookStage.HINTS) }, enabled = state.busy == null) {
-                Text(
-                    when {
-                        state.hints == null -> "Pedir pistas"
-                        state.focus.size > 1 -> "Pedir pistas otra vez con estas gramáticas"
-                        else -> "Pedir pistas otra vez con esta gramática"
-                    }
-                )
-            }
-        }
-
-        state.busy?.let {
-            LinearProgressIndicator(Modifier.fillMaxWidth(), color = scheme.primary, trackColor = scheme.surfaceContainerHighest)
-            Text(it, style = MaterialTheme.typography.bodySmall)
-        }
-        state.message?.let {
-            Text(
-                it,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.fillMaxWidth().border(1.dp, scheme.outlineVariant).clickable { vm.dismissMessage() }.padding(10.dp),
+        val pagePhotos = vm.photoFiles(session?.pagePhotos.orEmpty())
+        if (pagePhotos.isNotEmpty()) {
+            PhotoStrip(
+                photos = pagePhotos,
+                enabled = state.busy == null,
+                onRemove = { vm.removePhoto(WorkbookStage.HINTS, it) },
             )
         }
-        if (state.failed != null && state.busy == null) {
-            RetryRow(alternative = state.alternative?.label, onRetry = vm::retry, onAlternative = vm::retryWithAlternative)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val canAddMore = state.busy == null && pagePhotos.size < WorkbookStore.MAX_PHOTOS_PER_STAGE
+            if (pagePhotos.isEmpty()) {
+                AppButton(onClick = { takePhoto(WorkbookStage.HINTS) }, enabled = canAddMore) { Text("Tomar foto") }
+                AppOutlinedButton(onClick = { pickPhoto(WorkbookStage.HINTS) }, enabled = canAddMore) { Text("Galería") }
+            } else {
+                AppOutlinedButton(onClick = { takePhoto(WorkbookStage.HINTS) }, enabled = canAddMore) { Text("+ Otra página") }
+                AppOutlinedButton(onClick = { pickPhoto(WorkbookStage.HINTS) }, enabled = canAddMore) { Text("+ Galería") }
+            }
         }
-        if (state.awaitingPaste != null) {
-            AppOutlinedButton(onClick = {
-                val text = runCatching {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
-                }.getOrNull()
-                if (text.isNullOrBlank()) vm.showMessage("El portapapeles está vacío.")
-                else vm.submitPaste(text)
-            }) { Text("Pegar respuesta del chat") }
+        if (pagePhotos.isEmpty()) {
+            Text(
+                "Si el ejercicio sigue en la página siguiente, puedes agregar varias fotos antes de pedir pistas.",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+        } else {
+            val pagesNote = if (pagePhotos.size > 1) " (${pagePhotos.size} páginas)" else ""
+            val needsHints = state.hints == null || state.hintsDirty || state.focus != session?.focus.orEmpty()
+            val label = when {
+                state.hints == null -> "Pedir pistas$pagesNote"
+                state.focus != session?.focus.orEmpty() && state.focus.size > 1 -> "Pedir pistas otra vez con estas gramáticas$pagesNote"
+                state.focus != session?.focus.orEmpty() -> "Pedir pistas otra vez con esta gramática$pagesNote"
+                else -> "Pedir pistas otra vez$pagesNote"
+            }
+            if (needsHints) {
+                AppButton(
+                    onClick = { vm.request(WorkbookStage.HINTS) },
+                    enabled = state.busy == null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(label) }
+            } else {
+                AppTextButton(
+                    onClick = { vm.request(WorkbookStage.HINTS) },
+                    enabled = state.busy == null,
+                ) { Text(label) }
+            }
         }
+        StageFeedback(
+            stage = WorkbookStage.HINTS,
+            state = state,
+            showGeneralMessage = state.hints == null,
+            vm = vm,
+            onPaste = { pasteFromClipboard(WorkbookStage.HINTS) },
+        )
 
         // Pistas por ejercicio (y la revisión de cada uno, si ya la hay).
         state.hints?.let { hints ->
@@ -339,20 +360,58 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                     color = scheme.onSurfaceVariant,
                 )
             } else {
-                // Paso 2: revisar lo escrito.
+                // Paso 2: revisar lo escrito (admite varias páginas consecutivas de respuestas).
                 StepHeader("2. Tus respuestas")
                 Text(
-                    "Resuelve los ejercicios en tu libro y tómales una foto. Lo que escribiste cuenta para tu repaso" +
+                    "Resuelve los ejercicios en tu libro, toma una o más fotos y pulsa «Revisar respuestas». Lo que escribiste cuenta para tu repaso" +
                         if (session?.fsrsApplied == true) " (ya se contó en la primera revisión)." else ".",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                val reviewPhoto = vm.photoFile(session?.reviewPhoto)
-                if (reviewPhoto != null) PhotoPreview(reviewPhoto)
+                val reviewPhotos = vm.photoFiles(session?.reviewPhotos.orEmpty())
+                if (reviewPhotos.isNotEmpty()) {
+                    PhotoStrip(
+                        photos = reviewPhotos,
+                        enabled = state.busy == null,
+                        onRemove = { vm.removePhoto(WorkbookStage.REVIEW, it) },
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AppButton(onClick = { takePhoto(WorkbookStage.REVIEW) }, enabled = state.busy == null) {
-                        Text(if (state.review == null) "Foto de mis respuestas" else "Revisar otra vez")
+                    val canAddMore = state.busy == null && reviewPhotos.size < WorkbookStore.MAX_PHOTOS_PER_STAGE
+                    if (reviewPhotos.isEmpty()) {
+                        AppButton(onClick = { takePhoto(WorkbookStage.REVIEW) }, enabled = canAddMore) { Text("Foto de mis respuestas") }
+                        AppOutlinedButton(onClick = { pickPhoto(WorkbookStage.REVIEW) }, enabled = canAddMore) { Text("Galería") }
+                    } else {
+                        AppOutlinedButton(onClick = { takePhoto(WorkbookStage.REVIEW) }, enabled = canAddMore) { Text("+ Otra página") }
+                        AppOutlinedButton(onClick = { pickPhoto(WorkbookStage.REVIEW) }, enabled = canAddMore) { Text("+ Galería") }
                     }
-                    AppOutlinedButton(onClick = { pickPhoto(WorkbookStage.REVIEW) }, enabled = state.busy == null) { Text("Galería") }
+                }
+                if (reviewPhotos.isNotEmpty()) {
+                    val pagesNote = if (reviewPhotos.size > 1) " (${reviewPhotos.size} páginas)" else ""
+                    val needsReview = state.review == null || state.reviewDirty
+                    val label = if (state.review == null) "Revisar respuestas$pagesNote" else "Revisar otra vez$pagesNote"
+                    if (needsReview) {
+                        AppButton(
+                            onClick = { vm.request(WorkbookStage.REVIEW) },
+                            enabled = state.busy == null,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(label) }
+                    } else {
+                        AppOutlinedButton(
+                            onClick = { vm.request(WorkbookStage.REVIEW) },
+                            enabled = state.busy == null,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(label) }
+                    }
+                }
+                StageFeedback(
+                    stage = WorkbookStage.REVIEW,
+                    state = state,
+                    showGeneralMessage = false,
+                    vm = vm,
+                    onPaste = { pasteFromClipboard(WorkbookStage.REVIEW) },
+                )
+                state.review?.let { review ->
+                    ReviewSummaryCard(review.items)
                 }
                 // Respuestas que la IA no pudo asociar a un ejercicio de las pistas.
                 state.review?.items?.filter { it.number !in hints.exercises.map { e -> e.number } }?.forEach { item ->
@@ -378,6 +437,13 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
 
             if (hints.vocab.isNotEmpty() || hints.exercises.isNotEmpty()) {
                 StepHeader("Tarjetas para Anki")
+                if (state.message != null && state.messageStage == null) {
+                    Text(
+                        state.message!!,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.fillMaxWidth().border(1.dp, scheme.outlineVariant).clickable { vm.dismissMessage() }.padding(10.dp),
+                    )
+                }
                 AnkiSection(
                     state = state.anki,
                     reviewed = state.review != null,
@@ -400,14 +466,115 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
     }
 }
 
+/** Progreso, avisos, reintento y pegar respuesta mostrados directamente en el paso donde estás trabajando. */
+@Composable
+private fun StageFeedback(
+    stage: WorkbookStage,
+    state: WorkbookUiState,
+    showGeneralMessage: Boolean,
+    vm: WorkbookViewModel,
+    onPaste: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    if (state.busy != null && state.busyStage == stage) {
+        LinearProgressIndicator(Modifier.fillMaxWidth(), color = scheme.primary, trackColor = scheme.surfaceContainerHighest)
+        Text(state.busy, style = MaterialTheme.typography.bodySmall)
+    }
+    val showMsg = state.message != null && (state.messageStage == stage || (showGeneralMessage && state.messageStage == null))
+    if (showMsg) {
+        Text(
+            state.message!!,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.fillMaxWidth().border(1.dp, scheme.outlineVariant).clickable { vm.dismissMessage() }.padding(10.dp),
+        )
+    }
+    if (state.failed == stage && state.busy == null) {
+        RetryRow(alternative = state.alternative?.label, onRetry = vm::retry, onAlternative = vm::retryWithAlternative)
+    }
+    if (state.awaitingPaste == stage) {
+        AppOutlinedButton(onClick = onPaste) { Text("Pegar respuesta del chat") }
+    }
+}
+
+/** Resumen de la revisión justo en el paso 2 para confirmar al instante qué resultó bien y qué hay que corregir. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReviewSummaryCard(items: List<WorkbookReviewItem>) {
+    val scheme = MaterialTheme.colorScheme
+    val ok = items.count { it.status == ReviewStatus.OK }
+    val fix = items.count { it.status == ReviewStatus.FIX }
+    val nat = items.count { it.status == ReviewStatus.NATURAL }
+    Column(
+        Modifier.fillMaxWidth().border(1.dp, scheme.outlineVariant).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            if (items.isEmpty()) "La IA no encontró respuestas escritas en las fotos."
+            else "Resumen: $ok bien · $fix por corregir" + if (nat > 0) " · $nat más natural" else "",
+            style = MaterialTheme.typography.titleSmall,
+        )
+        if (items.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items.forEach { item ->
+                    val mark = when (item.status) {
+                        ReviewStatus.OK -> "✓"
+                        ReviewStatus.FIX -> "✗"
+                        ReviewStatus.NATURAL -> "~"
+                    }
+                    AppTag("${item.number} $mark", accent = item.status == ReviewStatus.OK)
+                }
+            }
+            Text(
+                "El detalle completo aparece arriba dentro de cada ejercicio.",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 @Composable
 private fun StepHeader(text: String) {
     Text(text.uppercase(), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
 }
 
+/** Una o varias fotos consecutivas de un paso, numeradas («Pág. 1», «Pág. 2»…), con zoom y «Quitar». */
+@Composable
+private fun PhotoStrip(photos: List<Pair<String, File>>, enabled: Boolean, onRemove: (String) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    if (photos.size == 1) {
+        val (name, file) = photos.single()
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Pág. 1 · toca la foto para ampliarla", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                AppTextButton(onClick = { onRemove(name) }, enabled = enabled) { Text("Quitar") }
+            }
+            PhotoPreview(file, Modifier.fillMaxWidth().height(180.dp))
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                photos.forEachIndexed { index, (name, file) ->
+                    Column(Modifier.width(165.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Pág. ${index + 1}", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                            AppTextButton(onClick = { onRemove(name) }, enabled = enabled) { Text("✕") }
+                        }
+                        PhotoPreview(file, Modifier.fillMaxWidth().height(180.dp))
+                    }
+                }
+            }
+            Text(
+                "Se envían juntas en este orden (${photos.size} páginas). Toca una foto para ampliarla.",
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+    }
+}
 
 @Composable
-private fun PhotoPreview(file: File) {
+private fun PhotoPreview(file: File, modifier: Modifier = Modifier.fillMaxWidth().height(180.dp)) {
     var zoomOpen by remember { mutableStateOf(false) }
     val bitmap by produceState<ImageBitmap?>(null, file.path, file.lastModified()) {
         value = withContext(Dispatchers.IO) {
@@ -420,11 +587,10 @@ private fun PhotoPreview(file: File) {
             bitmap = it,
             contentDescription = "Foto (toca para ampliar)",
             contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxWidth().height(180.dp)
+            modifier = modifier
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 .clickable { zoomOpen = true },
         )
-        Text("Toca la foto para ampliarla.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (zoomOpen) ZoomDialog(file) { zoomOpen = false }
 }

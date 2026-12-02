@@ -2,6 +2,8 @@ package com.jorge.koreandiary
 
 import com.jorge.koreandiary.ui.readLimitedTextFile
 import com.jorge.koreandiary.update.Updater
+import com.jorge.koreandiary.workbook.WorkbookStore
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -9,7 +11,7 @@ import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.IOException
 
-/** Pruebas del bloque 4 para validación estricta del actualizador (A4) y lectura segura de TXT (M18). */
+/** Pruebas del bloque 4 para validación estricta del actualizador (A4), TXT (M18) y multi-foto del workbook. */
 class UpdateAndImportHardeningTest {
 
     @Test
@@ -49,5 +51,24 @@ class UpdateAndImportHardeningTest {
         val oversized = ByteArray(5 * 1024 * 1024 + 1024) { 'a'.code.toByte() }
         val error = runCatching { readLimitedTextFile(ByteArrayInputStream(oversized)) }.exceptionOrNull()
         assertTrue("Debe rechazar archivos mayores a 5 MB con IOException: $error", error is IOException)
+    }
+
+    @Test
+    fun workbookPhotoListSupportsMultiplePagesAndLegacySingleField() {
+        val multi = JSONObject("""{"pagePhoto":"pagina.jpg","pagePhotos":["pagina.jpg","pagina_2.jpg",null,"  "]}""")
+        assertEquals(listOf("pagina.jpg", "pagina_2.jpg"), WorkbookStore.readPhotoList(multi, "pagePhotos", "pagePhoto"))
+
+        val legacy = JSONObject("""{"pagePhoto":"pagina.jpg"}""")
+        assertEquals(listOf("pagina.jpg"), WorkbookStore.readPhotoList(legacy, "pagePhotos", "pagePhoto"))
+
+        val empty = JSONObject("""{"pagePhoto":null}""")
+        assertEquals(emptyList<String>(), WorkbookStore.readPhotoList(empty, "pagePhotos", "pagePhoto"))
+
+        assertEquals("pagina.jpg", WorkbookStore.nextPhotoName("pagina", emptyList()))
+        assertEquals("pagina_2.jpg", WorkbookStore.nextPhotoName("pagina", listOf("pagina.jpg")))
+        // Si se quitó la primera foto y quedó pagina_2.jpg, avanza a pagina_3.jpg sin colisionar ni reusar nombres viejos.
+        assertEquals("pagina_3.jpg", WorkbookStore.nextPhotoName("pagina", listOf("pagina_2.jpg")))
+        assertEquals("pagina_3.jpg", WorkbookStore.nextPhotoName("pagina", listOf("pagina.jpg", "pagina_2.jpg")))
+        assertEquals("pagina_3.jpg", WorkbookStore.nextPhotoName("pagina", listOf("pagina_2.jpg", "pagina.jpg")))
     }
 }

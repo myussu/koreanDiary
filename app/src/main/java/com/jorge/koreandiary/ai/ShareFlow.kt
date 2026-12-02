@@ -50,16 +50,34 @@ object ShareFlow {
         buildIntent(context, prompt, writePagePng(context, page))
 
     /** Comparte una foto ya guardada (p. ej. la página del workbook) junto con el prompt. */
-    fun photoIntent(context: Context, prompt: String, photo: File): Intent {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photo)
+    fun photoIntent(context: Context, prompt: String, photo: File): Intent =
+        photosIntent(context, prompt, listOf(photo))
+
+    /** Comparte una o varias fotos consecutivas del workbook junto con el prompt. */
+    fun photosIntent(context: Context, prompt: String, photos: List<File>): Intent {
+        if (photos.isEmpty()) return textIntent(context, prompt)
+        val uris = photos.map { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it) }
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         runCatching { clipboard?.setPrimaryClip(ClipData.newPlainText("prompt", prompt)) }
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "image/jpeg"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TEXT, prompt)
-            clipData = ClipData.newRawUri("pagina", uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val clip = ClipData.newRawUri("pagina", uris.first()).apply {
+            uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+        }
+        val send = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = "image/jpeg"
+                putExtra(Intent.EXTRA_STREAM, uris.first())
+                putExtra(Intent.EXTRA_TEXT, prompt)
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "image/jpeg"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                putExtra(Intent.EXTRA_TEXT, prompt)
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
         return Intent.createChooser(send, "Enviar página a…")
     }

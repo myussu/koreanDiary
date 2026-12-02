@@ -93,11 +93,16 @@ class ClaudeClient(private val apiKey: String, private val model: String) {
 class ClaudeProvider(private val apiKey: String, private val model: String, private val effort: String?) : CorrectionProvider {
     override val id = "claude"
 
-    override suspend fun complete(request: CorrectionRequest): String {
-        val content = JSONArray()
-        request.image?.let { content.put(ClaudeProtocol.imageBlock(it, request.imageMime)) }
-        content.put(ClaudeProtocol.textBlock(request.prompt))
-        return ClaudeClient(apiKey, model).text(content, effort = effort)
+    override suspend fun complete(request: CorrectionRequest): String =
+        ClaudeClient(apiKey, model).text(buildContent(request), effort = effort)
+
+    companion object {
+        internal fun buildContent(request: CorrectionRequest): JSONArray {
+            val content = JSONArray()
+            for (img in request.allImages) content.put(ClaudeProtocol.imageBlock(img.bytes, img.mime))
+            content.put(ClaudeProtocol.textBlock(request.prompt))
+            return content
+        }
     }
 }
 

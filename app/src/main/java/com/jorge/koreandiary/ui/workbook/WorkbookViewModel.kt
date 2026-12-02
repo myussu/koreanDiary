@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.ai.CorrectionRequest
 import com.jorge.koreandiary.ai.ExplainParser
+import com.jorge.koreandiary.ai.ImageAttachment
 import com.jorge.koreandiary.ai.ItemExplanation
 import com.jorge.koreandiary.ai.ParseException
 import com.jorge.koreandiary.ai.Prompts
@@ -40,6 +41,7 @@ import com.jorge.koreandiary.workbook.LessonContext
 import com.jorge.koreandiary.workbook.ManualWord
 import com.jorge.koreandiary.workbook.WorkbookPractice
 import com.jorge.koreandiary.workbook.WorkbookSession
+import com.jorge.koreandiary.workbook.WorkbookStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,7 +65,14 @@ data class WorkbookUiState(
     val review: WorkbookReview? = null,
     val provider: String = ProviderId.SHARE,
     val busy: String? = null,
+    /** En qué paso se está ejecutando la operación actual (para mostrar el progreso ahí mismo). */
+    val busyStage: WorkbookStage? = null,
     val message: String? = null,
+    /** En qué paso corresponde mostrar el aviso/error; null = aviso general (p. ej. gramática o Anki). */
+    val messageStage: WorkbookStage? = null,
+    /** Se agregaron o quitaron fotos después de pedir pistas/revisión: invita a pedir otra vez. */
+    val hintsDirty: Boolean = false,
+    val reviewDirty: Boolean = false,
     /** Sin API: se compartió con un chat y falta pegar la respuesta de este paso. */
     val awaitingPaste: WorkbookStage? = null,
     /** Gramáticas de la página que ya están en tu lista. */
@@ -265,7 +274,8 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         0 -> "Ya estaban en tu lista."
                         1 -> "1 gramática agregada a tu lista. El diario te la va a sugerir."
                         else -> "${added.size} gramáticas agregadas a tu lista. El diario te las va a sugerir."
-                    }
+                    },
+                    messageStage = WorkbookStage.HINTS,
                 )
             }
         }
@@ -276,28 +286,102 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         _state.update { it.copy(provider = id, failed = null, alternative = null) }
     }
 
-    fun dismissMessage() = _state.update { it.copy(message = null, failed = null, alternative = null) }
+    fun dismissMessage() = _state.update { it.copy(message = null, messageStage = null, failed = null, alternative = null) }
 
-    fun showMessage(text: String) = _state.update { it.copy(message = text) }
+    fun showMessage(text: String, stage: WorkbookStage? = null) =
+        _state.update { it.copy(message = text, messageStage = stage) }
 
-    /** Foto de la cámara o la galería. Al guardarla, se pide el paso correspondiente. */
-    fun onPhoto(stage: WorkbookStage, source: Uri) {
+    /** Foto de la cámara o la galería. Solo la agrega al paso para permitir varias páginas antes de enviar. */
+    fun onPhoto(stage: WorkbookStage, source: Uri) = onPhotos(stage, listOf(source))
+
+    /** Agrega una o varias fotos consecutivas al paso (hasta [WorkbookStore.MAX_PHOTOS_PER_STAGE]). */
+    fun onPhotos(stage: WorkbookStage, sources: List<Uri>) {
+        if (sources.isEmpty()) return
         viewModelScope.launch {
             loadJob.join()
             val session = _state.value.session ?: return@launch
-            _state.update { it.copy(busy = "Preparando la foto…", message = null) }
+            val current = if (stage == WorkbookStage.HINTS) session.pagePhotos else session.reviewPhotos
+            val remaining = WorkbookStore.MAX_PHOTOS_PER_STAGE - current.size
+            if (remaining <= 0) {
+                _state.update {
+                    it.copy(
+                        message = "Máximo ${WorkbookStore.MAX_PHOTOS_PER_STAGE} páginas por paso. Quita una si quieres cambiarla.",
+                        messageStage = stage,
+                    )
+                }
+                return@launch
+            }
+            val toImport = sources.take(remaining)
+            _state.update {
+                it.copy(
+                    busy = if (toImport.size == 1) "Preparando la foto…" else "Preparando ${toImport.size} fotos…",
+                    busyStage = stage,
+                    message = null,
+                    messageStage = null,
+                )
+            }
             try {
-                val name = if (stage == WorkbookStage.HINTS) "pagina.jpg" else "respuestas.jpg"
-                val file = c.workbook.importPhoto(session.id, source, name)
+                val prefix = if (stage == WorkbookStage.HINTS) "pagina" else "respuestas"
+                val names = current.toMutableList()
+                for (source in toImport) {
+                    val name = WorkbookStore.nextPhotoName(prefix, names)
+                    val file = c.workbook.importPhoto(session.id, source, name)
+                    names += file.name
+                }
                 c.workbook.captureFile(session.id).delete()
-                val updated = if (stage == WorkbookStage.HINTS) session.copy(pagePhoto = file.name) else session.copy(reviewPhoto = file.name)
+                val updated = if (stage == WorkbookStage.HINTS) {
+                    session.copy(pagePhotos = names)
+                } else {
+                    session.copy(reviewPhotos = names)
+                }
                 saveSession(updated)
-                _state.update { it.copy(session = updated, busy = null) }
-                request(stage)
+                val clipped = if (sources.size > remaining) {
+                    "Solo se agregaron $remaining (máximo ${WorkbookStore.MAX_PHOTOS_PER_STAGE} páginas por paso)."
+                } else null
+                _state.update {
+                    it.copy(
+                        session = updated,
+                        busy = null,
+                        busyStage = null,
+                        hintsDirty = it.hintsDirty || (stage == WorkbookStage.HINTS && it.hints != null),
+                        reviewDirty = it.reviewDirty || (stage == WorkbookStage.REVIEW && it.review != null),
+                        message = clipped,
+                        messageStage = if (clipped != null) stage else null,
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(busy = null, message = "No se pudo guardar la foto: ${e.message}") }
+                _state.update {
+                    it.copy(
+                        busy = null,
+                        busyStage = null,
+                        message = "No se pudo guardar la foto: ${e.message}",
+                        messageStage = stage,
+                    )
+                }
+            }
+        }
+    }
+
+    /** Quita una foto agregada por error o movida antes de enviarla a la IA. */
+    fun removePhoto(stage: WorkbookStage, name: String) {
+        if (requestJob?.isActive == true) return
+        viewModelScope.launch {
+            val session = _state.value.session ?: return@launch
+            val updated = if (stage == WorkbookStage.HINTS) {
+                session.copy(pagePhotos = session.pagePhotos.filterNot { it == name })
+            } else {
+                session.copy(reviewPhotos = session.reviewPhotos.filterNot { it == name })
+            }
+            saveSession(updated)
+            c.workbook.removePhoto(session.id, name)
+            _state.update {
+                it.copy(
+                    session = updated,
+                    hintsDirty = it.hintsDirty || (stage == WorkbookStage.HINTS && it.hints != null && updated.pagePhotos.isNotEmpty()),
+                    reviewDirty = it.reviewDirty || (stage == WorkbookStage.REVIEW && it.review != null && updated.reviewPhotos.isNotEmpty()),
+                )
             }
         }
     }
@@ -318,11 +402,24 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             val st = _state.value
             val session = st.session ?: return@launch
             val settings = c.settings.state.value
-            val photoName = if (stage == WorkbookStage.HINTS) session.pagePhoto else session.reviewPhoto
-            if (photoName == null) {
-                _state.update { it.copy(message = "Primero toma la foto.") }
+            val photoNames = if (stage == WorkbookStage.HINTS) session.pagePhotos else session.reviewPhotos
+            if (photoNames.isEmpty()) {
+                _state.update { it.copy(message = "Primero toma al menos una foto.", messageStage = stage) }
                 return@launch
             }
+            val photos = withContext(Dispatchers.IO) {
+                photoNames.map { c.workbook.file(session.id, it) }.filter { it.exists() }
+            }
+            if (photos.isEmpty()) {
+                _state.update {
+                    it.copy(
+                        message = "Esas fotos ya no están en este celular (las fotos no viajan en la copia de Google). Toma otra.",
+                        messageStage = stage,
+                    )
+                }
+                return@launch
+            }
+            val pageCount = photos.size
             val prompt = when (stage) {
                 WorkbookStage.HINTS -> {
                     // Se guarda con qué gramática se pidieron, para la revisión y para reabrir la sesión.
@@ -332,33 +429,34 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         _state.update { it.copy(session = updated) }
                     }
                     val previous = c.study.previousGrammar(settings.grammarLevelList, st.focus, System.currentTimeMillis())
-                    Prompts.workbookHints(settings.level, settings.standardLevel, st.focus, previous)
+                    Prompts.workbookHints(settings.level, settings.standardLevel, st.focus, previous, pageCount = pageCount)
                 }
                 WorkbookStage.REVIEW -> {
                     val hints = st.hints ?: run {
-                        _state.update { it.copy(message = "Primero pide las pistas de la página.") }
+                        _state.update { it.copy(message = "Primero pide las pistas de la página.", messageStage = stage) }
                         return@launch
                     }
                     val lesson = _state.value.session?.focus.orEmpty().ifEmpty { hints.grammar.filter { it.focus }.map { it.form } }
-                    Prompts.workbookReview(settings.level, settings.standardLevel, hints.exercises, lesson)
+                    Prompts.workbookReview(settings.level, settings.standardLevel, hints.exercises, lesson, pageCount = pageCount)
                 }
-            }
-            val photo = c.workbook.file(session.id, photoName)
-            if (!withContext(Dispatchers.IO) { photo.exists() }) {
-                _state.update { it.copy(message = "Esa foto ya no está en este celular (las fotos no viajan en la copia de Google). Toma otra.") }
-                return@launch
             }
 
             if (st.provider == ProviderId.SHARE) {
-                _shareIntents.send(ShareFlow.photoIntent(c.app, prompt, photo))
-                _state.update { it.copy(awaitingPaste = stage, message = "El prompt también quedó copiado. Copia la respuesta del chat y pégala aquí.") }
+                _shareIntents.send(ShareFlow.photosIntent(c.app, prompt, photos))
+                _state.update {
+                    it.copy(
+                        awaitingPaste = stage,
+                        message = "El prompt también quedó copiado. Copia la respuesta del chat y pégala aquí.",
+                        messageStage = stage,
+                    )
+                }
                 return@launch
             }
             // Leer una foto de letra impresa y a mano es lo más difícil que hace la app: va con el modelo más
             // fuerte (en Gemini, el de las explicaciones), salvo que hayas elegido otro al fallar.
             val model = currentModel()
             val api = model?.let { c.providerFor(it) } ?: run {
-                _state.update { it.copy(message = "Falta configurar ese proveedor en Ajustes › IA.") }
+                _state.update { it.copy(message = "Falta configurar ese proveedor en Ajustes › IA.", messageStage = stage) }
                 return@launch
             }
             val limit = settings.dailyLimit(model.providerId)
@@ -366,17 +464,27 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 fail(stage, model, "Llegaste al límite diario de ${model.label} ($limit).")
                 return@launch
             }
+            val pagesSuffix = if (pageCount > 1) " ($pageCount páginas)" else ""
             _state.update {
                 it.copy(
-                    busy = if (stage == WorkbookStage.HINTS) "Leyendo la página con ${model.label}…" else "Revisando tus respuestas con ${model.label}…",
+                    busy = if (stage == WorkbookStage.HINTS) "Leyendo la página$pagesSuffix con ${model.label}…"
+                    else "Revisando tus respuestas$pagesSuffix con ${model.label}…",
+                    busyStage = stage,
                     message = null,
+                    messageStage = null,
                     failed = null,
                     alternative = null,
                 )
             }
             try {
-                val bytes = withContext(Dispatchers.IO) { photo.readBytes() }
-                val raw = api.complete(CorrectionRequest(prompt, bytes, "image/jpeg"))
+                val bytesList = withContext(Dispatchers.IO) { photos.map { it.readBytes() } }
+                val request = CorrectionRequest(
+                    prompt = prompt,
+                    image = bytesList.first(),
+                    imageMime = "image/jpeg",
+                    extraImages = bytesList.drop(1).map { ImageAttachment(it, "image/jpeg") },
+                )
+                val raw = api.complete(request)
                 c.settings.registerUse(model.providerId)
                 handle(stage, raw)
             } catch (e: ProviderException) {
@@ -414,7 +522,14 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
     private fun currentModel(): ExplainOption? = chosenModel?.takeIf { it in modelOptions() } ?: modelOptions().firstOrNull()
 
     private fun fail(stage: WorkbookStage, model: ExplainOption, message: String) = _state.update {
-        it.copy(busy = null, message = message, failed = stage, alternative = ExplainChoice.next(modelOptions(), model))
+        it.copy(
+            busy = null,
+            busyStage = null,
+            message = message,
+            messageStage = stage,
+            failed = stage,
+            alternative = ExplainChoice.next(modelOptions(), model),
+        )
     }
 
     /** «Reintentar» el paso que falló, con el mismo modelo. */
@@ -440,7 +555,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 handle(stage, raw)
                 _state.update { it.copy(awaitingPaste = null) }
             } catch (e: ParseException) {
-                _state.update { it.copy(message = "No se pudo leer la respuesta: ${e.message}") }
+                _state.update { it.copy(message = "No se pudo leer la respuesta: ${e.message}", messageStage = stage) }
             }
         }
     }
@@ -463,7 +578,15 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 val grammarNote = if (hints.grammar.isNotEmpty()) " Elige qué gramática agregar a tu lista." else ""
                 val exercisesNote = if (hints.exercises.isEmpty()) "Página sin ejercicios." else "${hints.exercises.size} ejercicios con pistas."
                 _state.update {
-                    it.copy(session = updated, hints = hints, busy = null, message = "$exercisesNote$vocabNote$grammarNote")
+                    it.copy(
+                        session = updated,
+                        hints = hints,
+                        busy = null,
+                        busyStage = null,
+                        hintsDirty = false,
+                        message = "$exercisesNote$vocabNote$grammarNote",
+                        messageStage = WorkbookStage.HINTS,
+                    )
                 }
                 refreshPageGrammar(hints)
                 refreshVocabGloss(hints)
@@ -502,7 +625,15 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 saveSession(updated)
                 val ok = review.items.count { it.status == com.jorge.koreandiary.ai.ReviewStatus.OK }
                 _state.update {
-                    it.copy(session = updated, review = review, busy = null, message = "$ok de ${review.items.size} respuestas bien.$fsrsNote")
+                    it.copy(
+                        session = updated,
+                        review = review,
+                        busy = null,
+                        busyStage = null,
+                        reviewDirty = false,
+                        message = "$ok de ${review.items.size} respuestas bien.$fsrsNote",
+                        messageStage = WorkbookStage.REVIEW,
+                    )
                 }
                 refreshAnki()
             }
@@ -664,10 +795,10 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         val review = _state.value.review ?: return
         val items = WorkbookPractice.drill(review)
         if (items.isEmpty()) {
-            _state.update { it.copy(message = "No hay correcciones ni versiones más naturales para practicar.") }
+            _state.update { it.copy(message = "No hay correcciones ni versiones más naturales para practicar.", messageStage = WorkbookStage.REVIEW) }
             return
         }
-        _state.update { it.copy(drill = DrillState(items), message = null) }
+        _state.update { it.copy(drill = DrillState(items), message = null, messageStage = null) }
     }
 
     fun drillListen() {
@@ -727,7 +858,13 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
 
     private fun finishDrill(d: DrillState) {
         speech?.stopListening()
-        _state.update { it.copy(drill = null, message = "Dijiste bien ${d.passed.size} de ${d.items.size} correcciones.") }
+        _state.update {
+            it.copy(
+                drill = null,
+                message = "Dijiste bien ${d.passed.size} de ${d.items.size} correcciones.",
+                messageStage = WorkbookStage.REVIEW,
+            )
+        }
         val session = _state.value.session ?: return
         // Se guarda el mejor resultado.
         if (d.passed.isNotEmpty() && d.passed.size >= session.drillPassed) {
@@ -962,4 +1099,12 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
     /** Foto guardada de la sesión, o null si no hay o ya no está en este celular. */
     fun photoFile(name: String?): File? =
         name?.let { n -> _state.value.session?.let { c.workbook.file(it.id, n) } }?.takeIf { it.exists() }
+
+    /** Fotos existentes en este celular, en el orden en que se agregaron. */
+    fun photoFiles(names: List<String>): List<Pair<String, File>> {
+        val session = _state.value.session ?: return emptyList()
+        return names.mapNotNull { name ->
+            c.workbook.file(session.id, name).takeIf { it.exists() }?.let { name to it }
+        }
+    }
 }

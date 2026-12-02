@@ -314,8 +314,20 @@ object Prompts {
      * como -다는 것이다 y -다는 점이다); vacía para que la IA la deduzca.
      * [previous]: patrones que ya estudió (máx. ~30), para que las pistas salgan de su lista.
      */
-    fun workbookHints(level: String, standardLevel: Int, focus: List<String>, previous: List<String>): String = buildString {
-        appendLine("Eres profesor de coreano. La imagen es una página de un libro de coreano (student book, workbook u otro) de un estudiante hispanohablante de nivel $level (≈ nivel $standardLevel de 6 del 국제 통용 한국어 표준 교육과정). Responde SOLO con un objeto JSON válido, sin texto extra ni bloques de código.")
+    fun workbookHints(
+        level: String,
+        standardLevel: Int,
+        focus: List<String>,
+        previous: List<String>,
+        pageCount: Int = 1,
+    ): String = buildString {
+        if (pageCount > 1) {
+            appendLine(
+                "Eres profesor de coreano. Las $pageCount imágenes son páginas consecutivas de un libro de coreano (student book, workbook u otro), en orden (imagen 1 primero, luego la siguiente), de un estudiante hispanohablante de nivel $level (≈ nivel $standardLevel de 6 del 국제 통용 한국어 표준 교육과정). Trátalas como una sola hoja continua: la indicación, el ejemplo (<보기>), el recuadro de palabras o la lectura de una imagen aplican a los ejercicios que continúan en las siguientes. Responde SOLO con un objeto JSON válido, sin texto extra ni bloques de código."
+            )
+        } else {
+            appendLine("Eres profesor de coreano. La imagen es una página de un libro de coreano (student book, workbook u otro) de un estudiante hispanohablante de nivel $level (≈ nivel $standardLevel de 6 del 국제 통용 한국어 표준 교육과정). Responde SOLO con un objeto JSON válido, sin texto extra ni bloques de código.")
+        }
         appendLine(SPANISH)
         appendLine()
         val lesson = focus.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -369,8 +381,20 @@ object Prompts {
         appendLine("Responde SOLO con un objeto JSON, sin texto extra ni bloques de código: {\"en\": \"...\"}")
     }
 
-    fun workbookReview(level: String, standardLevel: Int, exercises: List<WorkbookExercise>, lesson: List<String> = emptyList()): String = buildString {
-        appendLine("Eres profesor de coreano. La imagen muestra las respuestas que un estudiante hispanohablante de nivel $level (≈ nivel $standardLevel de 6) escribió a mano en una página de su libro. Responde SOLO con un objeto JSON válido, sin texto extra ni bloques de código.")
+    fun workbookReview(
+        level: String,
+        standardLevel: Int,
+        exercises: List<WorkbookExercise>,
+        lesson: List<String> = emptyList(),
+        pageCount: Int = 1,
+    ): String = buildString {
+        if (pageCount > 1) {
+            appendLine(
+                "Eres profesor de coreano. Las $pageCount imágenes muestran, en orden, las respuestas que un estudiante hispanohablante de nivel $level (≈ nivel $standardLevel de 6) escribió a mano en páginas consecutivas de su libro. Trátalas como una sola hoja continua y revisa todas las respuestas que aparezcan en ellas. Responde SOLO con un objeto JSON válido, sin texto extra ni bloques de código."
+            )
+        } else {
+            appendLine("Eres profesor de coreano. La imagen muestra las respuestas que un estudiante hispanohablante de nivel $level (≈ nivel $standardLevel de 6) escribió a mano en una página de su libro. Responde SOLO con un objeto JSON válido, sin texto extra ni bloques de código.")
+        }
         appendLine(SPANISH)
         appendLine()
         if (lesson.isNotEmpty()) {

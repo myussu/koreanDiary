@@ -18,12 +18,14 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 
-/** Una página de un libro (workbook, student book u otro): foto, pistas de la IA y revisión de lo que escribiste. */
+/** Una página (o varias páginas consecutivas) de un libro: fotos, pistas de la IA y revisión de lo que escribiste. */
 data class WorkbookSession(
     val id: Long,
     val createdAt: Long,
-    val pagePhoto: String? = null,
-    val reviewPhoto: String? = null,
+    /** Fotos de la página en orden (1 o varias si la indicación y los ejercicios continúan en otra página). */
+    val pagePhotos: List<String> = emptyList(),
+    /** Fotos de tus respuestas manuscritas en orden. */
+    val reviewPhotos: List<String> = emptyList(),
     /** Respuestas crudas de la IA; se vuelven a leer con WorkbookParser al abrir la sesión. */
     val hintsRaw: String? = null,
     val reviewRaw: String? = null,
@@ -41,7 +43,11 @@ data class WorkbookSession(
     val drillTotal: Int = 0,
     /** Palabras que agregaste a mano a las tarjetas para Anki porque la página no las trajo (강하다). */
     val ankiManual: List<ManualWord> = emptyList(),
-)
+) {
+    /** Primera foto de cada paso (compatibilidad con llamadas/sesiones de una sola foto). */
+    val pagePhoto: String? get() = pagePhotos.firstOrNull()
+    val reviewPhoto: String? get() = reviewPhotos.firstOrNull()
+}
 
 /** Una palabra agregada a mano: su forma y el significado en inglés que dio la IA (vacío si no hubo). */
 data class ManualWord(val form: String, val english: String = "")
@@ -190,6 +196,12 @@ class WorkbookStore(private val context: Context) {
         out
     }
 
+    /** Borra una foto guardada de la sesión (tanto en la carpeta actual como en la heredada). */
+    suspend fun removePhoto(id: Long, name: String) = withContext(Dispatchers.IO) {
+        File(photoDir(id), name).delete()
+        File(dir(id), name).delete()
+    }
+
     private fun dir(id: Long) = File(root, id.toString())
 
     private fun photoDir(id: Long) = File(photoRoot, id.toString())
@@ -199,11 +211,13 @@ class WorkbookStore(private val context: Context) {
         if (!f.exists()) return null
         return try {
             val o = JSONObject(f.readText())
+            val pagePhotos = readPhotoList(o, "pagePhotos", "pagePhoto")
+            val reviewPhotos = readPhotoList(o, "reviewPhotos", "reviewPhoto")
             WorkbookSession(
                 id = o.getLong("id"),
                 createdAt = o.optLong("createdAt", id),
-                pagePhoto = o.optString("pagePhoto").ifBlank { null },
-                reviewPhoto = o.optString("reviewPhoto").ifBlank { null },
+                pagePhotos = pagePhotos,
+                reviewPhotos = reviewPhotos,
                 hintsRaw = o.optString("hintsRaw").ifBlank { null },
                 reviewRaw = o.optString("reviewRaw").ifBlank { null },
                 vocabAdded = o.optInt("vocabAdded"),
@@ -230,8 +244,11 @@ class WorkbookStore(private val context: Context) {
         val o = JSONObject()
             .put("id", s.id)
             .put("createdAt", s.createdAt)
-            .put("pagePhoto", s.pagePhoto ?: "")
-            .put("reviewPhoto", s.reviewPhoto ?: "")
+            // Las versiones anteriores leen una sola foto por paso; las actuales leen la lista en orden.
+            .put("pagePhoto", s.pagePhotos.firstOrNull() ?: "")
+            .put("pagePhotos", org.json.JSONArray(s.pagePhotos))
+            .put("reviewPhoto", s.reviewPhotos.firstOrNull() ?: "")
+            .put("reviewPhotos", org.json.JSONArray(s.reviewPhotos))
             .put("hintsRaw", s.hintsRaw ?: "")
             .put("reviewRaw", s.reviewRaw ?: "")
             .put("vocabAdded", s.vocabAdded)
@@ -261,5 +278,30 @@ class WorkbookStore(private val context: Context) {
 
     companion object {
         private const val MAX_SIDE = 1600
+        /** Hasta 4 páginas consecutivas por paso (p. ej. indicación + ejercicios en la página siguiente). */
+        const val MAX_PHOTOS_PER_STAGE = 4
+
+        /** Nombre único para una foto nueva del paso sin colisionar con fotos ya guardadas. */
+        internal fun nextPhotoName(prefix: String, existing: Collection<String>): String {
+            var n = existing.size + 1
+            var candidate = if (n == 1) "$prefix.jpg" else "${prefix}_$n.jpg"
+            while (candidate in existing) {
+                n++
+                candidate = "${prefix}_$n.jpg"
+            }
+            return candidate
+        }
+
+        /** Lee la lista de fotos o cae al campo escalar de sesiones guardadas antes de multi-foto. */
+        internal fun readPhotoList(o: JSONObject, arrayKey: String, legacyKey: String): List<String> {
+            val fromArray = o.optJSONArray(arrayKey)?.let { a ->
+                (0 until a.length()).mapNotNull { i ->
+                    if (a.isNull(i)) null else a.optString(i).trim().takeIf { it.isNotEmpty() }
+                }
+            }
+            if (fromArray != null) return fromArray
+            val legacy = if (o.isNull(legacyKey)) "" else o.optString(legacyKey).trim()
+            return if (legacy.isEmpty()) emptyList() else listOf(legacy)
+        }
     }
 }

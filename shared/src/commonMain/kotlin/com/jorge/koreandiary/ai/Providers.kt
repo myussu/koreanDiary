@@ -8,8 +8,26 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** [image]: PNG o JPEG; [imageMime] dice cuál. */
-data class CorrectionRequest(val prompt: String, val image: ByteArray? = null, val imageMime: String = "image/png")
+/** Una imagen adjunta a un pedido (PNG o JPEG). */
+data class ImageAttachment(val bytes: ByteArray, val mime: String = "image/png")
+
+/**
+ * [image]: PNG o JPEG; [imageMime] dice cuál.
+ * [extraImages]: páginas adicionales en orden (p. ej. un ejercicio del workbook que sigue en la otra página).
+ */
+data class CorrectionRequest(
+    val prompt: String,
+    val image: ByteArray? = null,
+    val imageMime: String = "image/png",
+    val extraImages: List<ImageAttachment> = emptyList(),
+) {
+    /** Todas las imágenes del pedido en orden (principal primero, luego adicionales). */
+    val allImages: List<ImageAttachment>
+        get() = buildList {
+            image?.let { add(ImageAttachment(it, imageMime)) }
+            addAll(extraImages)
+        }
+}
 
 /**
  * Capa intermedia: cada proveedor (Gemini, Azure, Claude, un servidor propio...) implementa esto
@@ -172,16 +190,9 @@ class GeminiProvider(
     override val id = "gemini"
 
     override suspend fun complete(request: CorrectionRequest): String = withContext(Dispatchers.IO) {
-        val input = JSONArray().put(JSONObject().put("type", "text").put("text", request.prompt))
-        request.image?.let {
-            input.put(
-                JSONObject().put("type", "image").put("mime_type", request.imageMime)
-                    .put("data", java.util.Base64.getEncoder().encodeToString(it))
-            )
-        }
         val body = JSONObject()
             .put("model", model)
-            .put("input", input)
+            .put("input", buildInput(request))
             // No guardar la conversación en los servidores de Google.
             .put("store", false)
         val json = postJson(ENDPOINT, mapOf("x-goog-api-key" to apiKey, "Api-Revision" to API_REVISION), body, "Gemini")
@@ -191,6 +202,17 @@ class GeminiProvider(
     companion object {
         internal const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
         internal const val API_REVISION = "2026-05-20"
+
+        internal fun buildInput(request: CorrectionRequest): JSONArray {
+            val input = JSONArray().put(JSONObject().put("type", "text").put("text", request.prompt))
+            for (img in request.allImages) {
+                input.put(
+                    JSONObject().put("type", "image").put("mime_type", img.mime)
+                        .put("data", java.util.Base64.getEncoder().encodeToString(img.bytes))
+                )
+            }
+            return input
+        }
 
         /** Interactions API: steps[].content[] con type "text". Acepta también el formato de generateContent. */
         internal fun extractText(json: JSONObject): String? {
@@ -241,11 +263,7 @@ class AzureOpenAIProvider(
         } catch (e: IllegalArgumentException) {
             throw ProviderException("El endpoint de Azure no es válido. Revísalo en Ajustes › IA (por ejemplo: mi-recurso.openai.azure.com).")
         }
-        val content = JSONArray().put(JSONObject().put("type", "input_text").put("text", request.prompt))
-        request.image?.let {
-            val b64 = java.util.Base64.getEncoder().encodeToString(it)
-            content.put(JSONObject().put("type", "input_image").put("image_url", "data:${request.imageMime};base64,$b64"))
-        }
+        val content = buildContent(request)
         fun body(withReasoning: Boolean) = JSONObject()
             .put("model", deployment)
             .put("input", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
@@ -273,6 +291,15 @@ class AzureOpenAIProvider(
     }
 
     companion object {
+        internal fun buildContent(request: CorrectionRequest): JSONArray {
+            val content = JSONArray().put(JSONObject().put("type", "input_text").put("text", request.prompt))
+            for (img in request.allImages) {
+                val b64 = java.util.Base64.getEncoder().encodeToString(img.bytes)
+                content.put(JSONObject().put("type", "input_image").put("image_url", "data:${img.mime};base64,$b64"))
+            }
+            return content
+        }
+
         /** Responses API: output[] con items "message" cuyo content[] trae "output_text". */
         internal fun extractText(json: JSONObject): String? {
             json.optText("output_text")?.takeIf { it.isNotBlank() }?.let { return it }
