@@ -14,6 +14,7 @@ import com.jorge.koreandiary.mascot.*
 import com.jorge.koreandiary.ui.*
 import com.jorge.koreandiary.voice.KoreanSpeech
 import com.sun.jna.platform.win32.Kernel32
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -52,7 +53,15 @@ internal fun AppContainer.pageSpeech() = KoreanSpeech()
                 saving = true
                 val save = vm.saveTypedDraft(draft)
                 scope.launch {
-                    runCatching { save.await() }.onSuccess { open = false }.onFailure { saveError = it.message; saving = false }
+                    try {
+                        save.await()
+                        open = false
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        saveError = e.message
+                        saving = false
+                    }
                 }
             }, enabled = !saving && draft.isNotBlank()) { Text(if (saving) "Guardando…" else "Guardar borrador") }
         }
@@ -97,12 +106,14 @@ internal fun AppContainer.pageSpeech() = KoreanSpeech()
 @Composable internal fun HandlePageShare(vm: PageViewModel): Boolean {
     var request by remember(vm) { mutableStateOf<PageShare?>(null) }
     var info by remember(vm) { mutableStateOf("") }
+    var savingImage by remember(vm) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     fun copy(prompt: String) = runCatching {
         Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(prompt), null)
     }.fold({ "Texto copiado. Pégalo en tu chat." }, { "El portapapeles está ocupado. Vuelve a copiar el texto." })
     LaunchedEffect(vm) { vm.shareIntents.collect { info = "Copia las instrucciones para enviarlas a tu chat."; request = it } }
     val share = request ?: return false
-    AlertDialog(onDismissRequest = { request = null }, title = { Text("Compartir con un chat") },
+    AlertDialog(onDismissRequest = { if (!savingImage) request = null }, title = { Text("Compartir con un chat") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(info)
@@ -117,45 +128,67 @@ internal fun AppContainer.pageSpeech() = KoreanSpeech()
                 }
                 if (share.strokes.isNotEmpty()) {
                     Text("Guarda la hoja si quieres adjuntarla al mismo mensaje.")
-                    AppOutlinedButton(onClick = {
+                    AppOutlinedButton(enabled = !savingImage, onClick = {
                         val dialog = FileDialog(KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow as? Frame,
                             "Guardar la hoja manuscrita", FileDialog.SAVE)
-                        try {
+                        val target = try {
                             dialog.file = "pagina.png"
                             dialog.isVisible = true
                             dialog.file?.let { name ->
-                                val target = File(dialog.directory, if (name.endsWith(".png", true)) name else "$name.png")
-                                info = runCatching { ImageIO.write(renderSheet(share), "png", target); "Imagen guardada en " + target.name }
-                                    .getOrElse { "No se pudo guardar la imagen: " + it.message }
+                                File(dialog.directory, if (name.endsWith(".png", true)) name else "$name.png")
                             }
                         } finally { dialog.dispose() }
-                    }) { Text("Guardar imagen…") }
+                        if (target != null) {
+                            savingImage = true
+                            info = "Guardando imagen…"
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) { ImageIO.write(renderSheet(share), "png", target) }
+                                    info = "Imagen guardada en " + target.name
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    info = "No se pudo guardar la imagen: " + e.message
+                                } finally {
+                                    savingImage = false
+                                }
+                            }
+                        }
+                    }) { Text(if (savingImage) "Guardando…" else "Guardar imagen…") }
                 }
                 Text("Cuando tengas la respuesta, vuelve a la página y pégala.")
             }
-        }, confirmButton = { AppButton(onClick = { request = null }) { Text("Continuar") } },
+        }, confirmButton = { AppButton(onClick = { request = null }, enabled = !savingImage) { Text("Continuar") } },
         dismissButton = { AppTextButton(onClick = { info = copy(share.prompt) }) { Text("Copiar texto") } })
     return true
 }
 
+private const val MAX_SHEET_WIDTH = 2048
+private const val MAX_SHEET_HEIGHT = 8192
+
 private fun renderSheet(share: PageShare): BufferedImage {
-    val width = share.width.coerceAtLeast(1)
-    val height = maxOf(share.height, ((share.strokes.maxOfOrNull { it.maxY } ?: 0f) + share.lineHeight).toInt(), 1)
+    val step = share.lineHeight.takeIf { it.isFinite() && it > 1f } ?: 64f
+    val lastY = share.strokes.maxOfOrNull { it.maxY }?.takeIf { it.isFinite() } ?: 0f
+    val rawW = share.width.coerceAtLeast(1).toFloat()
+    val rawH = maxOf(share.height.coerceAtLeast(1).toFloat(), lastY + step)
+    val scale = minOf(1f, MAX_SHEET_WIDTH / rawW, MAX_SHEET_HEIGHT / rawH)
+    val width = (rawW * scale).toInt().coerceIn(1, MAX_SHEET_WIDTH)
+    val height = (rawH * scale).toInt().coerceIn(1, MAX_SHEET_HEIGHT)
     val image = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
     val g = image.createGraphics()
     try {
         g.color = java.awt.Color.WHITE
         g.fillRect(0, 0, width, height)
+        g.scale(scale.toDouble(), scale.toDouble())
         g.color = java.awt.Color(0xd5dce6)
-        val step = share.lineHeight.coerceAtLeast(1f)
         var y = step
-        while (y < height) { g.drawLine(0, y.toInt(), width, y.toInt()); y += step }
+        while (y < rawH) { g.drawLine(0, y.toInt(), rawW.toInt(), y.toInt()); y += step }
         g.color = java.awt.Color(0x1a1a2e)
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
         g.stroke = BasicStroke(5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
         for (stroke in share.strokes) {
             val head = stroke.points.firstOrNull() ?: continue
-            if (stroke.points.size == 1) g.fillOval(head.x.toInt()-2, head.y.toInt()-2, 5, 5)
+            if (stroke.points.size == 1) g.fillOval(head.x.toInt() - 2, head.y.toInt() - 2, 5, 5)
             else {
                 val path = Path2D.Float()
                 path.moveTo(head.x, head.y)

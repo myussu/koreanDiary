@@ -180,7 +180,8 @@ internal class StudyProjection(private val db: AppDatabase) {
             val history = rated[type to id].orEmpty().sortedWith(compareBy({ it.at }, { it.syncId }))
             for (e in history) {
                 if (seed != null && e.at <= seed.getLong(2)) continue
-                val next = Fsrs.review(model, Fsrs.Rating.entries.first { it.value == e.rating }, e.at)
+                val rating = Fsrs.Rating.entries.firstOrNull { it.value == e.rating } ?: continue
+                val next = Fsrs.review(model, rating, e.at)
                 model = next.memory
                 due = next.dueAt
             }

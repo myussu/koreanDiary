@@ -236,4 +236,39 @@ class AnkiCardsTest {
         assertFalse(CardAudio.fileName("학교", "Kore") == CardAudio.fileName("학교", "Puck"))
         assertTrue(CardAudio.fileName("학교", "Kore").matches(Regex("diario_[0-9a-f]{32}\\.wav")))
     }
+
+    @Test
+    fun manualWordDoesNotAttachUnrelatedSinglePageSentence() {
+        val singleSentenceHints = WorkbookParser.parseHints(
+            """{"ejercicios": [{"n": "1", "e": "x", "p": [], "r": "오늘 날씨가 정말 좋아요.", "rt": "The weather is really nice today."}],
+                "vocab": []}"""
+        )
+        val unrelated = WorkbookCards.manualWord(
+            written = "강하다",
+            english = "to be strong",
+            hints = singleSentenceHints,
+            review = null,
+            dictionary = KiwiFixtures.dictionary,
+            catalog = null,
+            analyzer = null,
+            source = "Workbook",
+            month = "2026-11",
+        )!!
+        assertEquals("Una palabra ajena no debe heredar la única oración de la página", "", unrelated.card.sentence)
+        assertEquals("", unrelated.card.translation)
+
+        val related = WorkbookCards.manualWord(
+            written = "날씨",
+            english = "weather",
+            hints = singleSentenceHints,
+            review = null,
+            dictionary = KiwiFixtures.dictionary,
+            catalog = null,
+            analyzer = null,
+            source = "Workbook",
+            month = "2026-11",
+        )!!
+        assertEquals("오늘 날씨가 정말 좋아요.", related.card.sentence)
+        assertEquals("The weather is really nice today.", related.card.translation)
+    }
 }

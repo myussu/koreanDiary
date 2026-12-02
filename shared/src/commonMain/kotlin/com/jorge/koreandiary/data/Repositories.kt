@@ -794,7 +794,7 @@ class StudyRepository(
      * Palabras impresas en una página del workbook: se agregan a la base como "vistas" (con su nivel del
      * estándar) pero SIN contar como repaso. Cuentan para FSRS solo cuando el estudiante las usa.
      */
-    suspend fun registerSeenWords(vocab: List<UsedItemDto>): Int {
+    suspend fun registerSeenWords(vocab: List<UsedItemDto>): Int = db.withWriteTransaction {
         var added = 0
         for (v in vocab.distinctBy { it.form.trim() }) {
             val base = v.form.trim()
@@ -814,7 +814,7 @@ class StudyRepository(
             )
             added++
         }
-        return added
+        added
     }
 
     /** ¿Ya está en tu lista? Mismo criterio que al registrar uso: tu forma, luego la del estándar y sus relacionadas. */
@@ -834,7 +834,7 @@ class StudyRepository(
      * Gramática que elegiste de una página del workbook (p. ej. la que enseña la lección).
      * Entra a tu lista sin contar como repaso, para que el diario te la sugiera. Devuelve lo agregado por forma de la página.
      */
-    suspend fun registerWorkbookGrammar(items: List<WorkbookGrammar>, unit: Int?): Map<String, GrammarPoint> {
+    suspend fun registerWorkbookGrammar(items: List<WorkbookGrammar>, unit: Int?): Map<String, GrammarPoint> = db.withWriteTransaction {
         val mine = study.allGrammar().toMutableList()
         val added = linkedMapOf<String, GrammarPoint>()
         for (g in items.distinctBy { it.form.trim() }) {
@@ -858,7 +858,7 @@ class StudyRepository(
             mine += stored
             added[g.form] = stored
         }
-        return added
+        added
     }
 
     suspend fun allGrammarPoints(): List<GrammarPoint> = study.allGrammar()
@@ -1068,10 +1068,10 @@ class DiaryRepository(private val db: AppDatabase) {
     /** Días con páginas que cuentan para la racha (ver `COUNTS_FOR_STREAK` en Daos.kt). */
     val pagesPerDay = diary.observePagesPerDay()
 
-    suspend fun newPage(now: Long, suggestedItems: String, kind: String = PageKind.DIARY, sceneJson: String? = null): Long {
+    suspend fun newPage(now: Long, suggestedItems: String, kind: String = PageKind.DIARY, sceneJson: String? = null): Long = db.withWriteTransaction {
         val today = LocalDate.now().toString()
         val entryId = diary.entryForDate(today)?.id ?: diary.insertEntry(DiaryEntry(date = today, createdAt = now))
-        return diary.insertPage(
+        diary.insertPage(
             DiaryPage(entryId = entryId, suggestedItems = suggestedItems, createdAt = now, updatedAt = now, kind = kind, sceneJson = sceneJson)
         )
     }

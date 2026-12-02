@@ -103,4 +103,21 @@ class SentencePartsTest {
         assertEquals(emptyList<String>(), cards[0].card.grammar.map { it.body })
         assertEquals(listOf("Escribiste «친구을 만났어요.». Después de vocal, 를."), cards[1].card.grammar.map { it.body })
     }
+
+    @Test
+    fun multiTurnDialoguesMatchTranslationsAndCounterpartsByOccurrence() {
+        val ko = "가: 안녕하세요? 나: 네, 안녕하세요. 가: 어디 가요? 나: 학교에 가요."
+        val en = "A: Hello? B: Yes, hello. A: Where are you going? B: I'm going to school."
+        val written = SentenceParts.split("가: 안녕하세요? 나: 네, 안녕하세요. 가: 어디에 가요? 나: 학교에 가요.")
+        val corrected = SentenceParts.split(ko)
+
+        assertEquals(listOf("A", "B", "A", "B"), corrected.map { it.mark })
+        assertEquals(
+            listOf("Hello?", "Yes, hello.", "Where are you going?", "I'm going to school."),
+            SentenceParts.translations(corrected, en),
+        )
+        // El segundo turno de 가 debe emparejarse con el segundo turno de 가, no con el primero.
+        assertEquals("어디에 가요?", SentenceParts.counterpart(written, corrected, 2))
+        assertEquals("학교에 가요.", SentenceParts.counterpart(written, corrected, 3))
+    }
 }

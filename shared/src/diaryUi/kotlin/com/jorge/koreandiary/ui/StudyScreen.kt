@@ -60,6 +60,7 @@ import com.jorge.koreandiary.data.db.PendingWord
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
 import com.jorge.koreandiary.pronunciation.SoundAlike
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -111,12 +112,12 @@ fun StudyScreen(
     }
     val scope = rememberCoroutineScope()
     val now = remember { System.currentTimeMillis() }
-    // «Tu nivel» y «Para agregar» se recalculan cuando cambia tu lista o tu repaso.
-    val report by produceState<LevelReport?>(null, words.size, grammar.size, states.size, settings.standardLevel) {
+    // «Tu nivel» y «Para agregar» se recalculan cuando cambia el contenido de tu lista o tu repaso (no solo su tamaño).
+    val report by produceState<LevelReport?>(null, words, grammar, states, settings.standardLevel) {
         value = container.study.levelReport(maxLevel = settings.standardLevel + 1)
     }
     val vocabTest = remember(settings.vocabTest) { VocabTest.decode(settings.vocabTest) }
-    var testing by remember { mutableStateOf(false) }
+    var testing by rememberSaveable { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -209,7 +210,6 @@ fun StudyScreen(
  */
 @Composable
 private fun PendingTab(container: AppContainer, pending: List<PendingWord>) {
-    val scope = rememberCoroutineScope()
     val alike by produceState(emptyMap<Long, SoundAlike.Suggestion>(), pending) {
         value = withContext(Dispatchers.Default) {
             pending.mapNotNull { p ->
@@ -227,8 +227,9 @@ private fun PendingTab(container: AppContainer, pending: List<PendingWord>) {
                     Text(p.baseForm, style = MaterialTheme.typography.titleMedium)
                     Text(listOfNotNull(p.type, p.meaning).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                 }
-                AppTextButton(onClick = { scope.launch { container.study.rejectPendingWord(p) } }) { Text("Descartar") }
-                AppButton(onClick = { scope.launch { container.study.approvePendingWord(p, System.currentTimeMillis()) } }) { Text("Agregar") }
+                // En appScope para que cambiar de pestaña o salir no cancele la escritura en Room.
+                AppTextButton(onClick = { container.appScope.launch { container.study.rejectPendingWord(p) } }) { Text("Descartar") }
+                AppButton(onClick = { container.appScope.launch { container.study.approvePendingWord(p, System.currentTimeMillis()) } }) { Text("Agregar") }
             }
             alike[p.id]?.let { s ->
                 val form = s.entry.form
@@ -241,7 +242,7 @@ private fun PendingTab(container: AppContainer, pending: List<PendingWord>) {
                     )
                     AppOutlinedButton(
                         onClick = {
-                            scope.launch {
+                            container.appScope.launch {
                                 val meaning = p.meaning ?: withContext(Dispatchers.Default) { SentenceBreakdown.gloss(container.dictionary, form) }
                                 container.study.approvePendingWord(p.copy(baseForm = form, type = s.entry.wordType, meaning = meaning), System.currentTimeMillis())
                             }
@@ -389,17 +390,57 @@ private fun CoverageCell(c: LevelCoverage, modifier: Modifier = Modifier) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VocabTestDialog(container: AppContainer, onDone: (VocabTest?) -> Unit) {
-    val sample by produceState<Map<Int, List<StdWord>>?>(null) { value = container.study.vocabSample() }
-    var level by remember { mutableIntStateOf(1) }
-    val known = remember { mutableStateMapOf<String, Boolean>() }
-    val shares = remember { mutableStateMapOf<Int, Float>() }
-    val unknown = remember { mutableStateMapOf<String, Int>() }
+    // Guardar progreso en rememberSaveable para no perder niveles al girar el celular.
+    var level by rememberSaveable { mutableIntStateOf(1) }
+    var knownSaved by rememberSaveable { mutableStateOf("") }
+    var sharesSaved by rememberSaveable { mutableStateOf("") }
+    var unknownSaved by rememberSaveable { mutableStateOf("") }
+    var sampleSaved by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val known = remember {
+        mutableStateMapOf<String, Boolean>().apply {
+            knownSaved.split('\n').filter { it.isNotBlank() }.forEach { put(it, true) }
+        }
+    }
+    val shares = remember {
+        mutableStateMapOf<Int, Float>().apply {
+            sharesSaved.split('\n').filter { '=' in it }.forEach { line ->
+                val k = line.substringBefore('=').toIntOrNull()
+                val v = line.substringAfter('=').toFloatOrNull()
+                if (k != null && v != null) put(k, v)
+            }
+        }
+    }
+    val unknown = remember {
+        mutableStateMapOf<String, Int>().apply {
+            unknownSaved.split('\n').filter { '=' in it }.forEach { line ->
+                val w = line.substringBefore('=')
+                val lv = line.substringAfter('=').toIntOrNull()
+                if (w.isNotBlank() && lv != null) put(w, lv)
+            }
+        }
+    }
+    val sample by produceState<Map<Int, List<String>>?>(
+        initialValue = sampleSaved?.let { decodeSampleWords(it) },
+    ) {
+        if (value != null) return@produceState
+        val fresh = container.study.vocabSample().mapValues { (_, list) -> list.map { it.word } }
+        sampleSaved = encodeSampleWords(fresh)
+        value = fresh
+    }
+
+    fun syncSaved() {
+        knownSaved = known.filterValues { it }.keys.joinToString("\n")
+        sharesSaved = shares.entries.joinToString("\n") { "${it.key}=${it.value}" }
+        unknownSaved = unknown.entries.joinToString("\n") { "${it.key}=${it.value}" }
+    }
 
     fun finishLevel() {
         val words = sample?.get(level) ?: return
         // Sin palabras para preguntar es que ya tienes en tu lista todas las de ese nivel.
-        shares[level] = if (words.isEmpty()) 1f else words.count { known[it.word] == true }.toFloat() / words.size
-        words.filter { known[it.word] != true }.forEach { unknown[it.word] = level }
+        shares[level] = if (words.isEmpty()) 1f else words.count { known[it] == true }.toFloat() / words.size
+        words.filter { known[it] != true }.forEach { unknown[it] = level }
+        syncSaved()
     }
     fun result(): VocabTest? = if (shares.isEmpty()) null
     else VocabTest(System.currentTimeMillis(), shares.toMap(), unknown.entries.sortedBy { it.value }.map { it.key })
@@ -418,7 +459,12 @@ private fun VocabTestDialog(container: AppContainer, onDone: (VocabTest?) -> Uni
             } else {
                 Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        words.forEach { w -> AppToggle(w.word, known[w.word] == true) { known[w.word] = known[w.word] != true } }
+                        words.forEach { w ->
+                            AppToggle(w, known[w] == true) {
+                                known[w] = known[w] != true
+                                syncSaved()
+                            }
+                        }
                     }
                     Text(
                         "Cuenta como conocida si sabes qué significa sin pensarlo mucho.",
@@ -441,6 +487,16 @@ private fun VocabTestDialog(container: AppContainer, onDone: (VocabTest?) -> Uni
     )
 }
 
+private fun encodeSampleWords(map: Map<Int, List<String>>): String =
+    (1..6).joinToString("\n") { lv -> "$lv:${map[lv].orEmpty().joinToString(",")}" }
+
+private fun decodeSampleWords(raw: String): Map<Int, List<String>> =
+    raw.lines().mapNotNull { line ->
+        val lv = line.substringBefore(':').toIntOrNull() ?: return@mapNotNull null
+        val words = line.substringAfter(':', "").split(',').filter { it.isNotBlank() }
+        lv to words
+    }.toMap()
+
 // ---------------------------------------------------------------- Para agregar
 
 /**
@@ -450,7 +506,6 @@ private fun VocabTestDialog(container: AppContainer, onDone: (VocabTest?) -> Uni
  */
 @Composable
 private fun ToAddTab(container: AppContainer, report: LevelReport?, test: VocabTest?, onTest: () -> Unit) {
-    val scope = rememberCoroutineScope()
     var showWords by rememberSaveable { mutableStateOf(false) }
     // Lo que ya agregaste en esta pantalla desaparece enseguida, sin esperar el recálculo.
     val done = remember { mutableStateMapOf<String, Boolean>() }
@@ -458,7 +513,8 @@ private fun ToAddTab(container: AppContainer, report: LevelReport?, test: VocabT
 
     fun add(ref: ItemRef, known: Boolean) {
         done[ref.code] = true
-        scope.launch { container.study.addStandard(ref, known, System.currentTimeMillis()) }
+        // En appScope para que cambiar de pestaña o salir no cancele la inserción en Room.
+        container.appScope.launch { container.study.addStandard(ref, known, System.currentTimeMillis()) }
     }
 
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
@@ -582,6 +638,7 @@ private fun WordFixRow(container: AppContainer, id: Long, form: String) {
     var confirming by remember(id) { mutableStateOf(false) }
     var text by remember(id, form) { mutableStateOf(form) }
     var note by remember(id) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     var busy by remember(id) { mutableStateOf(false) }
     Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         when {
@@ -594,15 +651,23 @@ private fun WordFixRow(container: AppContainer, id: Long, form: String) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AppButton(
                         onClick = {
+                            if (busy) return@AppButton
                             busy = true
-                            container.appScope.launch {
-                                val result = container.study.correctWord(id, text)
-                                busy = false
-                                note = when (result) {
-                                    WordFix.RENAMED -> null.also { editing = false }
-                                    WordFix.UNCHANGED -> null.also { editing = false }
-                                    WordFix.EXISTS -> "Ya tienes «${text.trim()}» en tu lista: quita esta."
-                                    WordFix.INVALID -> "Escribe la palabra en coreano, sin espacios."
+                            val targetText = text
+                            scope.launch {
+                                try {
+                                    // La escritura corre en appScope, pero el estado de Compose siempre se muta en Main.
+                                    val result = container.appScope.async {
+                                        container.study.correctWord(id, targetText)
+                                    }.await()
+                                    note = when (result) {
+                                        WordFix.RENAMED -> null.also { editing = false }
+                                        WordFix.UNCHANGED -> null.also { editing = false }
+                                        WordFix.EXISTS -> "Ya tienes «${targetText.trim()}» en tu lista: quita esta."
+                                        WordFix.INVALID -> "Escribe la palabra en coreano, sin espacios."
+                                    }
+                                } finally {
+                                    busy = false
                                 }
                             }
                         },
@@ -617,8 +682,17 @@ private fun WordFixRow(container: AppContainer, id: Long, form: String) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AppButton(
                         onClick = {
+                            if (busy) return@AppButton
                             busy = true
-                            container.appScope.launch { container.study.removeWord(id) }
+                            scope.launch {
+                                try {
+                                    container.appScope.async {
+                                        container.study.removeWord(id)
+                                    }.await()
+                                } finally {
+                                    busy = false
+                                }
+                            }
                         },
                         enabled = !busy,
                         modifier = Modifier.testTag("palabra_quitar_confirmar"),

@@ -332,4 +332,57 @@ class DriveStudyTest {
             dir.deleteRecursively()
         }
     }
+
+    /** M15: Drive Changes v3 devuelve HTTP 400 cuando el cursor venció o es inválido; debe disparar un reescaneo completo. */
+    @Test fun expiredCursorHttp400TriggersFullScan() = runBlocking {
+        Device("phone-a").use { phone -> Device("desktop-b").use { pc ->
+            var expireWith400 = false
+            val cloud = object : StudyDrive {
+                val batches = mutableListOf<List<StudyEdit>>()
+                override fun user() = DriveUser("user1", "test@example.org")
+                override fun startCursor() = batches.size.toString()
+                override fun files(page: String?) = DrivePage(batches.indices.map(Int::toString).reversed(), null)
+                override fun changes(cursor: String): DrivePage {
+                    if (expireWith400) {
+                        expireWith400 = false
+                        throw DriveFailure(400, "invalid pageToken")
+                    }
+                    return DrivePage((cursor.toInt() until batches.size).map(Int::toString), null, batches.size.toString())
+                }
+                override fun read(id: String) = batches[id.toInt()].map { StudyEdit.decode(it.encode()) }
+                override fun upload(edits: List<StudyEdit>) { batches += edits }
+            }
+            phone.word("먹다")
+            synchronizeStudy(phone.exchange, cloud)
+            synchronizeStudy(pc.exchange, cloud)
+            phone.word("가다")
+            synchronizeStudy(phone.exchange, cloud)
+            expireWith400 = true
+            synchronizeStudy(pc.exchange, cloud)
+            assertEquals(listOf("가다", "먹다"), pc.db.studyDao().allWords().map { it.baseForm }.sorted())
+        } }
+    }
+
+    /** M18: una calificación desconocida en un lote remoto se omite en lugar de crashear con NoSuchElementException. */
+    @Test fun unknownRatingInRemoteBatchIsSkippedWithoutCrashing() = runBlocking {
+        Device("phone-a").use { phone ->
+            val id = phone.word("먹다")
+            val validEvent = StudyEdit(
+                key = "event/ev-valid",
+                body = """["word/먹다",1000,"repaso_rapido",3,null]""",
+                revision = 1000L,
+                writer = "desktop-b",
+            )
+            val invalidRatingEvent = StudyEdit(
+                key = "event/ev-future",
+                body = """["word/먹다",2000,"repaso_rapido",99,null]""",
+                revision = 2000L,
+                writer = "desktop-b",
+            )
+            phone.exchange.reconcile(listOf(validEvent, invalidRatingEvent))
+            val state = phone.db.memoryDao().get(ItemType.WORD, id)
+            assertNotNull("El evento válido debe proyectarse aunque haya otro con rating desconocido", state)
+            assertEquals(1, state!!.reps)
+        }
+    }
 }

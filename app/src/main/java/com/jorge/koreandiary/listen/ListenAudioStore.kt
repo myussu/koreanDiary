@@ -107,10 +107,11 @@ class ListenAudioStore(context: Context) {
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024)
             }
             val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-            val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            var muxer: MediaMuxer? = null
             var track = -1
             var muxing = false
             try {
+                muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                 codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 codec.start()
                 val info = MediaCodec.BufferInfo()
@@ -159,9 +160,9 @@ class ListenAudioStore(context: Context) {
                 }
             } finally {
                 runCatching { codec.stop() }
-                codec.release()
-                if (muxing) runCatching { muxer.stop() }
-                muxer.release()
+                runCatching { codec.release() }
+                if (muxing) runCatching { muxer?.stop() }
+                runCatching { muxer?.release() }
             }
         }
     }

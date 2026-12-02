@@ -207,7 +207,11 @@ fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, onInstall: (Fi
     val scheme = MaterialTheme.colorScheme
     val c = container
     if (closing) {
-        Text("Guardando el diario…", Modifier.padding(32.dp))
+        Surface(Modifier.fillMaxSize(), color = scheme.background, contentColor = scheme.onBackground) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("Guardando el diario…", Modifier.padding(32.dp))
+            }
+        }
         return
     }
     if (c != null && screen != Screen.HOME) {

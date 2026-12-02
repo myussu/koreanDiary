@@ -22,6 +22,43 @@ interface CorrectionProvider {
 
 open class ProviderException(message: String, val offline: Boolean = false) : Exception(message)
 
+private const val MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024
+private const val MAX_ERROR_RESPONSE_BYTES = 256 * 1024
+
+private fun openHttp(url: String, readTimeoutMs: Int): HttpURLConnection {
+    val raw = try {
+        URL(url).openConnection()
+    } catch (e: IOException) {
+        throw ProviderException("No se pudo conectar: ${e.message}", offline = true)
+    } catch (e: IllegalArgumentException) {
+        throw ProviderException("Dirección inválida: ${e.message}")
+    }
+    val conn = raw as? HttpURLConnection
+        ?: throw ProviderException("La dirección debe usar HTTP o HTTPS.")
+    return conn.apply {
+        requestMethod = "POST"
+        connectTimeout = 15_000
+        readTimeout = readTimeoutMs
+        doOutput = true
+        setRequestProperty("Content-Type", "application/json")
+    }
+}
+
+private fun readLimitedUtf8(stream: java.io.InputStream?, maxBytes: Int, providerName: String): String {
+    if (stream == null) return ""
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(16 * 1024)
+    stream.use { input ->
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            if (out.size() + n > maxBytes) throw ProviderException("$providerName devolvió una respuesta demasiado grande.")
+            out.write(buf, 0, n)
+        }
+    }
+    return out.toString(Charsets.UTF_8.name())
+}
+
 /** POST JSON con manejo uniforme de errores. Devuelve el cuerpo de la respuesta ya parseado. */
 internal fun postJson(
     url: String,
@@ -30,24 +67,19 @@ internal fun postJson(
     providerName: String,
     readTimeoutMs: Int = 120_000,
 ): JSONObject {
-    val conn = try {
-        (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 15_000
-            readTimeout = readTimeoutMs
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-            headers.forEach { (k, v) -> setRequestProperty(k, v) }
-        }
-    } catch (e: IOException) {
-        throw ProviderException("No se pudo conectar: ${e.message}", offline = true)
+    val conn = openHttp(url, readTimeoutMs).apply {
+        headers.forEach { (k, v) -> setRequestProperty(k, v) }
     }
     try {
         conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         val code = conn.responseCode
-        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-        if (code !in 200..299) {
+        val ok = code in 200..299
+        val text = readLimitedUtf8(
+            if (ok) conn.inputStream else conn.errorStream,
+            if (ok) MAX_JSON_RESPONSE_BYTES else MAX_ERROR_RESPONSE_BYTES,
+            providerName,
+        )
+        if (!ok) {
             val message = errorMessage(text)
             throw HttpProviderException(code, "$providerName respondió $code: ${message ?: text.take(300)}")
         }
@@ -79,34 +111,43 @@ fun postStream(
     body: JSONObject,
     providerName: String,
     readTimeoutMs: Int = 120_000,
+    checkActive: () -> Unit = {},
+    onOpen: (HttpURLConnection) -> Unit = {},
     onLine: (String) -> Unit,
 ) {
-    val conn = try {
-        (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 15_000
-            readTimeout = readTimeoutMs
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("Accept", "text/event-stream")
-            headers.forEach { (k, v) -> setRequestProperty(k, v) }
-        }
-    } catch (e: IOException) {
-        throw ProviderException("No se pudo conectar: ${e.message}", offline = true)
+    val conn = openHttp(url, readTimeoutMs).apply {
+        setRequestProperty("Accept", "text/event-stream")
+        headers.forEach { (k, v) -> setRequestProperty(k, v) }
     }
+    onOpen(conn)
     try {
+        checkActive()
         conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         val code = conn.responseCode
         if (code !in 200..299) {
-            val text = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val text = readLimitedUtf8(conn.errorStream, MAX_ERROR_RESPONSE_BYTES, providerName)
             throw HttpProviderException(code, "$providerName respondió $code: ${errorMessage(text) ?: text.take(300)}")
         }
-        conn.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines -> lines.forEach(onLine) }
+        var totalChars = 0
+        conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+            while (true) {
+                checkActive()
+                val line = reader.readLine() ?: break
+                totalChars += line.length + 1
+                if (totalChars > MAX_JSON_RESPONSE_BYTES) {
+                    throw ProviderException("$providerName devolvió una respuesta demasiado grande.")
+                }
+                onLine(line)
+            }
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
     } catch (e: java.net.UnknownHostException) {
         throw ProviderException("Sin conexión o endpoint incorrecto (${e.message}).", offline = true)
     } catch (e: java.net.SocketTimeoutException) {
         throw ProviderException("$providerName tardó demasiado en responder. Inténtalo otra vez.")
     } catch (e: IOException) {
+        checkActive()
         throw ProviderException("Sin conexión: ${e.message}", offline = true)
     } finally {
         conn.disconnect()

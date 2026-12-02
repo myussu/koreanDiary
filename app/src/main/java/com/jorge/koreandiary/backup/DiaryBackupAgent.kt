@@ -4,6 +4,7 @@ import android.app.backup.BackupAgent
 import android.app.backup.BackupDataInput
 import android.app.backup.BackupDataOutput
 import android.app.backup.FullBackupDataOutput
+import android.database.sqlite.SQLiteDatabase
 import android.os.Build
 import android.os.ParcelFileDescriptor
 
@@ -27,7 +28,19 @@ class DiaryBackupAgent : BackupAgent() {
     /** Empieza una pasada (Android la llama para medir y otra vez para copiar). `super` aplica las reglas XML. */
     override fun onFullBackup(data: FullBackupDataOutput) {
         if (!isDeviceTransfer(data)) BackupStateStore.recordFullBackup(this, System.currentTimeMillis())
+        // Vuelca el WAL al archivo principal antes de copiar para reducir tamaño y evitar inconsistencias.
+        checkpointDatabase()
         super.onFullBackup(data)
+    }
+
+    private fun checkpointDatabase() {
+        val dbFile = getDatabasePath("korean_diary.db")
+        if (!dbFile.exists()) return
+        runCatching {
+            SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+            }
+        }
     }
 
     /** Lo que hay que copiar no cabe: Google no guarda nada hasta que vuelva a caber. */

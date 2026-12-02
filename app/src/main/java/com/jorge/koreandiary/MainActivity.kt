@@ -8,7 +8,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -21,7 +23,6 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.toMutableStateList
-import androidx.compose.ui.Alignment
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -153,60 +154,77 @@ private fun AppNavigation(container: AppContainer) {
 
     val route = stack.last()
     val listen by container.listen.state.collectAsStateWithLifecycle()
-    Box(Modifier.fillMaxSize()) {
-        when {
-            route.startsWith("page:") -> {
-                val store = routeStores.storeFor(keys.last())
-                val owner = remember(store) { object : ViewModelStoreOwner { override val viewModelStore = store } }
-                CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
-                    PageScreen(container, route.removePrefix("page:").toLong(), onBack = ::pop)
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                route.startsWith("page:") -> {
+                    val store = routeStores.storeFor(keys.last())
+                    val owner = remember(store) { object : ViewModelStoreOwner { override val viewModelStore = store } }
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                        PageScreen(container, route.removePrefix("page:").toLong(), onBack = ::pop)
+                    }
                 }
-            }
-            // "study:<pestaña>" abre Estudio en esa pestaña (Resumen si no dice).
-            route.startsWith("study") -> StudyScreen(
-                container,
-                onBack = ::pop,
-                onImport = { push("import") },
-                onSettings = { push("settings:${SettingsGroup.GENERAL.name}") },
-                onQuickReview = { push("repaso") },
-                initialTab = StudyTab.entries.firstOrNull { it.name == route.substringAfter(':', "") } ?: StudyTab.SUMMARY,
-            )
-            // Un ViewModel por vez que se abre: cada repaso arma su propia sesión.
-            route == "repaso" -> {
-                val store = routeStores.storeFor(keys.last())
-                val owner = remember(store) { object : ViewModelStoreOwner { override val viewModelStore = store } }
-                CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
-                    QuickReviewScreen(container, onBack = ::pop)
+                // "study:<pestaña>" abre Estudio en esa pestaña (Resumen si no dice).
+                route.startsWith("study") -> StudyScreen(
+                    container,
+                    onBack = ::pop,
+                    onImport = { push("import") },
+                    onSettings = { push("settings:${SettingsGroup.GENERAL.name}") },
+                    onQuickReview = { push("repaso") },
+                    initialTab = StudyTab.entries.firstOrNull { it.name == route.substringAfter(':', "") } ?: StudyTab.SUMMARY,
+                )
+                // Un ViewModel por vez que se abre: cada repaso arma su propia sesión.
+                route == "repaso" -> {
+                    val store = routeStores.storeFor(keys.last())
+                    val owner = remember(store) { object : ViewModelStoreOwner { override val viewModelStore = store } }
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                        QuickReviewScreen(container, onBack = ::pop)
+                    }
                 }
+                route == "import" -> ImportScreen(container, onBack = ::pop)
+                // Ajustes y Dibujos se abren uno desde el otro: si ya se vino del otro, se vuelve a él en vez de apilar ciclos.
+                route.startsWith("settings") -> SettingsScreen(
+                    container,
+                    onBack = ::pop,
+                    onOpenDrawings = { if (stack.getOrNull(stack.lastIndex - 1) == "drawings") pop() else push("drawings") },
+                    initialGroup = SettingsGroup.entries.firstOrNull { it.name == route.substringAfter(':', "") } ?: SettingsGroup.GENERAL,
+                )
+                route == "drawings" -> SceneDrawingsScreen(
+                    container,
+                    onBack = ::pop,
+                    onSettings = {
+                        if (stack.getOrNull(stack.lastIndex - 1)?.startsWith("settings") == true) pop()
+                        else push("settings:${SettingsGroup.SCENES.name}")
+                    },
+                )
+                route == "features" -> FeaturesScreen(onBack = ::pop)
+                route == "conversation" -> ConversationScreen(container, onBack = ::pop)
+                route == "scenes" -> ScenesScreen(container, onBack = ::pop, onOpenPage = { push("page:$it") }, onDrawings = { push("drawings") })
+                route == "workbook" -> WorkbookListScreen(container, onBack = ::pop, onOpen = { push("workbook:$it") })
+                // Un ViewModelStore por ruta de workbook para liberar el ViewModel y su TTS al cerrar o borrar la sesión.
+                route.startsWith("workbook:") -> {
+                    val store = routeStores.storeFor(keys.last())
+                    val owner = remember(store) { object : ViewModelStoreOwner { override val viewModelStore = store } }
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                        WorkbookSessionScreen(container, route.removePrefix("workbook:").toLong(), onBack = ::pop)
+                    }
+                }
+                else -> HomeScreen(
+                    container,
+                    onOpenPage = { push("page:$it") },
+                    onStudy = { push("study") },
+                    onSettings = { group -> push("settings:${group.name}") },
+                    onWorkbook = { push("workbook") },
+                    onProgress = { push("study:${StudyTab.SUMMARY.name}") },
+                    onConversation = { push("conversation") },
+                    onScenes = { push("scenes") },
+                    onFeatures = { push("features") },
+                )
             }
-            route == "import" -> ImportScreen(container, onBack = ::pop)
-            route.startsWith("settings") -> SettingsScreen(
-                container,
-                onBack = ::pop,
-                onOpenDrawings = { push("drawings") },
-                initialGroup = SettingsGroup.entries.firstOrNull { it.name == route.substringAfter(':', "") } ?: SettingsGroup.GENERAL,
-            )
-            route == "drawings" -> SceneDrawingsScreen(container, onBack = ::pop, onSettings = { push("settings:${SettingsGroup.SCENES.name}") })
-            route == "features" -> FeaturesScreen(onBack = ::pop)
-            route == "conversation" -> ConversationScreen(container, onBack = ::pop)
-            route == "scenes" -> ScenesScreen(container, onBack = ::pop, onOpenPage = { push("page:$it") }, onDrawings = { push("drawings") })
-            route == "workbook" -> WorkbookListScreen(container, onBack = ::pop, onOpen = { push("workbook:$it") })
-            route.startsWith("workbook:") -> WorkbookSessionScreen(container, route.removePrefix("workbook:").toLong(), onBack = ::pop)
-            else -> HomeScreen(
-                container,
-                onOpenPage = { push("page:$it") },
-                onStudy = { push("study") },
-                onSettings = { group -> push("settings:${group.name}") },
-                onWorkbook = { push("workbook") },
-                onProgress = { push("study:${StudyTab.SUMMARY.name}") },
-                onConversation = { push("conversation") },
-                onScenes = { push("scenes") },
-                onFeatures = { push("features") },
-            )
         }
-        // Escucha en curso (sigue con la pantalla apagada): una barra para volver a ella desde cualquier pantalla.
+        // Escucha en curso (sigue con la pantalla apagada): reserva su espacio debajo para no tapar barras inferiores.
         if (listen.phase.active && route != "conversation") {
-            ListenMiniBar(listen, container.listen, onOpen = { push("conversation") }, modifier = Modifier.align(Alignment.BottomCenter))
+            ListenMiniBar(listen, container.listen, onOpen = { push("conversation") })
         }
     }
 }

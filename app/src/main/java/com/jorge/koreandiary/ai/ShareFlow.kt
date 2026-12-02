@@ -14,14 +14,27 @@ import java.io.File
  * porque algunas apps ignoran el texto cuando se comparte junto con una imagen.
  */
 object ShareFlow {
-    fun buildIntent(context: Context, prompt: String, page: Bitmap): Intent {
+    /** Comprime y guarda la hoja como PNG en caché (llamar en un hilo de I/O). */
+    fun writePagePng(context: Context, page: Bitmap): File {
         val dir = File(context.cacheDir, "shared").apply { mkdirs() }
         val file = File(dir, "pagina.png")
-        file.outputStream().use { page.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val tmp = File(dir, "pagina.png.tmp")
+        tmp.outputStream().use { page.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        if (!tmp.renameTo(file)) {
+            file.delete()
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+        }
+        return file
+    }
 
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("prompt", prompt))
+    fun buildIntent(context: Context, prompt: String, pageFile: File): Intent {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", pageFile)
+
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        runCatching { clipboard?.setPrimaryClip(ClipData.newPlainText("prompt", prompt)) }
 
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "image/png"
@@ -33,11 +46,14 @@ object ShareFlow {
         return Intent.createChooser(send, "Enviar página a…")
     }
 
+    fun buildIntent(context: Context, prompt: String, page: Bitmap): Intent =
+        buildIntent(context, prompt, writePagePng(context, page))
+
     /** Comparte una foto ya guardada (p. ej. la página del workbook) junto con el prompt. */
     fun photoIntent(context: Context, prompt: String, photo: File): Intent {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photo)
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("prompt", prompt))
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        runCatching { clipboard?.setPrimaryClip(ClipData.newPlainText("prompt", prompt)) }
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "image/jpeg"
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -50,8 +66,8 @@ object ShareFlow {
 
     /** Solo texto (para "¿Cómo digo esto?" sin API). También queda en el portapapeles. */
     fun textIntent(context: Context, prompt: String): Intent {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("prompt", prompt))
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        runCatching { clipboard?.setPrimaryClip(ClipData.newPlainText("prompt", prompt)) }
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, prompt)

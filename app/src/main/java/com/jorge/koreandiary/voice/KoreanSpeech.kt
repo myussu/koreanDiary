@@ -209,6 +209,11 @@ class KoreanSpeech(private val context: Context) {
         recognizer?.stopListening()
     }
 
+    /** Aborta el reconocimiento de inmediato y suelta el micrófono sin esperar resultados pendientes. */
+    fun cancelListening() {
+        recognizer?.cancel()
+    }
+
     /** Lee la oración con la voz coreana del celular, para escucharla antes de repetirla. */
     fun say(text: String) = tts.say(text)
 

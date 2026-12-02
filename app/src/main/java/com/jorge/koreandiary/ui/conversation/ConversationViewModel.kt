@@ -156,8 +156,9 @@ class ConversationViewModel(private val c: AppContainer) : ViewModel() {
     private var backgroundJob: Job? = null
     /** Cuándo saliste de la app con la sesión en curso; 0 si estás en ella. */
     private var backgroundSinceMs = 0L
-    /** La sesión con una revisión de la IA en curso: no se lanza otra para la misma. */
-    private var reviewingId: Long? = null
+    /** Sesiones con una revisión de la IA en curso: evita duplicar cuota o FSRS si cambias entre sesiones. */
+    private val reviewingIds = mutableSetOf<Long>()
+    private var dictateGen = 0
     private var speaker: AudioOut? = null
     private var ticker: Job? = null
     private var record: ConversationRecord? = null
@@ -298,7 +299,7 @@ class ConversationViewModel(private val c: AppContainer) : ViewModel() {
     fun startListening() {
         val st = _state.value
         if (st.stage == ConvStage.Live) return
-        if (st.dictatingTopic) speech.stopListening()
+        if (st.dictatingTopic) speech.cancelListening()
         val topic = st.listenTopic.trim()
         val error = c.listen.start(topic, topic.ifBlank { "Tema libre" }, st.listenMinutes, st.listenSearch, st.activeTargets)
         if (error != null) {
@@ -493,11 +494,13 @@ class ConversationViewModel(private val c: AppContainer) : ViewModel() {
     private fun startMic() {
         if (mic != null) return
         micWanted = true
+        var created: Microphone? = null
         val m = Microphone(
             onLost = {
                 // El sistema cortó el micrófono: sin él no hay conversación; se termina y se guarda.
+                // Solo actúa si sigue siendo este mismo micrófono (no uno soltado al dictar o salir a segundo plano).
                 viewModelScope.launch {
-                    if (_state.value.stage == ConvStage.Live && mic != null) {
+                    if (_state.value.stage == ConvStage.Live && created != null && mic === created) {
                         _state.update { it.copy(message = "El micrófono dejó de responder.") }
                         end("Se perdió el micrófono.")
                     }
@@ -508,6 +511,7 @@ class ConversationViewModel(private val c: AppContainer) : ViewModel() {
             val send = if (st.turnMode == TurnMode.PUSH_TO_TALK) st.talking else !st.muted
             if (send && st.connected) session?.send(LiveProtocol.audio(buffer, n))
         }
+        created = m
         try {
             m.start(viewModelScope)
             mic = m
@@ -785,13 +789,15 @@ class ConversationViewModel(private val c: AppContainer) : ViewModel() {
         }
         mic?.stop()
         mic = null
+        val gen = ++dictateGen
         _state.update { it.copy(panel = p.copy(listening = true, error = null)) }
         fun done(transform: (CoachPanel.HowToInput) -> CoachPanel.HowToInput) {
+            if (gen != dictateGen) return
             _state.update { st -> (st.panel as? CoachPanel.HowToInput)?.let { st.copy(panel = transform(it)) } ?: st }
             if (_state.value.stage == ConvStage.Live && !ending) startMic()
         }
         speech.listen(
-            onPartial = { text -> setHowToText(text) },
+            onPartial = { text -> if (gen == dictateGen) setHowToText(text) },
             onResult = { results -> done { it.copy(text = results.first(), listening = false) } },
             onError = { message -> done { it.copy(listening = false, error = message) } },
             language = "es-PE",
@@ -831,7 +837,9 @@ class ConversationViewModel(private val c: AppContainer) : ViewModel() {
 
     fun closePanel() {
         if ((_state.value.panel as? CoachPanel.HowToInput)?.listening == true) {
-            speech.stopListening()
+            dictateGen++
+            // cancelListening suelta el reconocedor al instante para no competir con AudioRecord al reabrir el micrófono.
+            speech.cancelListening()
             if (mic == null && _state.value.stage == ConvStage.Live && !ending) startMic()
         }
         _state.update { it.copy(panel = CoachPanel.None) }
@@ -969,7 +977,7 @@ class ConversationViewModel(private val c: AppContainer) : ViewModel() {
                 it.copy(
                     stage = ConvStage.Review, record = r, edits = editsFor(r), review = review,
                     // Si su revisión sigue en curso (saliste y volviste), se espera esa: no se pide otra.
-                    reviewError = null, reviewing = reviewingId == r.id, hasCoach = c.coachProvider() != null,
+                    reviewError = null, reviewing = r.id in reviewingIds, hasCoach = c.coachProvider() != null,
                 )
             }
         }
@@ -988,7 +996,7 @@ class ConversationViewModel(private val c: AppContainer) : ViewModel() {
     fun runReview() {
         val st = _state.value
         val r = st.record ?: return
-        if (reviewingId == r.id) return
+        if (r.id in reviewingIds) return
         val (providerId, provider) = c.coachProvider() ?: run {
             _state.update { it.copy(reviewError = "Configura Gemini o Azure en Ajustes › IA para revisar la conversación.") }
             return
@@ -1006,8 +1014,8 @@ class ConversationViewModel(private val c: AppContainer) : ViewModel() {
             _state.update { it.copy(reviewError = "No hay nada tuyo que revisar.") }
             return
         }
+        reviewingIds.add(r.id)
         _state.update { it.copy(reviewing = true, reviewError = null) }
-        reviewingId = r.id
         // Solo toca la pantalla si sigues en esta sesión (saliste a la lista o abriste otra: no).
         fun mine(change: (ConvUiState) -> ConvUiState) = _state.update { if (it.record?.id == r.id) change(it) else it }
         viewModelScope.launch {
@@ -1034,7 +1042,7 @@ class ConversationViewModel(private val c: AppContainer) : ViewModel() {
             } catch (e: Exception) {
                 mine { it.copy(reviewing = false, reviewError = e.message ?: e.javaClass.simpleName) }
             } finally {
-                if (reviewingId == r.id) reviewingId = null
+                reviewingIds.remove(r.id)
             }
         }
     }
@@ -1139,7 +1147,7 @@ class ConversationViewModel(private val c: AppContainer) : ViewModel() {
             val updated = r.copy(drillPassed = maxOf(r.drillPassed, d.passed.size), drillTotal = d.items.size)
             record = updated
             _state.update { it.copy(record = updated) }
-            c.appScope.launch { c.conversations.save(updated) }
+            c.appScope.launch { runCatching { c.conversations.save(updated) } }
         }
     }
 
@@ -1148,6 +1156,11 @@ class ConversationViewModel(private val c: AppContainer) : ViewModel() {
 
     /** Audio guardado de las escuchas, para volver a oírlas desde la revisión. */
     val listenAudio get() = c.listenAudio
+
+    /** Marca o desmarca el audio en `appScope` para que salir rápido no cancele el guardado. */
+    fun setListenStarred(recordId: Long, starred: Boolean) {
+        c.appScope.launch { runCatching { c.listenAudio.setStarred(recordId, starred) } }
+    }
 
     fun deleteSession(id: Long) {
         viewModelScope.launch {

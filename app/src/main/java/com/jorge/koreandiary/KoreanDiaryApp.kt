@@ -29,6 +29,7 @@ import com.jorge.koreandiary.update.Updater
 import com.jorge.koreandiary.voice.LiveSession
 import com.jorge.koreandiary.sync.*
 import okhttp3.OkHttpClient
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -69,7 +70,10 @@ class AppContainer(val app: Application) : DiaryAi {
     val liveHttpClient: OkHttpClient by lazy { LiveSession.newHttpClient() }
 
     /** Para trabajos que deben terminar aunque se cierre la pantalla (p. ej. el guardado final). */
-    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val appErrors = CoroutineExceptionHandler { _, error ->
+        java.util.logging.Logger.getLogger("KoreanDiaryApp").log(java.util.logging.Level.WARNING, "Error no capturado en appScope", error)
+    }
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + appErrors)
     val driveAuth: AndroidDriveAuthorization = AndroidDriveAuthorization(app) { driveSync.state.value.email }
     // En Android, DriveSyncJob + ConnectivityManager + onResume manejan la cadencia; no hace falta polling cada 2 min.
     val driveSync: StudySync = StudySync(database, java.io.File(app.noBackupFilesDir, "drive-link.json"),

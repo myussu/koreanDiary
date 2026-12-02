@@ -58,7 +58,8 @@ object WorkbookCards {
         val verb = isVerb(form, v.kind, dictionary)
         // Si la IA copió varias oraciones (① … ④), la que usa la palabra, con su traducción.
         val (sentence, translation) = firstMentioning(
-            sentencesOf(extra?.sentence.orEmpty(), extra?.sentenceEnglish.orEmpty()), form, verb, dictionary, analyzer,
+            sentencesOf(extra?.sentence.orEmpty(), extra?.sentenceEnglish.orEmpty()),
+            form, verb, dictionary, analyzer, allowSingleFallback = true,
         ) ?: ("" to "")
         WordProposal(
             wordCard(form, v.kind, v.meaning, extra?.english.orEmpty(), sentence, translation, dictionary, catalog, analyzer, source, month),
@@ -91,7 +92,10 @@ object WorkbookCards {
             else -> runCatching { dictionary.baseForms(typed).firstOrNull { !it.grammar }?.form }.getOrNull() ?: typed
         }
         val verb = isVerb(form, null, dictionary)
-        val (sentence, translation) = firstMentioning(pageSentences(hints, review), form, verb, dictionary, analyzer) ?: ("" to "")
+        // En palabras agregadas a mano nunca adjuntar una oración ajena aunque la página solo tenga una.
+        val (sentence, translation) = firstMentioning(
+            pageSentences(hints, review), form, verb, dictionary, analyzer, allowSingleFallback = false,
+        ) ?: ("" to "")
         return WordProposal(wordCard(form, null, null, english, sentence, translation, dictionary, catalog, analyzer, source, month), preselected = true)
     }
 
@@ -115,7 +119,9 @@ object WorkbookCards {
         verb: Boolean,
         dictionary: KoreanDictionary?,
         analyzer: SentenceAnalyzer?,
-    ): Pair<String, String>? = sentences.firstOrNull { mentions(it.first, form, verb, dictionary, analyzer) } ?: sentences.firstOrNull()?.takeIf { sentences.size == 1 }
+        allowSingleFallback: Boolean,
+    ): Pair<String, String>? = sentences.firstOrNull { mentions(it.first, form, verb, dictionary, analyzer) }
+        ?: if (allowSingleFallback && sentences.size == 1) sentences.first() else null
 
     private fun isVerb(form: String, kind: String?, dictionary: KoreanDictionary?): Boolean =
         dictionary?.entries(form)?.firstOrNull { !it.grammar }?.isVerb == true || kind == "verbo" || kind == "adjetivo"

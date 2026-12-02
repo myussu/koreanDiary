@@ -59,8 +59,15 @@ class BackupManager(
 
     /** Escribe la copia en el documento que elegiste con el selector de archivos. */
     fun exportTo(uri: Uri) = start("Exportando…") {
+        // Comprobar si el documento ya tenía contenido: si falla sobrescribir una copia existente, no borrarla.
+        val existedWithData = runCatching {
+            app.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length > 0 } ?: false
+        }.getOrDefault(false)
         try {
-            val output = app.contentResolver.openOutputStream(uri) ?: throw BackupException("No se pudo abrir ese archivo para escribir.")
+            // Modo "rwt" trunca el archivo al sobrescribir (en API 29+ "w" puede dejar bytes viejos al final del ZIP).
+            val output = runCatching { app.contentResolver.openOutputStream(uri, "rwt") }.getOrNull()
+                ?: app.contentResolver.openOutputStream(uri)
+                ?: throw BackupException("No se pudo abrir ese archivo para escribir.")
             val (manifest, bytes) = archive(output)
             status.recordExport(manifest.exportedAt, bytes)
             BackupActivity.Done(
@@ -68,8 +75,8 @@ class BackupManager(
                     "Si la guardaste en Drive, la app de Drive termina de subirla.",
             )
         } catch (e: Exception) {
-            // Un archivo a medias parece una copia y no lo es: mejor que no quede.
-            runCatching { DocumentsContract.deleteDocument(app.contentResolver, uri) }
+            // Un archivo nuevo a medias parece una copia y no lo es: solo borrarlo si no tenía datos previos.
+            if (!existedWithData) runCatching { DocumentsContract.deleteDocument(app.contentResolver, uri) }
             throw e
         }
     }

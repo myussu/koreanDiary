@@ -15,6 +15,8 @@
 <data-extraction-rules>
     <cloud-backup>
         <include domain="database" path="." />
+        <!-- Índice temporal de memoria compartida SQLite: se regenera solo y no debe viajar. Nunca excluir -wal. -->
+        <exclude domain="database" path="korean_diary.db-shm" />
         <include domain="file" path="workbook/" />
         <include domain="file" path="explanations/" />
         <include domain="file" path="conversation/" />
@@ -24,6 +26,7 @@
     </cloud-backup>
     <device-transfer>
         <include domain="database" path="." />
+        <exclude domain="database" path="korean_diary.db-shm" />
         <include domain="file" path="workbook/" />
         <include domain="file" path="workbook_photos/" />
         <include domain="file" path="listen_audio/" />

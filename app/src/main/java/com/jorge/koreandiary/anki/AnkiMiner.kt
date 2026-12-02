@@ -196,17 +196,24 @@ class AnkiMiner(private val c: AppContainer) {
         if (left.isNotEmpty()) {
             progress("Grabando el audio con la voz del celular…")
             val system = SystemVoice(c.app)
+            var lastError: String? = null
             try {
                 for (t in left.toList()) {
-                    files[t] = write(dir, CardAudio.fileName(t, SYSTEM_VOICE), CardAudio.trim(system.synth(t)))
-                    left -= t
+                    // Aislar el error por texto: si falla uno, el resto igual obtiene su audio.
+                    try {
+                        files[t] = write(dir, CardAudio.fileName(t, SYSTEM_VOICE), CardAudio.trim(system.synth(t)))
+                        left -= t
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastError = e.message ?: "la voz del celular falló."
+                    }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                notes += "Sin audio en ${left.size} textos: ${e.message ?: "la voz del celular falló."}"
             } finally {
                 system.release()
+            }
+            if (left.isNotEmpty() && lastError != null) {
+                notes += "Sin audio en ${left.size} textos: $lastError"
             }
             if (left.isEmpty()) {
                 if (fixed) notes += "Versión de prueba con respuestas fijas: el audio es de la voz del celular."
@@ -222,12 +229,16 @@ class AnkiMiner(private val c: AppContainer) {
     private fun write(dir: File, name: String, audio: PcmAudio): File {
         val file = File(dir, name)
         val tmp = File(dir, "$name.tmp")
-        tmp.writeBytes(CardAudio.wav(audio))
-        if (!tmp.renameTo(file)) {
-            file.delete()
-            tmp.renameTo(file)
+        try {
+            tmp.writeBytes(CardAudio.wav(audio))
+            if (!tmp.renameTo(file)) {
+                file.delete()
+                if (!tmp.renameTo(file)) throw java.io.IOException("No se pudo guardar el audio $name.")
+            }
+            return file
+        } finally {
+            tmp.delete()
         }
-        return file
     }
 
     companion object {

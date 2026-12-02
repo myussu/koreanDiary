@@ -693,10 +693,15 @@ private fun MascotSettings(container: AppContainer) {
         style = MaterialTheme.typography.bodySmall,
     )
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        AppOutlinedButton(onClick = { picker.launch(arrayOf("image/*", "application/zip")) }) { Text("Importar mascota") }
+        AppOutlinedButton(onClick = {
+            runCatching { picker.launch(arrayOf("image/*", "application/zip")) }
+                .onFailure { result = "No se pudo abrir el selector de archivos." }
+        }) { Text("Importar mascota") }
         if (hasCustom) AppTextButton(onClick = {
-            container.mascotPack.clear()
-            result = "Volviste a la gotita de tinta."
+            scope.launch {
+                container.mascotPack.clear()
+                result = "Volviste a la gotita de tinta."
+            }
         }) { Text("Usar la original") }
     }
     result?.let { Text(it, style = MaterialTheme.typography.bodySmall) }

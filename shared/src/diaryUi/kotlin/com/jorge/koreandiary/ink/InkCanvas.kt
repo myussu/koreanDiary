@@ -159,7 +159,7 @@ fun InkCanvas(
 
                     // Insertar línea: un toque (con lápiz o dedo) sobre la línea elegida.
                     if (tool == InkTool.INSERT_LINE) {
-                        val line = floor((down.position.y + scroll.offset) / lineHeightPx).toInt()
+                        val line = if (lineHeightPx > 1f) floor((down.position.y + scroll.offset) / lineHeightPx).toInt() else 0
                         down.consume()
                         while (true) {
                             val event = awaitPointerEvent()
@@ -190,56 +190,64 @@ fun InkCanvas(
                     )
                     var erasing = tool == InkTool.ERASER || down.type == PointerType.Eraser || (downSample >= 0 && downSample and 2048 != 0)
                     var scrolling = false
-                    live.clear()
-                    if (erasing) {
-                        currentOnErase(page(down.position))
-                    } else {
-                        val p = page(down.position)
-                        live.add(InkPoint(p.x, p.y, down.uptimeMillis, pressureOf(down.pressure, isPen, downSample)))
-                    }
-                    liveVersion++
-                    down.consume()
-
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val pressed = event.changes.filter { it.pressed }
-                        // Dos dedos (cuando el dedo escribe): se descarta el trazo y se desplaza.
-                        if (!isPen && pressed.size >= 2) {
-                            scrolling = true
-                            live.clear()
-                            liveVersion++
-                        }
-                        if (scrolling) {
-                            if (pressed.isEmpty()) break
-                            scroll.scrollBy(-pressed.map { it.positionChange().y }.average().toFloat())
-                            event.changes.forEach { it.consume() }
-                            continue
-                        }
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (event.buttons.isSecondaryPressed) erasing = true
+                    try {
+                        live.clear()
                         if (erasing) {
-                            currentOnErase(page(change.position))
+                            currentOnErase(page(down.position))
                         } else {
-                            // Los puntos intermedios no traen presión: se interpola entre el último punto y el actual.
-                            val sample = nativePenSample(change.type, change.uptimeMillis)
-                            val endPressure = pressureOf(change.pressure, isPen, sample)
-                            val startPressure = live.lastOrNull()?.p ?: endPressure
-                            val history = change.historical
-                            history.forEachIndexed { k, h ->
-                                val p = page(h.position)
-                                val f = (k + 1f) / (history.size + 1f)
-                                live += InkPoint(p.x, p.y, h.uptimeMillis, startPressure + (endPressure - startPressure) * f)
-                            }
-                            val p = page(change.position)
-                            live += InkPoint(p.x, p.y, change.uptimeMillis, endPressure)
-                            liveVersion++
+                            val p = page(down.position)
+                            live.add(InkPoint(p.x, p.y, down.uptimeMillis, pressureOf(down.pressure, isPen, downSample)))
                         }
-                        if (change.positionChange() != Offset.Zero) change.consume()
-                        if (!change.pressed) break
+                        liveVersion++
+                        down.consume()
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            // Dos dedos (cuando el dedo escribe): se descarta el trazo y se desplaza.
+                            if (!isPen && pressed.size >= 2) {
+                                scrolling = true
+                                live.clear()
+                                liveVersion++
+                            }
+                            if (scrolling) {
+                                if (pressed.isEmpty()) break
+                                scroll.scrollBy(-pressed.map { it.positionChange().y }.average().toFloat())
+                                event.changes.forEach { it.consume() }
+                                continue
+                            }
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (event.buttons.isSecondaryPressed && !erasing) {
+                                erasing = true
+                                live.clear()
+                                liveVersion++
+                            }
+                            if (erasing) {
+                                currentOnErase(page(change.position))
+                            } else {
+                                // Los puntos intermedios no traen presión: se interpola entre el último punto y el actual.
+                                val sample = nativePenSample(change.type, change.uptimeMillis)
+                                val endPressure = pressureOf(change.pressure, isPen, sample)
+                                val startPressure = live.lastOrNull()?.p ?: endPressure
+                                val history = change.historical
+                                history.forEachIndexed { k, h ->
+                                    val p = page(h.position)
+                                    val f = (k + 1f) / (history.size + 1f)
+                                    live += InkPoint(p.x, p.y, h.uptimeMillis, startPressure + (endPressure - startPressure) * f)
+                                }
+                                val p = page(change.position)
+                                live += InkPoint(p.x, p.y, change.uptimeMillis, endPressure)
+                                liveVersion++
+                            }
+                            if (change.positionChange() != Offset.Zero) change.consume()
+                            if (!change.pressed) break
+                        }
+                        if (!erasing && !scrolling && live.size >= 2) currentOnStroke(InkStroke(live.toList()))
+                    } finally {
+                        // Al cancelar pointerInput (rotación, diálogo o cambio de modo) nunca queda un trazo congelado.
+                        live.clear()
+                        liveVersion++
                     }
-                    if (!erasing && !scrolling && live.size >= 2) currentOnStroke(InkStroke(live.toList()))
-                    live.clear()
-                    liveVersion++
                 }
             },
     ) {
@@ -248,14 +256,16 @@ fun InkCanvas(
         Canvas(Modifier.matchParentSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
             val offset = scroll.offset.coerceIn(0f, (contentHeight - size.height).coerceAtLeast(0f))
             translate(top = -offset) {
-                if (reviewedLines > 0) {
+                if (reviewedLines > 0 && lineHeightPx > 1f) {
                     drawRect(reviewedTint, size = size.copy(height = reviewedLines * lineHeightPx))
                 }
                 // Solo las líneas visibles.
-                var y = (floor(offset / lineHeightPx) + 1) * lineHeightPx
-                while (y < offset + size.height) {
-                    drawLine(lineColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.5f)
-                    y += lineHeightPx
+                if (lineHeightPx > 1f) {
+                    var y = (floor(offset / lineHeightPx) + 1) * lineHeightPx
+                    while (y < offset + size.height) {
+                        drawLine(lineColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.5f)
+                        y += lineHeightPx
+                    }
                 }
                 // Solo los trazos que tocan la parte visible.
                 val top = offset

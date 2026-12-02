@@ -25,6 +25,7 @@ class StudyExchange(
 
     suspend fun reconcile(incoming: List<StudyEdit> = emptyList(), checkpoint: DriveCheckpoint? = null) {
         val lessons = lessonForms()?.let { JSONArray(it).toString() }
+        var levelsToApply: Pair<StudyLevels, StudyLevels>? = null
         db.withWriteTransaction {
             val projection = StudyProjection(db)
             val prior = dao.all().associateBy { it.key }
@@ -71,16 +72,7 @@ class StudyExchange(
             if (changed.isNotEmpty()) {
                 val updatedLevels = projection.apply(records, changed, currentLevels)
                 if (updatedLevels != null) {
-                    // Respetar una edición de ajustes ocurrida mientras se incorporaban los lotes: los
-                    // niveles y la prueba de vocabulario son datos aparte, cada uno con su edición.
-                    val now = levels()
-                    val sameLevels = now.level == currentLevels.level && now.grammar == currentLevels.grammar
-                    val merged = StudyLevels(
-                        level = if (sameLevels) updatedLevels.level else now.level,
-                        grammar = if (sameLevels) updatedLevels.grammar else now.grammar,
-                        vocabTest = if (now.vocabTest == currentLevels.vocabTest) updatedLevels.vocabTest else now.vocabTest,
-                    )
-                    if (merged != now) setLevels(merged)
+                    levelsToApply = currentLevels to updatedLevels
                 }
                 val after = projection.read(updatedLevels ?: currentLevels)
                 for ((k, r) in records.toMap()) {
@@ -93,6 +85,17 @@ class StudyExchange(
             }
             if (written.isNotEmpty()) dao.save(written.map(records::getValue))
             if (checkpoint != null) dao.saveCheckpoint(checkpoint)
+        }
+        // Aplicar cambios de ajustes fuera de la transacción de Room: si SQLite hace rollback, los ajustes no quedan desfasados.
+        levelsToApply?.let { (beforeLevels, updatedLevels) ->
+            val now = levels()
+            val sameLevels = now.level == beforeLevels.level && now.grammar == beforeLevels.grammar
+            val merged = StudyLevels(
+                level = if (sameLevels) updatedLevels.level else now.level,
+                grammar = if (sameLevels) updatedLevels.grammar else now.grammar,
+                vocabTest = if (now.vocabTest == beforeLevels.vocabTest) updatedLevels.vocabTest else now.vocabTest,
+            )
+            if (merged != now) setLevels(merged)
         }
     }
 
@@ -148,7 +151,8 @@ suspend fun synchronizeStudy(exchange: StudyExchange, drive: StudyDrive, expecte
     var rescanned = false
     while (true) {
         val result = try { drive.changes(cursor) } catch (e: DriveFailure) {
-            if (e.status != 410 || rescanned) throw e
+            // Drive Changes v3 devuelve 410 o 400 cuando el `pageToken` expiró o ya no es válido.
+            if ((e.status != 410 && e.status != 400) || rescanned) throw e
             rescanned = true
             cursor = fullScan()
             continue

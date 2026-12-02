@@ -10,11 +10,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: prueba-reconocedor-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
@@ -46,16 +46,28 @@ jobs:
           name: prueba-reconocedor-${{ github.run_number }}
           path: prueba-reconocedor.exe
 
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: prueba-reconocedor-${{ github.run_number }}
+
+      # Actualiza el release fijo sin borrarlo antes (evita ventanas 404).
       - name: Publicar release "prueba-reconocedor"
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
-          gh release delete prueba-reconocedor --yes --cleanup-tag || true
-          gh release create prueba-reconocedor prueba-reconocedor.exe \
-            --prerelease \
-            --target "$GITHUB_SHA" \
-            --title "Prueba del reconocedor (${GITHUB_SHA::7})" \
-            --notes "Ejecutable de prueba del reconocedor de escritura de Windows. Rama ${GITHUB_REF_NAME}, commit ${GITHUB_SHA::7}: ${COMMIT_MSG}"
+          TAG="prueba-reconocedor"
+          TITLE="Prueba del reconocedor (${GITHUB_SHA::7})"
+          NOTES="Ejecutable de prueba del reconocedor de escritura de Windows. Rama ${GITHUB_REF_NAME}, commit ${GITHUB_SHA::7}: ${COMMIT_MSG}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES"
+          fi
+          gh release upload "$TAG" prueba-reconocedor.exe --clobber
+          gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --prerelease

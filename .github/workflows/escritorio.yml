@@ -21,11 +21,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: escritorio-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   windows:
@@ -89,20 +89,38 @@ jobs:
             KoreanDiary-windows.zip
             version.json
 
+  publish:
+    needs: windows
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: koreandiary-windows-${{ github.run_number }}
+          path: release
+
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: escritorio-tests-${{ github.run_number }}
+          path: tests
+
+      # Sube primero el ZIP (y capturas) y al final version.json con --clobber: sin ventana 404 ni SHA obsoleto.
       - name: Publicar release "escritorio"
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
-          # Las capturas de la prueba de humo van junto a la app: se ve cómo quedó sin descargarla.
-          # Si no están (tests reusados de la caché), se publica igual: antes el release se borraba
-          # y no se volvía a crear.
+          TAG="escritorio"
+          TITLE="Escritorio 1.0.${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})"
+          NOTES="Versión de escritorio para Windows (portable: descomprimir y abrir KoreanDiary.exe). Rama ${GITHUB_REF_NAME}, commit ${GITHUB_SHA::7}: ${COMMIT_MSG}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES"
+          fi
           shopt -s nullglob
-          screens=(desktopApp/build/screens/*.png)
-          gh release delete escritorio --yes --cleanup-tag || true
-          gh release create escritorio KoreanDiary-windows.zip version.json "${screens[@]}" \
-            --prerelease \
-            --target "$GITHUB_SHA" \
-            --title "Escritorio 1.0.${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})" \
-            --notes "Versión de escritorio para Windows (portable: descomprimir y abrir KoreanDiary.exe). Rama ${GITHUB_REF_NAME}, commit ${GITHUB_SHA::7}: ${COMMIT_MSG}"
+          screens=(tests/desktopApp/build/screens/*.png tests/screens/*.png)
+          gh release upload "$TAG" release/KoreanDiary-windows.zip "${screens[@]}" --clobber
+          gh release upload "$TAG" release/version.json --clobber
+          gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --prerelease

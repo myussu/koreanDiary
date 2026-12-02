@@ -59,7 +59,8 @@ class MascotPack(private val context: Context) {
                             // Solo el nombre base: evita rutas como "../" dentro del ZIP.
                             val base = entry.name.substringAfterLast('/')
                             val mood = if (entry.isDirectory) null else MascotMood.fromFileName(base)
-                            if (mood != null && save(mood, zip.readBytes())) imported += mood
+                            val bytes = if (mood != null) readLimited(zip, MAX_ENTRY_BYTES) else null
+                            if (mood != null && bytes != null && save(mood, bytes)) imported += mood
                             else if (!entry.isDirectory && base.isNotBlank()) ignored += base
                             entry = zip.nextEntry
                         }
@@ -67,7 +68,7 @@ class MascotPack(private val context: Context) {
                 }
             } else {
                 val mood = MascotMood.fromFileName(name)
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                val bytes = if (mood != null) context.contentResolver.openInputStream(uri)?.use { readLimited(it, MAX_ENTRY_BYTES) } else null
                 if (mood != null && bytes != null && save(mood, bytes)) imported += mood else ignored += name
             }
         }
@@ -76,7 +77,7 @@ class MascotPack(private val context: Context) {
         MascotImportResult(imported.toList(), ignored)
     }
 
-    fun clear() {
+    suspend fun clear() = withContext(Dispatchers.IO) {
         dir.listFiles()?.forEach { it.delete() }
         synchronized(cache) { cache.clear() }
         _version.value++
@@ -88,10 +89,32 @@ class MascotPack(private val context: Context) {
         val maxSide = maxOf(decoded.width, decoded.height)
         val bitmap = if (maxSide > MAX_SIDE) {
             val k = MAX_SIDE.toFloat() / maxSide
-            Bitmap.createScaledBitmap(decoded, (decoded.width * k).toInt(), (decoded.height * k).toInt(), true)
+            Bitmap.createScaledBitmap(
+                decoded,
+                (decoded.width * k).toInt().coerceAtLeast(1),
+                (decoded.height * k).toInt().coerceAtLeast(1),
+                true,
+            )
         } else decoded
-        File(dir, "${mood.storedName}.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        try {
+            File(dir, "${mood.storedName}.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        } finally {
+            if (bitmap !== decoded) bitmap.recycle()
+            decoded.recycle()
+        }
         return true
+    }
+
+    private fun readLimited(input: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            if (out.size() + n > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     private fun displayName(uri: Uri): String? =
@@ -101,5 +124,6 @@ class MascotPack(private val context: Context) {
 
     companion object {
         private const val MAX_SIDE = 512
+        private const val MAX_ENTRY_BYTES = 20 * 1024 * 1024
     }
 }

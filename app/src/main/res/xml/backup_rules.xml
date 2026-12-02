@@ -7,6 +7,8 @@
 -->
 <full-backup-content>
     <include domain="database" path="." />
+    <!-- Índice temporal de memoria compartida SQLite: se regenera solo. Nunca excluir -wal. -->
+    <exclude domain="database" path="korean_diary.db-shm" />
     <include domain="file" path="workbook/" />
     <include domain="file" path="explanations/" />
     <include domain="file" path="conversation/" />

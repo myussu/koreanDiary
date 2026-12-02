@@ -11,6 +11,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -57,6 +59,7 @@ class WorkbookStore(private val context: Context) {
     private val root = File(context.filesDir, "workbook")
     private val photoRoot = File(context.filesDir, "workbook_photos")
     private val createLock = Any()
+    private val writeMutex = Mutex()
 
     private val _sessions = MutableStateFlow<List<WorkbookSession>>(emptyList())
     val sessions: StateFlow<List<WorkbookSession>> = _sessions.asStateFlow()
@@ -81,30 +84,36 @@ class WorkbookStore(private val context: Context) {
         }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     }
 
-    suspend fun create(): WorkbookSession = withContext(Dispatchers.IO) {
-        val session = synchronized(createLock) {
-            var id = System.currentTimeMillis()
-            while (dir(id).exists()) id++
-            WorkbookSession(id = id, createdAt = id).also {
-                dir(it.id).mkdirs()
-                write(it)
+    suspend fun create(): WorkbookSession = writeMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val session = synchronized(createLock) {
+                var id = System.currentTimeMillis()
+                while (dir(id).exists()) id++
+                WorkbookSession(id = id, createdAt = id).also {
+                    dir(it.id).mkdirs()
+                    write(it)
+                }
             }
+            refresh()
+            session
         }
-        refresh()
-        session
     }
 
     suspend fun load(id: Long): WorkbookSession? = withContext(Dispatchers.IO) { read(id) }
 
-    suspend fun save(session: WorkbookSession) = withContext(Dispatchers.IO) {
-        write(session)
-        refresh()
+    suspend fun save(session: WorkbookSession) = writeMutex.withLock {
+        withContext(Dispatchers.IO) {
+            write(session)
+            refresh()
+        }
     }
 
-    suspend fun delete(id: Long) = withContext(Dispatchers.IO) {
-        dir(id).deleteRecursively()
-        photoDir(id).deleteRecursively()
-        refresh()
+    suspend fun delete(id: Long) = writeMutex.withLock {
+        withContext(Dispatchers.IO) {
+            dir(id).deleteRecursively()
+            photoDir(id).deleteRecursively()
+            refresh()
+        }
     }
 
     /** Archivo temporal donde la app de cámara guarda la foto (vía FileProvider). */
@@ -159,13 +168,23 @@ class WorkbookStore(private val context: Context) {
             }
         } ?: 0f
         val k = minOf(1f, MAX_SIDE.toFloat() / maxOf(decoded.width, decoded.height))
-        val matrix = Matrix().apply {
-            postScale(k, k)
-            postRotate(rotation)
-        }
-        val finalBitmap = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+        val targetW = (decoded.width * k).toInt().coerceAtLeast(1)
+        val targetH = (decoded.height * k).toInt().coerceAtLeast(1)
+        val scaled = if (targetW != decoded.width || targetH != decoded.height) {
+            Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+        } else decoded
+        val finalBitmap = if (rotation != 0f) {
+            val matrix = Matrix().apply { postRotate(rotation) }
+            Bitmap.createBitmap(scaled, 0, 0, scaled.width, scaled.height, matrix, true)
+        } else scaled
         val out = File(photoDir(id).apply { mkdirs() }, name)
-        out.outputStream().use { finalBitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        try {
+            out.outputStream().use { finalBitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        } finally {
+            if (finalBitmap !== scaled) finalBitmap.recycle()
+            if (scaled !== decoded) scaled.recycle()
+            decoded.recycle()
+        }
         // Una foto con ese nombre de antes de separar las carpetas ya no hace falta.
         File(dir(id), name).delete()
         out
@@ -226,7 +245,18 @@ class WorkbookStore(private val context: Context) {
             .put("drillPassed", s.drillPassed)
             .put("drillTotal", s.drillTotal)
             .put("ankiManual", org.json.JSONArray(s.ankiManual.map { org.json.JSONObject().put("f", it.form).put("en", it.english) }))
-        File(dir(s.id).apply { mkdirs() }, "session.json").writeText(o.toString())
+        val folder = dir(s.id).apply { mkdirs() }
+        val target = File(folder, "session.json")
+        val tmp = File(folder, "session.json.tmp")
+        try {
+            tmp.writeText(o.toString())
+            if (!tmp.renameTo(target)) {
+                target.delete()
+                if (!tmp.renameTo(target)) throw IOException("No se pudo guardar la sesión del workbook.")
+            }
+        } finally {
+            tmp.delete()
+        }
     }
 
     companion object {

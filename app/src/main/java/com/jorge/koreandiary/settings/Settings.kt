@@ -2,14 +2,19 @@ package com.jorge.koreandiary.settings
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.jorge.koreandiary.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.KeyStoreException
+import java.security.UnrecoverableKeyException
 import java.time.LocalDate
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -17,6 +22,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val lock = Any()
     private val _state = MutableStateFlow(read())
     val state: StateFlow<AppSettings> = _state.asStateFlow()
 
@@ -81,7 +87,7 @@ class SettingsStore(context: Context) {
         listenRecentTopics = prefs.getString("listenRecentTopics", "") ?: "",
     )
 
-    fun update(transform: (AppSettings) -> AppSettings) {
+    fun update(transform: (AppSettings) -> AppSettings) = synchronized(lock) {
         val s = transform(_state.value)
         prefs.edit()
             .putString("profile", s.profile)
@@ -146,16 +152,17 @@ class SettingsStore(context: Context) {
     }
 
     /** Uso diario por proveedor, para no agotar créditos prestados sin darse cuenta. */
-    fun usageToday(provider: String): Int {
+    fun usageToday(provider: String): Int = synchronized(lock) {
         val today = LocalDate.now().toString()
-        return if (prefs.getString("usage_date_$provider", null) == today) prefs.getInt("usage_count_$provider", 0) else 0
+        if (prefs.getString("usage_date_$provider", null) == today) prefs.getInt("usage_count_$provider", 0) else 0
     }
 
-    fun registerUse(provider: String) {
+    fun registerUse(provider: String) = synchronized(lock) {
         val today = LocalDate.now().toString()
+        val count = if (prefs.getString("usage_date_$provider", null) == today) prefs.getInt("usage_count_$provider", 0) else 0
         prefs.edit()
             .putString("usage_date_$provider", today)
-            .putInt("usage_count_$provider", usageToday(provider) + 1)
+            .putInt("usage_count_$provider", count + 1)
             .apply()
     }
 
@@ -171,6 +178,7 @@ class SettingsStore(context: Context) {
  */
 class SecretStore(context: Context) {
     private val prefs = context.getSharedPreferences("secrets", Context.MODE_PRIVATE)
+    private val lock = Any()
 
     /**
      * Claves ya descifradas en esta sesión de la app. Cada pedido a la IA pide la clave, y descifrarla
@@ -179,7 +187,7 @@ class SecretStore(context: Context) {
      */
     private val decrypted = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    private fun key(): SecretKey {
+    private fun key(): SecretKey = synchronized(lock) {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
@@ -190,10 +198,10 @@ class SecretStore(context: Context) {
                 .setKeySize(256)
                 .build()
         )
-        return generator.generateKey()
+        generator.generateKey()
     }
 
-    fun put(name: String, value: String?) {
+    fun put(name: String, value: String?) = synchronized(lock) {
         decrypted.remove(name)
         if (value.isNullOrBlank()) {
             prefs.edit().remove(name).apply()
@@ -202,14 +210,26 @@ class SecretStore(context: Context) {
         val blob = try {
             encrypt(value)
         } catch (e: Exception) {
+            if (!isKeyInvalidation(e)) throw e
             // La clave del Keystore quedó inservible (pasa tras algunas actualizaciones del sistema o al
-            // restaurar el celular). Antes esto cerraba la app cada vez que pegabas una clave. Lo cifrado
-            // con ella ya no se puede leer: se crea una nueva y las otras claves hay que pegarlas otra vez.
+            // restaurar el celular). Lo cifrado con ella ya no se puede leer: se crea una nueva y las
+            // otras claves hay que pegarlas otra vez.
             resetKey()
             encrypt(value)
         }
         prefs.edit().putString(name, Base64.encodeToString(blob, Base64.NO_WRAP)).apply()
         decrypted[name] = value
+    }
+
+    private fun isKeyInvalidation(e: Throwable): Boolean {
+        var cur: Throwable? = e
+        while (cur != null) {
+            if (cur is KeyPermanentlyInvalidatedException || cur is UnrecoverableKeyException ||
+                cur is InvalidKeyException || cur is KeyStoreException || cur is AEADBadTagException
+            ) return true
+            cur = cur.cause
+        }
+        return false
     }
 
     /** El IV (12 bytes) y, a continuación, lo cifrado. */
@@ -228,19 +248,23 @@ class SecretStore(context: Context) {
     }
 
     fun get(name: String): String? {
-        val stored = prefs.getString(name, null) ?: return null
         decrypted[name]?.let { return it }
-        return try {
-            val blob = Base64.decode(stored, Base64.NO_WRAP)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, blob, 0, IV_SIZE))
-            String(cipher.doFinal(blob, IV_SIZE, blob.size - IV_SIZE), Charsets.UTF_8).also { decrypted[name] = it }
-        } catch (e: Exception) {
-            null
+        return synchronized(lock) {
+            decrypted[name]?.let { return it }
+            val stored = prefs.getString(name, null) ?: return null
+            try {
+                val blob = Base64.decode(stored, Base64.NO_WRAP)
+                if (blob.size <= IV_SIZE) return null
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, blob, 0, IV_SIZE))
+                String(cipher.doFinal(blob, IV_SIZE, blob.size - IV_SIZE), Charsets.UTF_8).also { decrypted[name] = it }
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 
-    fun has(name: String) = prefs.contains(name)
+    fun has(name: String): Boolean = get(name) != null
 
     companion object {
         const val GEMINI_KEY = "gemini_api_key"

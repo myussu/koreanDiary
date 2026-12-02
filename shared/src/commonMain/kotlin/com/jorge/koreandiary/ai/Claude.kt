@@ -1,6 +1,9 @@
 package com.jorge.koreandiary.ai
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONException
@@ -53,7 +56,23 @@ class ClaudeClient(private val apiKey: String, private val model: String) {
     ): String = withContext(Dispatchers.IO) {
         val headers = ClaudeProtocol.headers(apiKey) + (if (fallbacks) mapOf("anthropic-beta" to ClaudeProtocol.FALLBACK_BETA) else emptyMap())
         val stream = ClaudeProtocol.Stream()
-        postStream(ENDPOINT, headers, ClaudeProtocol.textRequest(model, content, maxTokens, effort, fallbacks), "Claude", onLine = stream::feed)
+        val ctx = currentCoroutineContext()
+        val job = ctx[Job]
+        var activeConn: java.net.HttpURLConnection? = null
+        val hook = job?.invokeOnCompletion { if (job.isCancelled) runCatching { activeConn?.disconnect() } }
+        try {
+            postStream(
+                ENDPOINT,
+                headers,
+                ClaudeProtocol.textRequest(model, content, maxTokens, effort, fallbacks),
+                "Claude",
+                checkActive = { ctx.ensureActive() },
+                onOpen = { activeConn = it },
+                onLine = stream::feed,
+            )
+        } finally {
+            hook?.dispose()
+        }
         stream.text()
     }
 

@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -122,6 +123,7 @@ object ConversationMath {
 /** Sesiones en archivos (filesDir/conversation/<id>.json), como el workbook: sin migrar la base. */
 class ConversationStore(context: Context) {
     private val root = File(context.filesDir, "conversation")
+    private val writeMutex = kotlinx.coroutines.sync.Mutex()
 
     private val _sessions = MutableStateFlow<List<ConversationRecord>>(emptyList())
     val sessions: StateFlow<List<ConversationRecord>> = _sessions.asStateFlow()
@@ -136,15 +138,29 @@ class ConversationStore(context: Context) {
         file(id).takeIf { it.exists() }?.let { runCatching { decode(JSONObject(it.readText())) }.getOrNull() }
     }
 
-    suspend fun save(record: ConversationRecord) = withContext(Dispatchers.IO) {
-        root.mkdirs()
-        file(record.id).writeText(encode(record).toString())
-        refresh()
+    suspend fun save(record: ConversationRecord) = writeMutex.withLock {
+        withContext(Dispatchers.IO) {
+            root.mkdirs()
+            val target = file(record.id)
+            val tmp = File(root, "${record.id}.json.tmp")
+            try {
+                tmp.writeText(encode(record).toString())
+                if (!tmp.renameTo(target)) {
+                    target.delete()
+                    if (!tmp.renameTo(target)) throw java.io.IOException("No se pudo guardar la conversación.")
+                }
+            } finally {
+                tmp.delete()
+            }
+            refresh()
+        }
     }
 
-    suspend fun delete(id: Long) = withContext(Dispatchers.IO) {
-        file(id).delete()
-        refresh()
+    suspend fun delete(id: Long) = writeMutex.withLock {
+        withContext(Dispatchers.IO) {
+            file(id).delete()
+            refresh()
+        }
     }
 
     private fun file(id: Long) = File(root, "$id.json")

@@ -98,4 +98,32 @@ class KiwiModelTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun octalInvalidoOTamanoExcesivoFallaComoIoException() {
+        fun badTar(sizeField: String): ByteArray {
+            val h = ByteArray(512)
+            "models/cong/base/cong.mdl".toByteArray().copyInto(h, 0)
+            "0000644\u0000".toByteArray().copyInto(h, 100)
+            sizeField.toByteArray().copyInto(h, 124)
+            h[156] = '0'.code.toByte()
+            "ustar\u000000".toByteArray().copyInto(h, 257)
+            val tar = ByteArrayOutputStream().apply {
+                write(h)
+                write(ByteArray(1024))
+            }.toByteArray()
+            return ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(tar) } }.toByteArray()
+        }
+
+        val dir = Files.createTempDirectory("kiwi-bad").toFile()
+        try {
+            val badOctal = runCatching { KiwiModel.extract(ByteArrayInputStream(badTar("notoctal\u0000")), dir) }.exceptionOrNull()
+            assertTrue("Debe lanzar IOException y no NumberFormatException: $badOctal", badOctal is IOException)
+            // 077777777777 octal son ~8 GB (> límite de 512 MB).
+            val oversized = runCatching { KiwiModel.extract(ByteArrayInputStream(badTar("77777777777\u0000")), dir) }.exceptionOrNull()
+            assertTrue("Debe rechazar tamaños de entrada excesivos con IOException: $oversized", oversized is IOException)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

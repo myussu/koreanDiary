@@ -949,7 +949,7 @@ class ListenEngine(private val c: AppContainer) {
                 _state.value = ListenState(error = (listOf(reason) + notes.filter { it != reason }).joinToString("\n"))
             } else {
                 // Se guarda antes de avisar: la revisión lo abre desde el archivo.
-                c.appScope.launch { c.conversations.save(record) }.join()
+                c.appScope.launch { runCatching { c.conversations.save(record) } }.join()
                 c.appScope.launch { runCatching { c.listenAudio.save(record.id, narration) } }
                 _state.value = ListenState(phase = ListenPhase.DONE, finishedId = record.id)
             }

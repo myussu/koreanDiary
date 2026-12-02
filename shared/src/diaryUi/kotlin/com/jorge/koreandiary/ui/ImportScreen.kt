@@ -29,8 +29,10 @@ import com.jorge.koreandiary.ai.ImportPayload
 import com.jorge.koreandiary.ai.ParseException
 import com.jorge.koreandiary.ai.Prompts
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Importar tu lista: gramática en TXT (sin IA) o cualquier lista con un chat. Se compila en el celular
@@ -49,13 +51,17 @@ fun ImportScreen(container: AppContainer, onBack: () -> Unit) {
     val copy = rememberCopyText()
 
     val pickFile = rememberTextFilePicker { read ->
+        if (saving) return@rememberTextFilePicker
         read.fold(
             onSuccess = { text ->
-                try {
-                    preview = GrammarTxtParser.parse(text, level.trim().ifEmpty { "3A" })
-                    message = null
-                } catch (e: ParseException) {
-                    message = e.message
+                val chosenLevel = level.trim().ifEmpty { "3A" }
+                scope.launch {
+                    try {
+                        preview = withContext(Dispatchers.Default) { GrammarTxtParser.parse(text, chosenLevel) }
+                        message = null
+                    } catch (e: ParseException) {
+                        message = e.message
+                    }
                 }
             },
             // Un archivo de Drive sin conexión, uno que ya no está: antes esto cerraba la app.
@@ -80,7 +86,7 @@ fun ImportScreen(container: AppContainer, onBack: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedTextField(value = level, onValueChange = { level = it }, label = { Text("Nivel de las unidades (p. ej. 3A)") }, singleLine = true)
-                AppButton(onClick = pickFile) { Text("Elegir archivo TXT") }
+                AppButton(onClick = pickFile, enabled = !saving) { Text("Elegir archivo TXT") }
                 Text("…o pega el contenido aquí:", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(
                     value = pastedTxt,
@@ -89,13 +95,17 @@ fun ImportScreen(container: AppContainer, onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 240.dp),
                 )
                 AppOutlinedButton(onClick = {
-                    try {
-                        preview = GrammarTxtParser.parse(pastedTxt, level.trim().ifEmpty { "3A" })
-                        message = null
-                    } catch (e: ParseException) {
-                        message = e.message
+                    val snapshot = pastedTxt
+                    val chosenLevel = level.trim().ifEmpty { "3A" }
+                    scope.launch {
+                        try {
+                            preview = withContext(Dispatchers.Default) { GrammarTxtParser.parse(snapshot, chosenLevel) }
+                            message = null
+                        } catch (e: ParseException) {
+                            message = e.message
+                        }
                     }
-                }, enabled = pastedTxt.isNotBlank()) { Text("Leer texto pegado") }
+                }, enabled = !saving && pastedTxt.isNotBlank()) { Text("Leer texto pegado") }
             }
         }
 
@@ -117,13 +127,16 @@ fun ImportScreen(container: AppContainer, onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 240.dp),
                 )
                 AppButton(onClick = {
-                    try {
-                        preview = ImportParser.parse(pasted)
-                        message = null
-                    } catch (e: ParseException) {
-                        message = e.message
+                    val snapshot = pasted
+                    scope.launch {
+                        try {
+                            preview = withContext(Dispatchers.Default) { ImportParser.parse(snapshot) }
+                            message = null
+                        } catch (e: ParseException) {
+                            message = e.message
+                        }
                     }
-                }, enabled = pasted.isNotBlank()) { Text("Leer respuesta") }
+                }, enabled = !saving && pasted.isNotBlank()) { Text("Leer respuesta") }
             }
         }
 

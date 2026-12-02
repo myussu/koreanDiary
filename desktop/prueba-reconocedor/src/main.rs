@@ -65,13 +65,14 @@ fn main() {
             return;
         }
     };
-    let url = match servidor.server_addr().to_ip() {
-        Some(a) => format!("http://{a}/"),
+    let puerto = match servidor.server_addr().to_ip() {
+        Some(a) => a.port(),
         None => {
             eprintln!("El servidor no tiene dirección IP");
             return;
         }
     };
+    let url = format!("http://127.0.0.1:{puerto}/");
 
     println!("Prueba del reconocedor de escritura coreana");
     println!("===========================================");
@@ -97,11 +98,47 @@ fn main() {
     abrir_navegador(&url);
 
     for pedido in servidor.incoming_requests() {
-        atender(&rec, pedido);
+        atender(&rec, pedido, puerto);
     }
 }
 
-fn atender(rec: &Reconocedor, mut req: Request) {
+fn es_peticion_local_valida(host: Option<&str>, origin: Option<&str>, puerto: u16) -> bool {
+    let host_ok = match host {
+        Some(h) => {
+            let h = h.trim();
+            h.eq_ignore_ascii_case(&format!("127.0.0.1:{puerto}"))
+                || h.eq_ignore_ascii_case(&format!("localhost:{puerto}"))
+        }
+        None => false,
+    };
+    if !host_ok {
+        return false;
+    }
+    match origin {
+        None => true,
+        Some(o) => {
+            let o = o.trim();
+            o.eq_ignore_ascii_case(&format!("http://127.0.0.1:{puerto}"))
+                || o.eq_ignore_ascii_case(&format!("http://localhost:{puerto}"))
+        }
+    }
+}
+
+fn validar_alto_linea(alto: Option<f32>) -> Result<f32, String> {
+    match alto {
+        None => Ok(ALTO_LINEA_POR_DEFECTO),
+        Some(a) if a.is_finite() && (0.01..=5.0).contains(&a) => Ok(a),
+        Some(_) => Err("Alto de línea inválido".into()),
+    }
+}
+
+fn atender(rec: &Reconocedor, mut req: Request, puerto: u16) {
+    let host = req.headers().iter().find(|h| h.field.equiv("Host")).map(|h| h.value.as_str());
+    let origin = req.headers().iter().find(|h| h.field.equiv("Origin")).map(|h| h.value.as_str());
+    if !es_peticion_local_valida(host, origin, puerto) {
+        let _ = req.respond(Response::from_string("Origen no permitido").with_status_code(403));
+        return;
+    }
     let ruta = req.url().split('?').next().unwrap_or("/").to_string();
     let respuesta = match (req.method(), ruta.as_str()) {
         (Method::Get, "/") => html(PAGINA),
@@ -119,7 +156,14 @@ fn atender(rec: &Reconocedor, mut req: Request) {
         }
         (Method::Post, "/api/reconocer") => {
             let mut cuerpo = String::new();
-            let leido = req.as_reader().take(MAX_CUERPO as u64).read_to_string(&mut cuerpo);
+            let leido = req.as_reader().take(MAX_CUERPO as u64 + 1).read_to_string(&mut cuerpo);
+            if cuerpo.len() > MAX_CUERPO {
+                let _ = req.respond(
+                    json_resp(&json!({ "ok": false, "error": "La página supera el tamaño máximo permitido" }))
+                        .with_status_code(413),
+                );
+                return;
+            }
             let resultado = match leido {
                 Ok(_) => reconocer(rec, &cuerpo),
                 Err(e) => Err(format!("No se pudo leer el pedido: {e}")),
@@ -143,7 +187,7 @@ fn reconocer(rec: &Reconocedor, cuerpo: &str) -> Result<Value, String> {
     if trazos.is_empty() {
         return Err("La hoja está vacía".into());
     }
-    let alto = pedido.alto_linea.filter(|a| *a > 0.0).unwrap_or(ALTO_LINEA_POR_DEFECTO);
+    let alto = validar_alto_linea(pedido.alto_linea)?;
     let nombre = match pedido.reconocedor.filter(|n| !n.is_empty()) {
         Some(n) => n,
         None => elegir_coreano(&rec.reconocedores()?).ok_or("No hay reconocedor coreano instalado")?,
@@ -152,6 +196,9 @@ fn reconocer(rec: &Reconocedor, cuerpo: &str) -> Result<Value, String> {
 
     let inicio = Instant::now();
     let grupos = tinta::por_lineas(&trazos, alto);
+    if grupos.len() > tinta::MAX_LINEAS {
+        return Err("La página supera el máximo de líneas admitidas".into());
+    }
     let mut lineas = Vec::new();
     if modo_pagina {
         // Toda la hoja en una sola llamada, en orden de lectura (líneas y, dentro, espacial).
@@ -225,4 +272,28 @@ fn abrir_navegador(url: &str) {
 fn esperar_enter() {
     println!("Pulsa Enter para salir.");
     let _ = std::io::stdin().read_line(&mut String::new());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valida_host_y_origin_locales() {
+        assert!(es_peticion_local_valida(Some("127.0.0.1:4321"), None, 4321));
+        assert!(es_peticion_local_valida(Some("localhost:4321"), Some("http://localhost:4321"), 4321));
+        assert!(!es_peticion_local_valida(Some("evil.example:4321"), None, 4321));
+        assert!(!es_peticion_local_valida(Some("127.0.0.1:4321"), Some("http://evil.example"), 4321));
+        assert!(!es_peticion_local_valida(None, None, 4321));
+    }
+
+    #[test]
+    fn valida_alto_de_linea_finito_y_en_rango() {
+        assert!(validar_alto_linea(None).is_ok());
+        assert!(validar_alto_linea(Some(0.15)).is_ok());
+        assert!(validar_alto_linea(Some(f32::INFINITY)).is_err());
+        assert!(validar_alto_linea(Some(f32::NAN)).is_err());
+        assert!(validar_alto_linea(Some(1e-38)).is_err());
+        assert!(validar_alto_linea(Some(-0.2)).is_err());
+    }
 }

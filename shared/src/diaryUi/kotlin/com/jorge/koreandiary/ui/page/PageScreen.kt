@@ -38,8 +38,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -400,6 +402,18 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
         }
     }
 
+    val latestHeader by rememberUpdatedState<@Composable () -> Unit> { header() }
+    val latestPanels by rememberUpdatedState<@Composable () -> Unit> { panels() }
+    val latestPaperAndTools by rememberUpdatedState<@Composable ColumnScope.(Dp) -> Unit> { w -> paperAndTools(w) }
+    // movableContentOf conserva el estado interno (borradores de «¿Cómo digo?», paneles, escena) al cambiar de orientación.
+    val movableHeader = remember { movableContentOf { latestHeader() } }
+    val movablePanels = remember { movableContentOf { latestPanels() } }
+    val movablePaperAndTools = remember {
+        movableContentOf<Dp> { w ->
+            Column(Modifier.fillMaxSize()) { latestPaperAndTools(this, w) }
+        }
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize().background(scheme.background)) {
         // La hoja mide siempre el ancho del celular en vertical: lo escrito girado se ve igual al volver.
         val paperWidth = minOf(rememberPaperWidth(), maxWidth)
@@ -409,20 +423,22 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
         if (sideBySide) {
             Row(Modifier.fillMaxSize()) {
                 Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
-                    header()
-                    panels()
+                    movableHeader()
+                    movablePanels()
                 }
                 VerticalDivider(color = scheme.outlineVariant)
-                Column(Modifier.width(paperWidth).fillMaxHeight()) {
-                    paperAndTools(paperWidth)
+                Box(Modifier.width(paperWidth).fillMaxHeight()) {
+                    movablePaperAndTools(paperWidth)
                 }
             }
         } else {
             Column(Modifier.fillMaxSize()) {
-                header()
-                panels()
+                movableHeader()
+                movablePanels()
                 HorizontalDivider(color = scheme.outlineVariant)
-                paperAndTools(paperWidth)
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    movablePaperAndTools(paperWidth)
+                }
             }
         }
     }
@@ -813,11 +829,18 @@ private fun CorrectionsPanel(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("≈", color = scheme.secondary, fontWeight = FontWeight.Bold, modifier = Modifier.width(18.dp))
                             Column(Modifier.weight(1f)) {
-                                Row {
-                                    Text(c.original, color = scheme.onSurface)
-                                    Text("  ·  si querías: ", color = scheme.onSurfaceVariant)
-                                    Text(c.suggestion, fontWeight = FontWeight.SemiBold, color = scheme.secondary)
-                                }
+                                Text(
+                                    androidx.compose.ui.text.buildAnnotatedString {
+                                        append(c.original)
+                                        pushStyle(androidx.compose.ui.text.SpanStyle(color = scheme.onSurfaceVariant))
+                                        append("  ·  si querías: ")
+                                        pop()
+                                        pushStyle(androidx.compose.ui.text.SpanStyle(color = scheme.secondary, fontWeight = FontWeight.SemiBold))
+                                        append(c.suggestion)
+                                        pop()
+                                    },
+                                    color = scheme.onSurface,
+                                )
                                 Text("Sentido · ${c.explanation}", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                             }
                             AppTextButton(onClick = { onDismissNote(c) }) { Text("Descartar") }
@@ -846,11 +869,19 @@ private fun CorrectionsPanel(
                             modifier = Modifier.width(18.dp),
                         )
                         Column(Modifier.weight(1f)) {
-                            Row {
-                                Text(c.original, textDecoration = TextDecoration.LineThrough, color = scheme.error)
-                                Text("  →  ", color = scheme.onSurfaceVariant)
-                                Text(c.suggestion, fontWeight = FontWeight.SemiBold, color = scheme.tertiary)
-                            }
+                            Text(
+                                androidx.compose.ui.text.buildAnnotatedString {
+                                    pushStyle(androidx.compose.ui.text.SpanStyle(color = scheme.error, textDecoration = TextDecoration.LineThrough))
+                                    append(c.original)
+                                    pop()
+                                    pushStyle(androidx.compose.ui.text.SpanStyle(color = scheme.onSurfaceVariant))
+                                    append("  →  ")
+                                    pop()
+                                    pushStyle(androidx.compose.ui.text.SpanStyle(color = scheme.tertiary, fontWeight = FontWeight.SemiBold))
+                                    append(c.suggestion)
+                                    pop()
+                                },
+                            )
                             Text("${CorrectionType.label(c.type)} · ${c.explanation}", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                         }
                         // Si "Verificar" no la detecta aunque esté bien reescrita, se marca a mano.

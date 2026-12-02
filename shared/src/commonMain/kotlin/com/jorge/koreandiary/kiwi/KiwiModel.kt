@@ -40,31 +40,34 @@ object KiwiModel {
         dir.mkdirs()
         var written = 0L
         val found = mutableSetOf<String>()
-        val input = DataInputStream(GZIPInputStream(tgz.buffered(), 1 shl 16))
-        val header = ByteArray(BLOCK)
-        while (true) {
-            checkActive()
-            if (!readBlock(input, header)) break
-            // Dos bloques vacíos marcan el final.
-            if (header.all { it == 0.toByte() }) break
-            val name = text(header, 0, 100).let { n ->
-                val prefix = if (text(header, 257, 6).startsWith("ustar")) text(header, 345, 155) else ""
-                if (prefix.isEmpty()) n else "$prefix/$n"
+        GZIPInputStream(tgz.buffered(), 1 shl 16).use { gz ->
+            val input = DataInputStream(gz)
+            val header = ByteArray(BLOCK)
+            while (true) {
+                checkActive()
+                if (!readBlock(input, header)) break
+                // Dos bloques vacíos marcan el final.
+                if (header.all { it == 0.toByte() }) break
+                val name = text(header, 0, 100).let { n ->
+                    val prefix = if (text(header, 257, 6).startsWith("ustar")) text(header, 345, 155) else ""
+                    if (prefix.isEmpty()) n else "$prefix/$n"
+                }
+                val size = octal(header, 124, 12)
+                if (size < 0 || size > MAX_ENTRY_BYTES) throw IOException("Tamaño inválido en el modelo: $size")
+                val type = header[156].toInt().toChar()
+                val base = name.substringAfterLast('/')
+                val keep = (type == '0' || type == '\u0000') && base in FILES
+                if (keep) {
+                    File(dir, base).outputStream().buffered().use { out -> copy(input, out, size, checkActive) }
+                    found += base
+                    written += size
+                } else {
+                    skip(input, size, checkActive)
+                }
+                // Los datos van rellenos hasta completar bloques de 512.
+                val pad = (BLOCK - size % BLOCK) % BLOCK
+                skip(input, pad, checkActive)
             }
-            val size = octal(header, 124, 12)
-            val type = header[156].toInt().toChar()
-            val base = name.substringAfterLast('/')
-            val keep = (type == '0' || type == '\u0000') && base in FILES
-            if (keep) {
-                File(dir, base).outputStream().buffered().use { out -> copy(input, out, size, checkActive) }
-                found += base
-                written += size
-            } else {
-                skip(input, size, checkActive)
-            }
-            // Los datos van rellenos hasta completar bloques de 512.
-            val pad = (BLOCK - size % BLOCK) % BLOCK
-            skip(input, pad, checkActive)
         }
         val missing = FILES - found
         if (missing.isNotEmpty()) throw IOException("Al modelo le faltan archivos: ${missing.sorted().joinToString()}")
@@ -72,6 +75,7 @@ object KiwiModel {
     }
 
     private const val BLOCK = 512
+    private const val MAX_ENTRY_BYTES = 512L * 1024 * 1024
 
     private fun readBlock(input: DataInputStream, block: ByteArray): Boolean = try {
         input.readFully(block)
@@ -88,7 +92,12 @@ object KiwiModel {
 
     private fun octal(b: ByteArray, from: Int, length: Int): Long {
         val s = text(b, from, length).trim()
-        return if (s.isEmpty()) 0L else s.toLong(8)
+        if (s.isEmpty()) return 0L
+        return try {
+            s.toLong(8)
+        } catch (_: NumberFormatException) {
+            throw IOException("Cabecera tar inválida en el modelo")
+        }
     }
 
     private fun copy(input: InputStream, out: java.io.OutputStream, size: Long, checkActive: () -> Unit) {

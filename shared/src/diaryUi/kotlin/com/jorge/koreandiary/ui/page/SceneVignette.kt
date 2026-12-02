@@ -70,10 +70,13 @@ fun SceneVignette(
         val ids = elements.map { it.id }.toSet()
         (appear.keys - ids).forEach { appear.remove(it) }
         elements.forEach { e ->
-            if (e.id !in appear) {
-                val a = Animatable(if (motionOn) 0f else 1f)
-                appear[e.id] = a
-                launch { a.animateTo(1f, tween(1_400)) }
+            val a = appear.getOrPut(e.id) { Animatable(if (motionOn) 0f else 1f) }
+            // Si `elements` cambió mientras un elemento seguía entrando, reanudar hasta 1f para que no quede semitransparente.
+            if (a.value < 1f) {
+                launch {
+                    val remaining = ((1f - a.value) * 1_400f).toInt().coerceAtLeast(1)
+                    a.animateTo(1f, tween(remaining))
+                }
             }
         }
     }

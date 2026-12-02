@@ -491,18 +491,20 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     // ---------- Revisión ----------
 
     fun review() {
+        if (_state.value.phase is Phase.Busy || _state.value.phase is Phase.Confirm) return
         if (_state.value.strokes.isEmpty()) {
             val text = _state.value.page?.confirmedText
             if (!text.isNullOrBlank()) reviewTyped(text) else _state.update { it.copy(message = "La página está vacía.") }
             return
         }
+        setPhase(Phase.Busy("Leyendo tu letra…"))
         viewModelScope.launch {
             try {
                 if (!c.recognizer.isModelDownloaded()) {
                     setPhase(Phase.Busy("Descargando el modelo de escritura coreana (solo la primera vez)…"))
                     c.recognizer.downloadModel()
+                    setPhase(Phase.Busy("Leyendo tu letra…"))
                 }
-                setPhase(Phase.Busy("Leyendo tu letra…"))
                 val lines = c.recognizer.recognizeLines(_state.value.strokes, lineHeight, width)
                 if (lines.isEmpty()) {
                     setPhase(Phase.Writing, "No se reconoció texto.")
@@ -510,7 +512,8 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
                 }
                 val text = lines.joinToString("\n") { it.text }
                 recognizedForReview = text
-                persist { it.copy(reviewedLineCount = lines.maxOf { l -> l.line } + 1) }
+                // No persistir reviewedLineCount hasta confirmar: cancelar el diálogo no debe marcar líneas revisadas.
+                pendingReviewedLineCount = lines.maxOf { l -> l.line } + 1
                 setPhase(Phase.Confirm(text))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -521,7 +524,9 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     }
 
     fun reviewTyped(text: String) {
+        if (_state.value.phase is Phase.Busy) return
         recognizedForReview = null
+        pendingReviewedLineCount = null
         setPhase(Phase.Confirm(text))
     }
 
@@ -532,7 +537,11 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         if (updated != null) showPage(updated)
     }
 
-    fun cancelConfirm() = setPhase(Phase.Writing)
+    fun cancelConfirm() {
+        recognizedForReview = null
+        pendingReviewedLineCount = null
+        setPhase(Phase.Writing)
+    }
 
     /**
      * Lo que la app leyó en el "Revisar" en curso. Se guarda en la página recién al confirmar: es la
@@ -540,6 +549,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
      * pulsar "Revisar", cancelar el diálogo dejaría las reescrituras ya hechas como texto "de antes".
      */
     private var recognizedForReview: String? = null
+    private var pendingReviewedLineCount: Int? = null
 
     // ---------- Significado y ejemplos de las sugerencias ----------
 
@@ -691,11 +701,13 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
 
     /** La última idea preguntada: se guarda en la página con la pista a la que llegaste (para las notas de sentido). */
     private var lastIdea: String? = null
+    private var howToJob: Job? = null
 
     fun askHowTo(idea: String) {
         if (idea.isBlank()) return
         lastIdea = idea.trim()
-        viewModelScope.launch {
+        howToJob?.cancel()
+        howToJob = viewModelScope.launch {
             val settings = c.settings.state.value
             // Ayuda por partes en el diario y en las escenas; en las escenas además los elementos y el
             // tono, y las gramáticas nuevas como objetivo si encajan.
@@ -736,7 +748,8 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     }
 
     fun submitHowToPaste(raw: String) {
-        viewModelScope.launch {
+        howToJob?.cancel()
+        howToJob = viewModelScope.launch {
             try {
                 handleHowTo(raw)
             } catch (e: ParseException) {
@@ -746,6 +759,8 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     }
 
     fun closeHowTo() {
+        howToJob?.cancel()
+        howToJob = null
         _howTo.value = HowTo.Idle
         if (_voice.value.listening) speech.stopListening()
         _voice.value = HowToVoice()
@@ -1027,14 +1042,23 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     }
 
     fun confirm(text: String, provider: String) {
+        if (_state.value.phase is Phase.Busy) return
+        setPhase(Phase.Busy("Preparando la revisión…"))
+        val reviewedLines = pendingReviewedLineCount
+        pendingReviewedLineCount = null
         viewModelScope.launch {
             val page = persist {
                 it.copy(
                     recognizedText = recognizedForReview ?: it.recognizedText,
                     confirmedText = text.trim(),
+                    reviewedLineCount = reviewedLines ?: it.reviewedLineCount,
                     status = if (it.status == PageStatus.REVIEWED) PageStatus.REVIEWED else PageStatus.PENDING,
                 )
-            } ?: return@launch
+            }
+            if (page == null) {
+                setPhase(Phase.Writing)
+                return@launch
+            }
             val settings = c.settings.state.value
             val items = c.study.promptItems(ItemRef.decodeList(page.suggestedItems))
             val isScene = page.kind == PageKind.SCENE
@@ -1103,11 +1127,18 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     fun openPaste() = setPhase(Phase.AwaitingPaste)
 
     fun submitPasted(raw: String) {
+        if (_state.value.phase is Phase.Busy) return
+        setPhase(Phase.Busy("Aplicando la respuesta…"))
         viewModelScope.launch {
             try {
-                applyResponse(raw)
+                val applied = applyResponse(raw)
+                if (applied == null && _state.value.phase is Phase.Busy) setPhase(Phase.Writing)
             } catch (e: ParseException) {
-                _state.update { it.copy(message = "No se pudo leer la respuesta: ${e.message}") }
+                setPhase(Phase.AwaitingPaste, "No se pudo leer la respuesta: ${e.message}")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                setPhase(Phase.AwaitingPaste, "No se pudo aplicar la respuesta: ${e.message ?: e.javaClass.simpleName}")
             }
         }
     }
@@ -1139,8 +1170,9 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
                 it.copy(status = PageStatus.REVIEWED, sceneJson = scene)
             }
         } ?: return null
+        if (deleted) return null
         if (!cleared && isScene) publishScene()
-        if (savedPage.kind == PageKind.SCENE && response.sceneNew.isNotEmpty()) {
+        if (!deleted && savedPage.kind == PageKind.SCENE && response.sceneNew.isNotEmpty()) {
             // Lo que se ve y no tiene dibujo: Claude lo dibuja (o queda en espera en «Dibujos de la escena»).
             c.sceneDrawings.offer(response.sceneNew, savedPage.confirmedText.orEmpty())
         }
@@ -1168,7 +1200,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
             _feedback.trySend(if (summary.corrections == 0) Feedback.SUCCESS else Feedback.TICK)
             setPhase(Phase.Writing, message)
         }
-        if (summary.corrections == 0) c.onSceneFinished?.invoke(savedPage)
+        if (!deleted && summary.corrections == 0) c.onSceneFinished?.invoke(savedPage)
         return message
     }
 
@@ -1177,14 +1209,15 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
      * estaba cuando se revisó (ver [TextMatch.isRewritten]): ni el original ni repetir el mismo error.
      */
     fun verifyRewrite() {
+        if (_state.value.phase is Phase.Busy) return
         val page = _state.value.page ?: return
+        setPhase(Phase.Busy("Leyendo tu reescritura…"))
         viewModelScope.launch {
             val pending = c.diary.correctionsNow(pageId).filter { it.status == CorrectionStatus.PENDING }
             if (pending.isEmpty()) {
                 setPhase(Phase.Writing, "No hay correcciones pendientes.")
                 return@launch
             }
-            setPhase(Phase.Busy("Leyendo tu reescritura…"))
             try {
                 // Toda la página: puedes reescribir debajo o borrar y reescribir en el mismo lugar.
                 val lines = c.recognizer.recognizeLines(_state.value.strokes, lineHeight, width)

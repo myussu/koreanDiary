@@ -1,7 +1,9 @@
 package com.jorge.koreandiary.voice
 
 import java.util.Base64
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import javax.swing.SwingUtilities
 
 /** System.Speech usa el micrófono y las voces instaladas en el perfil de Windows. */
@@ -9,6 +11,7 @@ class KoreanSpeech {
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "Voz del diario").apply { isDaemon = true } }
     @Volatile private var active: Process? = null
     @Volatile private var generation = 0
+    @Volatile private var released = false
     fun recognitionAvailable() = System.getProperty("os.name").startsWith("Windows")
 
     fun listen(onPartial: (String) -> Unit, onResult: (List<String>) -> Unit, onError: (String) -> Unit, language: String) {
@@ -24,33 +27,54 @@ class KoreanSpeech {
     }
 
     @Synchronized private fun run(script: String, input: String, error: (String) -> Unit, done: (String) -> Unit) {
+        if (released) return
         stopListening()
         val current = generation
         executor.execute {
             val result = runCatching {
                 val encoded = Base64.getEncoder().encodeToString((HEADER + script).toByteArray(Charsets.UTF_16LE))
-                val proc = ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded)
-                    .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+                val proc = ProcessBuilder(
+                    "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded,
+                ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
                 synchronized(this) {
-                    if (generation != current) { proc.destroyForcibly(); return@execute }
+                    if (released || generation != current) { proc.destroyForcibly(); return@execute }
                     active = proc
                 }
                 try {
+                    val output = CompletableFuture.supplyAsync {
+                        proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().trim() }
+                    }
                     proc.outputStream.use { it.write(input.encodeToByteArray()) }
-                    val value = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().trim() }
-                    check(proc.waitFor() == 0) { value.ifBlank { "Windows no pudo utilizar la voz o el micrófono." } }
+                    if (!proc.waitFor(PROCESS_TIMEOUT_SEC, TimeUnit.SECONDS)) {
+                        proc.destroyForcibly()
+                        error("Windows tardó demasiado en responder con la voz.")
+                    }
+                    val value = runCatching { output.get(5, TimeUnit.SECONDS) }.getOrDefault("")
+                    check(proc.exitValue() == 0) { value.ifBlank { "Windows no pudo utilizar la voz o el micrófono." } }
                     value
-                } finally { proc.destroyForcibly() }
+                } finally {
+                    proc.destroyForcibly()
+                    synchronized(this) { if (active === proc) active = null }
+                }
             }
             SwingUtilities.invokeLater {
-                if (generation == current) result.fold(done) { error(it.message ?: "No se pudo usar la voz de Windows.") }
+                if (!released && generation == current) {
+                    result.fold(done) { error(it.message ?: "No se pudo usar la voz de Windows.") }
+                }
             }
         }
     }
+
     @Synchronized fun stopListening() { generation++; active?.destroyForcibly(); active = null }
-    fun release() { stopListening(); executor.shutdownNow() }
+
+    @Synchronized fun release() {
+        released = true
+        stopListening()
+        executor.shutdownNow()
+    }
 
     private companion object {
+        const val PROCESS_TIMEOUT_SEC = 35L
         val HEADER = """
             [Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new(${'$'}false)
             ${'$'}ErrorActionPreference = 'Stop'

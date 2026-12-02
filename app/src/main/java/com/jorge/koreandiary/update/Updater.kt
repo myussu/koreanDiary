@@ -13,6 +13,7 @@ import android.provider.Settings
 import androidx.core.content.IntentCompat
 import androidx.core.content.pm.PackageInfoCompat
 import com.jorge.koreandiary.KoreanDiaryApp
+import com.jorge.koreandiary.ai.optText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +53,11 @@ sealed interface UpdateState {
     data class BackingUp(val info: ReleaseInfo) : UpdateState
     /** [backupNote]: dónde quedó la copia de antes de actualizar. */
     data class Installing(val info: ReleaseInfo, val backupNote: String? = null) : UpdateState
+    /**
+     * Android pidió confirmación explícita para instalar. Se muestra un botón en primer plano en vez
+     * de llamar `startActivity` desde un BroadcastReceiver (bloqueado por BAL en Android 10+).
+     */
+    data class PendingConfirmation(val info: ReleaseInfo, val confirmIntent: Intent, val backupNote: String? = null) : UpdateState
     /** [backupFailed]: no se instaló porque no se pudo guardar la copia; se puede actualizar sin ella. */
     data class Error(val message: String, val info: ReleaseInfo? = null, val backupFailed: Boolean = false) : UpdateState
 }
@@ -96,7 +102,8 @@ class Updater(private val app: Application) {
 
     /** Empieza a descargar e instalar [info], si no hay ya una instalación en curso. */
     fun startInstall(info: ReleaseInfo, skipBackup: Boolean = false) {
-        if (installJob?.isActive == true) return
+        val current = _state.value
+        if (installJob?.isActive == true || current is UpdateState.Installing || current is UpdateState.PendingConfirmation) return
         installJob = scope.launch { downloadAndInstall(info, skipBackup) }
     }
 
@@ -115,7 +122,9 @@ class Updater(private val app: Application) {
             return
         }
         val busy = _state.value
-        if (busy is UpdateState.Checking || busy is UpdateState.Downloading || busy is UpdateState.BackingUp || busy is UpdateState.Installing) return
+        if (busy is UpdateState.Checking || busy is UpdateState.Downloading || busy is UpdateState.BackingUp ||
+            busy is UpdateState.Installing || busy is UpdateState.PendingConfirmation
+        ) return
         if (silent && lastCheckAt != 0L && android.os.SystemClock.elapsedRealtime() - lastCheckAt < AUTO_CHECK_EVERY_MS) return
         _state.value = UpdateState.Checking
         _state.value = try {
@@ -199,11 +208,24 @@ class Updater(private val app: Application) {
 
     fun dismiss() {
         val s = _state.value
-        if (s is UpdateState.Error || s is UpdateState.UpToDate) _state.value = UpdateState.Idle
+        when (s) {
+            is UpdateState.Error, is UpdateState.UpToDate -> _state.value = UpdateState.Idle
+            is UpdateState.PendingConfirmation -> _state.value = UpdateState.Available(s.info)
+            else -> Unit
+        }
+    }
+
+    internal fun onPendingUserAction(confirm: Intent) {
+        val cur = _state.value as? UpdateState.Installing ?: return
+        _state.value = UpdateState.PendingConfirmation(cur.info, confirm, cur.backupNote)
     }
 
     internal fun onInstallFailed(message: String?) {
-        val info = (_state.value as? UpdateState.Installing)?.info
+        val info = when (val s = _state.value) {
+            is UpdateState.Installing -> s.info
+            is UpdateState.PendingConfirmation -> s.info
+            else -> null
+        }
         _state.value = UpdateState.Error("Android no instaló la actualización: ${message ?: "motivo desconocido"}", info)
     }
 
@@ -216,21 +238,15 @@ class Updater(private val app: Application) {
         }
         try {
             if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
-            val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-            ReleaseInfo(
-                versionCode = json.getLong("versionCode"),
-                versionName = json.optString("versionName", "?"),
-                commit = json.optString("commit"),
-                notes = json.optString("notes").trim(),
-                sha256 = json.optString("sha256").takeIf { it.length == 64 },
-                size = json.optLong("size", -1),
-            )
+            val text = readLimitedText(conn.inputStream, MAX_MANIFEST_BYTES)
+            parseReleaseInfo(text)
         } finally {
             conn.disconnect()
         }
     }
 
     private suspend fun download(info: ReleaseInfo): File = withContext(Dispatchers.IO) {
+        val expectedSha = info.sha256 ?: throw IOException("version.json no trae un SHA-256 válido.")
         val dir = File(app.cacheDir, "updates").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
         val file = File(dir, "koreandiary-${info.versionCode}.apk")
@@ -243,6 +259,7 @@ class Updater(private val app: Application) {
         try {
             if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
             val total = conn.contentLengthLong.takeIf { it > 0 } ?: info.size
+            if (total > MAX_APK_BYTES) throw IOException("el APK supera el tamaño permitido")
             val digest = MessageDigest.getInstance("SHA-256")
             var read = 0L
             var lastReported = 0f
@@ -252,9 +269,13 @@ class Updater(private val app: Application) {
                     while (true) {
                         val n = input.read(buffer)
                         if (n < 0) break
+                        read += n
+                        if (read > MAX_APK_BYTES) {
+                            file.delete()
+                            throw IOException("el APK supera el tamaño permitido")
+                        }
                         out.write(buffer, 0, n)
                         digest.update(buffer, 0, n)
-                        read += n
                         if (total > 0) {
                             val p = read.toFloat() / total
                             if (p - lastReported >= 0.01f) {
@@ -265,8 +286,12 @@ class Updater(private val app: Application) {
                     }
                 }
             }
+            if (total > 0 && read != total) {
+                file.delete()
+                throw IOException("la descarga se cortó antes de terminar")
+            }
             val hash = digest.digest().joinToString("") { "%02x".format(it) }
-            if (info.sha256 != null && !hash.equals(info.sha256, ignoreCase = true)) {
+            if (!hash.equals(expectedSha, ignoreCase = true)) {
                 file.delete()
                 throw HashMismatch()
             }
@@ -326,14 +351,45 @@ class Updater(private val app: Application) {
         private const val BASE = "https://github.com/myussu/koreanDiary/releases/download/latest"
         private const val VERSION_URL = "$BASE/version.json"
         private const val APK_URL = "$BASE/koreandiary.apk"
+        private const val MAX_MANIFEST_BYTES = 1024 * 1024
+        private const val MAX_APK_BYTES = 250L * 1024 * 1024
+        private val HEX64 = Regex("^[0-9a-fA-F]{64}$")
 
         /** El chequeo automático no consulta más seguido que esto. */
         private const val AUTO_CHECK_EVERY_MS = 60 * 60_000L
+
+        internal fun parseReleaseInfo(raw: String): ReleaseInfo {
+            val json = JSONObject(raw)
+            val sha = json.optText("sha256")?.trim()?.takeIf { HEX64.matches(it) }
+            return ReleaseInfo(
+                versionCode = json.getLong("versionCode"),
+                versionName = json.optText("versionName")?.trim() ?: "?",
+                commit = json.optText("commit")?.trim().orEmpty(),
+                notes = json.optText("notes")?.trim().orEmpty(),
+                sha256 = sha,
+                size = json.optLong("size", -1),
+            )
+        }
+
+        private fun readLimitedText(stream: java.io.InputStream, maxBytes: Int): String {
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            stream.use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (out.size() + n > maxBytes) throw IOException("version.json supera el tamaño permitido")
+                    out.write(buf, 0, n)
+                }
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
     }
 }
 
 /**
- * Resultado de PackageInstaller. Si el sistema pide confirmación, abre su diálogo.
+ * Resultado de PackageInstaller. Si el sistema pide confirmación, expone [UpdateState.PendingConfirmation]
+ * para que la pantalla en primer plano abra el diálogo sin chocar con BAL (Android 10+).
  * Si la instalación funciona, Android cierra la app para reemplazarla; al abrirla ya es la nueva versión.
  */
 class InstallResultReceiver : BroadcastReceiver() {
@@ -342,7 +398,7 @@ class InstallResultReceiver : BroadcastReceiver() {
         when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val confirm = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
-                if (confirm != null) context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                if (confirm != null) updater.onPendingUserAction(confirm)
                 else updater.onInstallFailed("no llegó el diálogo de confirmación")
             }
             PackageInstaller.STATUS_SUCCESS -> Unit

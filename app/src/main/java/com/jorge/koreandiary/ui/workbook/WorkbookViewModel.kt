@@ -159,12 +159,15 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             ProviderId.SHARE to "Compartir con un chat",
         ).filter { c.isConfigured(it.first) }
 
+    /** Carga inicial de la sesión: `onPhoto` la espera para no descartar fotos tras recreación de proceso. */
+    private val loadJob: Job
+
     init {
         val settings = c.settings.state.value
         val default = settings.defaultProvider.takeIf { c.isConfigured(it) }
             ?: providerOptions.first().first
         _state.update { it.copy(provider = default) }
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             val session = c.workbook.load(sessionId) ?: return@launch
             val hints = session.hintsRaw?.let { raw -> runCatching { WorkbookParser.parseHints(raw) }.getOrNull() }
             val myGrammar = c.study.allGrammarPoints()
@@ -280,6 +283,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
     /** Foto de la cámara o la galería. Al guardarla, se pide el paso correspondiente. */
     fun onPhoto(stage: WorkbookStage, source: Uri) {
         viewModelScope.launch {
+            loadJob.join()
             val session = _state.value.session ?: return@launch
             _state.update { it.copy(busy = "Preparando la foto…", message = null) }
             try {
@@ -429,7 +433,9 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
 
     fun submitPaste(raw: String) {
         val stage = _state.value.awaitingPaste ?: return
-        viewModelScope.launch {
+        // Guarda síncrona: evita aplicar FSRS dos veces con un doble toque al pegar.
+        if (requestJob?.isActive == true) return
+        requestJob = viewModelScope.launch {
             try {
                 handle(stage, raw)
                 _state.update { it.copy(awaitingPaste = null) }

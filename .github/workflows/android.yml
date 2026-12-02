@@ -16,15 +16,17 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: apk-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      new_schemas: ${{ steps.schema_check.outputs.new_schemas }}
     steps:
       - uses: actions/checkout@v7
 
@@ -51,16 +53,18 @@ jobs:
       # Si la compilación deja el esquema de la base distinto al del repo, no se publica.
       # - Un JSON que ya existía cambió: se tocó una entidad sin subir la versión. La app instalada
       #   no abriría su base. Siempre falla.
-      # - Hay un JSON nuevo (versión nueva): en un pull request se agrega solo a la rama, porque aquí
-      #   no se compila en local; en main falla, para que los cambios de esquema pasen por un PR.
+      # - Hay un JSON nuevo (versión nueva): en un pull request del mismo repo lo sube el job
+      #   commit_schemas (único con contents: write en PR); en main falla para que pase por un PR.
       - name: Verificar el esquema de la base
+        id: schema_check
         env:
-          GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
-          HEAD_REF: ${{ github.head_ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
-          [ -z "$(git status --porcelain -- shared/schemas)" ] && exit 0
+          if [ -z "$(git status --porcelain -- shared/schemas)" ]; then
+            echo "new_schemas=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           git status --short -- shared/schemas
           if ! git diff --quiet -- shared/schemas; then
             git --no-pager diff -- shared/schemas | head -100
@@ -68,17 +72,23 @@ jobs:
             exit 1
           fi
           if [ "$EVENT" = "pull_request" ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ]; then
+            mkdir -p new-schemas-stage
             git ls-files --others --exclude-standard -- shared/schemas | while read -r f; do
-              gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/$f" --silent \
-                -f branch="$HEAD_REF" \
-                -f message="Base de datos: esquema $(basename "$f") generado por la compilación" \
-                -f content="$(base64 -w0 "$f")"
-              echo "::notice::Se agregó $f a la rama $HEAD_REF."
+              mkdir -p "new-schemas-stage/$(dirname "$f")"
+              cp "$f" "new-schemas-stage/$f"
             done
+            echo "new_schemas=true" >> "$GITHUB_OUTPUT"
           else
             echo "::error::La compilación generó un esquema nuevo que no está en el repo. Haz el cambio de entidad en un pull request (Actions agrega el JSON a la rama) o agrega shared/schemas al commit desde el artefacto room-schemas."
             exit 1
           fi
+
+      - name: Subir esquemas nuevos para el job de PR
+        if: steps.schema_check.outputs.new_schemas == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: new-room-schemas-${{ github.run_number }}
+          path: new-schemas-stage
 
       - name: Renombrar APK
         run: cp app/build/outputs/apk/release/app-release.apk koreandiary.apk
@@ -89,15 +99,53 @@ jobs:
           path: koreandiary.apk
 
       # Para leer los errores de esta compilación: R8 cambia los nombres de clases y métodos.
-      - uses: actions/upload-artifact@v7
+      - name: Subir mapping R8
+        uses: actions/upload-artifact@v7
         with:
           name: mapping-${{ github.run_number }}
           path: app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: warn
 
-      # Publica el APK en un release "latest" fijo: el enlace de descarga siempre es el mismo.
+  # Job aislado con permiso de escritura solo para agregar nuevos esquemas Room a PRs del propio repo.
+  commit_schemas:
+    needs: build
+    if: needs.build.outputs.new_schemas == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: new-room-schemas-${{ github.run_number }}
+          path: new-schemas-stage
+
+      - name: Agregar esquemas nuevos a la rama del PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          cd new-schemas-stage
+          find shared/schemas -type f -name '*.json' | sort | while read -r f; do
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/$f" --silent \
+              -f branch="$HEAD_REF" \
+              -f message="Base de datos: esquema $(basename "$f") generado por la compilación" \
+              -f content="$(base64 -w0 "$f")"
+            echo "::notice::Se agregó $f a la rama $HEAD_REF."
+          done
+
+  # Publica el APK en un release "latest" fijo con --clobber (sin borrar el release ni ventana 404).
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: koreandiary-apk-${{ github.run_number }}
+
       - name: Publicar release "latest"
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
@@ -113,9 +161,13 @@ jobs:
             '{versionCode: $code, versionName: $name, commit: $commit, notes: $notes, sha256: $sha, size: $size}' \
             > version.json
           cat version.json
-          gh release delete latest --yes --cleanup-tag || true
-          gh release create latest koreandiary.apk version.json \
-            --prerelease \
-            --target "$GITHUB_SHA" \
-            --title "0.1.${{ github.run_number }}" \
-            --notes "Commit ${GITHUB_SHA::7}: ${COMMIT_MSG}"
+          TAG="latest"
+          TITLE="0.1.${GITHUB_RUN_NUMBER}"
+          NOTES="Commit ${GITHUB_SHA::7}: ${COMMIT_MSG}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES"
+          fi
+          # Primero el APK, después version.json: nunca apunta a un APK que todavía no se terminó de subir.
+          gh release upload "$TAG" koreandiary.apk --clobber
+          gh release upload "$TAG" version.json --clobber
+          gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --prerelease

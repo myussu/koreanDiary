@@ -70,6 +70,7 @@ import com.jorge.koreandiary.review.ClozeKind
 import com.jorge.koreandiary.review.ClozeTarget
 import com.jorge.koreandiary.srs.Fsrs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -176,25 +177,40 @@ class QuickReviewViewModel(private val c: AppContainer) : ViewModel() {
     private val _state = MutableStateFlow(QuickReviewState())
     val state = _state.asStateFlow()
 
+    /** Agrupa los trabajos de la ronda activa para cancelarlos al instante si se inicia otra ronda. */
+    private val roundSupervisor = kotlinx.coroutines.SupervisorJob(viewModelScope.coroutineContext[kotlinx.coroutines.Job])
+    private val roundScope = kotlinx.coroutines.CoroutineScope(viewModelScope.coroutineContext + roundSupervisor)
+    private fun launchInRound(block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit) =
+        roundScope.launch(block = block)
+
     /** Lo que no tiene oración tuya ni del diccionario y espera a que la IA la escriba. */
     private var pendingMissing: List<ClozeTarget> = emptyList()
+
+    /** Lo ya buscado en esta ronda, por palabra y oración: tocarla otra vez no gasta otra llamada. */
+    private val glosses = mutableMapOf<String, WordGloss>()
 
     init { start() }
 
     fun start() {
+        roundSupervisor.cancelChildren()
+        pendingMissing = emptyList()
+        glosses.clear()
         _state.value = QuickReviewState()
-        viewModelScope.launch {
+        launchInRound {
             val settings = c.settings.state.value
             val now = System.currentTimeMillis()
             // Con Kiwi bajado, el hueco va solo donde de verdad está la palabra (사는 de 사다 no sirve para 살다).
-            val analyzer = c.kiwi.analyzer()
-            val targets = c.study.quickReviewTargets(now, settings.grammarLevelList, analyzer = analyzer)
+            // Corre fuera de Main porque analiza oraciones con Kiwi JNI y el diccionario.
+            val (analyzer, targets) = withContext(Dispatchers.Default) {
+                val a = c.kiwi.analyzer()
+                a to c.study.quickReviewTargets(now, settings.grammarLevelList, analyzer = a)
+            }
             if (targets.isEmpty()) {
                 // Sin lista no hay qué repasar; con lista, es que ya repasaste todo lo de hoy (F8 de las pruebas).
                 val empty = if (c.study.hasItems.first()) "Ya repasaste todo lo que tocaba hoy. Vuelve mañana, o úsalo escribiendo en el diario."
                 else "Todavía no hay nada para repasar: importa tu lista o escribe en el diario."
                 _state.update { it.copy(loading = false, empty = empty) }
-                return@launch
+                return@launchInRound
             }
             // Primero tus oraciones; para lo demás, una del diccionario; la IA solo escribe las que faltan.
             val (own, fromDictionary) = withContext(Dispatchers.Default) {
@@ -274,7 +290,7 @@ class QuickReviewViewModel(private val c: AppContainer) : ViewModel() {
             it.index == index && it.card === card &&
                 (if (copying) it.outcome == ClozeOutcome.REVEALED else it.outcome != ClozeOutcome.RIGHT && it.outcome != ClozeOutcome.REVEALED)
         }
-        viewModelScope.launch {
+        launchInRound {
             val candidates = try {
                 if (!c.recognizer.isModelDownloaded()) c.recognizer.downloadModel()
                 // Lo que va antes del hueco como contexto: sin él leyó «국귀요» donde decía 꿈꿔요.
@@ -287,11 +303,11 @@ class QuickReviewViewModel(private val c: AppContainer) : ViewModel() {
                     if (it.index != index) it
                     else it.copy(checking = false, note = HandwritingRecognizer.inkMessage(e) ?: "No pude leer tu letra: ${e.message ?: e.javaClass.simpleName}")
                 }
-                return@launch
+                return@launchInRound
             }
             if (!stillOpen()) {
                 _state.update { if (it.index == index) it.copy(checking = false) else it }
-                return@launch
+                return@launchInRound
             }
             judge(card, candidates.filter { it.isNotBlank() })
         }
@@ -324,7 +340,7 @@ class QuickReviewViewModel(private val c: AppContainer) : ViewModel() {
             }
             // ¿La misma palabra con otra terminación? Entonces se dice qué cambia, no solo «no es».
             val written = candidates.firstOrNull() ?: return
-            viewModelScope.launch {
+            launchInRound {
                 val analyzer = c.kiwi.analyzer()
                 val miss = withContext(Dispatchers.Default) { runCatching { DictionaryCloze.nearMiss(c.dictionary, card, written, analyzer) }.getOrNull() }
                 _state.update { if (it.card === card && it.outcome == ClozeOutcome.WRONG && it.read == written) it.copy(nearMiss = miss) else it }
@@ -372,7 +388,7 @@ class QuickReviewViewModel(private val c: AppContainer) : ViewModel() {
         if (st.breakingDown || st.breakdown != null) return
         val index = st.index
         _state.update { it.copy(breakingDown = true) }
-        viewModelScope.launch {
+        launchInRound {
             val result = c.breakdown(card.sentence)
             _state.update {
                 if (it.index != index) it
@@ -380,9 +396,6 @@ class QuickReviewViewModel(private val c: AppContainer) : ViewModel() {
             }
         }
     }
-
-    /** Lo ya buscado en esta ronda, por palabra y oración: tocarla otra vez no gasta otra llamada. */
-    private val glosses = mutableMapOf<String, WordGloss>()
 
     /**
      * Tocar una palabra de la oración: lo que dice el diccionario (forma de diccionario, sentidos,
@@ -408,7 +421,7 @@ class QuickReviewViewModel(private val c: AppContainer) : ViewModel() {
         val index = st.index
         val key = "$word|${card.sentence}"
         _state.update { it.copy(lookup = WordLookup(word)) }
-        viewModelScope.launch {
+        launchInRound {
             // Con Kiwi, primero la que corresponde a esta oración (들어요 → 듣다 o 들다).
             val preferred = c.contextLemma(word, card.sentence)
             val dict = withContext(Dispatchers.Default) {
@@ -420,7 +433,7 @@ class QuickReviewViewModel(private val c: AppContainer) : ViewModel() {
                     val open = s.lookup
                     if (s.index == index && open != null && open.word == word) s.copy(lookup = open.copy(dict = dict, loading = false, inList = inList)) else s
                 }
-                return@launch
+                return@launchInRound
             }
             var note: String? = null
             var failed = false
@@ -506,7 +519,7 @@ class QuickReviewViewModel(private val c: AppContainer) : ViewModel() {
         val index = st.index
         val key = "${open.word}|${card.sentence}"
         _state.update { it.copy(lookup = open.copy(aiPartsLoading = true, note = null, failed = false)) }
-        viewModelScope.launch {
+        launchInRound {
             var note: String? = null
             var failed = false
             val gloss = glosses[key] ?: run {
@@ -563,11 +576,11 @@ class QuickReviewViewModel(private val c: AppContainer) : ViewModel() {
         // se muestra (antes salía bajo el título de la tarjeta siguiente).
         val index = _state.value.index
         _state.update { it.copy(explaining = true, explainNote = null, explainFailed = false) }
-        viewModelScope.launch {
+        launchInRound {
             val known = c.knownExplanation(card.label, isGrammar, card.meaning)
             if (known != null && !withAi && !c.needsAi(known)) {
                 _state.update { if (it.index == index) it.copy(explain = known, explaining = false) else it }
-                return@launch
+                return@launchInRound
             }
             // Lo del diccionario (por partes) se ve mientras llega la IA.
             if (known != null) _state.update { if (it.index == index) it.copy(explain = known) else it }
@@ -617,7 +630,7 @@ class QuickReviewViewModel(private val c: AppContainer) : ViewModel() {
             return
         }
         _state.update { it.copy(retrying = true) }
-        viewModelScope.launch {
+        launchInRound {
             val settings = c.settings.state.value
             val provider = c.explainProvider()
             var note: String? = null
@@ -670,7 +683,7 @@ class QuickReviewViewModel(private val c: AppContainer) : ViewModel() {
             return
         }
         _state.update { it.copy(translating = card.code, translateNote = null, translateFailed = false) }
-        viewModelScope.launch {
+        launchInRound {
             var note: String? = null
             val text = try {
                 val raw = provider.second.complete(CorrectionRequest(Cloze.translatePrompt(card)))
@@ -704,7 +717,7 @@ class QuickReviewViewModel(private val c: AppContainer) : ViewModel() {
         if (st.explainPartsLoading || st.explainParts != null) return
         val index = st.index
         _state.update { it.copy(explainPartsLoading = true, explainNote = null, explainFailed = false) }
-        viewModelScope.launch {
+        launchInRound {
             val (parts, note) = c.askParts(e.form, card.sentence)
             _state.update {
                 if (it.index == index) it.copy(explainParts = parts, explainPartsLoading = false, explainNote = note, explainFailed = parts == null && note != null) else it

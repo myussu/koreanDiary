@@ -5,6 +5,7 @@ import kotlinx.coroutines.runInterruptible
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
@@ -48,6 +49,10 @@ class HandwritingRecognizer {
             JSONObject(reply).also { if (it.has("error")) throw InkException(it.getString("error")) }
         } catch (e: TimeoutException) {
             throw InkException("Windows tardó demasiado en leer la hoja. Vuelve a intentar.")
+        } catch (e: ExecutionException) {
+            val cause = e.cause ?: e
+            if (cause is InkException) throw cause
+            throw InkException(cause.message ?: "No se pudo leer la hoja con Windows.")
         } finally { process.destroyForcibly() }
     }
 

@@ -653,6 +653,20 @@ internal fun CoachPanelView(
 @Composable
 private fun ReviewContent(st: ConvUiState, vm: ConversationViewModel) {
     val r = st.record ?: return
+    val context = LocalContext.current
+    val drillMicPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) vm.drillListen()
+        else vm.showMessage("Sin permiso de micrófono no se puede practicar en voz alta.")
+    }
+    fun drillListenWithPermission() {
+        if (st.drill?.listening == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            vm.drillListen()
+        } else {
+            drillMicPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
     var confirmDelete by remember { mutableStateOf(false) }
     Column(
         Modifier.fillMaxSize().padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
@@ -674,7 +688,7 @@ private fun ReviewContent(st: ConvUiState, vm: ConversationViewModel) {
         r.notes.forEach {
             Text("⚠ $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
         }
-        if (r.isListen) ListenReviewSection(r, vm.listenAudio)
+        if (r.isListen) ListenReviewSection(r, vm.listenAudio, onStar = { vm.setListenStarred(r.id, it) })
 
         val review = st.review
         if (review == null) {
@@ -762,7 +776,7 @@ private fun ReviewContent(st: ConvUiState, vm: ConversationViewModel) {
             }
             val drill = st.drill
             if (drill != null) {
-                DrillCard(drill, onClose = vm::closeDrill, onHear = vm::drillHear, onListen = vm::drillListen, onNext = vm::drillNext)
+                DrillCard(drill, onClose = vm::closeDrill, onHear = vm::drillHear, onListen = ::drillListenWithPermission, onNext = vm::drillNext)
             } else if (review.correction.corrections.isNotEmpty() || naturals.isNotEmpty()) {
                 Label("Practicar en voz alta")
                 Text(

@@ -3,21 +3,31 @@ package com.jorge.koreandiary.ink
 import android.graphics.Bitmap
 import android.graphics.Paint
 
+private const val MAX_RENDER_WIDTH = 2048
+private const val MAX_RENDER_HEIGHT = 8192
+
 /**
  * Dibuja la página entera (no solo lo visible) en un bitmap blanco con tinta oscura,
- * aunque uses modo oscuro: así la IA la lee mejor.
+ * aunque uses modo oscuro: así la IA la lee mejor. Acota dimensiones para evitar OOM.
  */
 fun renderPage(strokes: List<InkStroke>, width: Int, minHeight: Int, lineHeight: Float): Bitmap {
-    val lastY = strokes.maxOfOrNull { it.maxY } ?: 0f
-    val height = maxOf(minHeight.toFloat(), lastY + lineHeight).toInt()
-    val bmp = Bitmap.createBitmap(width.coerceAtLeast(1), height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+    val step = lineHeight.takeIf { it.isFinite() && it > 1f } ?: 64f
+    val lastY = strokes.maxOfOrNull { it.maxY }?.takeIf { it.isFinite() } ?: 0f
+    val rawW = width.coerceAtLeast(1).toFloat()
+    val rawH = maxOf(minHeight.coerceAtLeast(1).toFloat(), lastY + step)
+    val scale = minOf(1f, MAX_RENDER_WIDTH / rawW, MAX_RENDER_HEIGHT / rawH)
+    val bmpW = (rawW * scale).toInt().coerceIn(1, MAX_RENDER_WIDTH)
+    val bmpH = (rawH * scale).toInt().coerceIn(1, MAX_RENDER_HEIGHT)
+
+    val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
     val canvas = android.graphics.Canvas(bmp)
     canvas.drawColor(android.graphics.Color.WHITE)
+    canvas.scale(scale, scale)
     val linePaint = Paint().apply { color = 0xFFD5DCE6.toInt(); strokeWidth = 1.5f }
-    var y = lineHeight
-    while (y < height) {
-        canvas.drawLine(0f, y, width.toFloat(), y, linePaint)
-        y += lineHeight
+    var y = step
+    while (y < rawH) {
+        canvas.drawLine(0f, y, rawW, y, linePaint)
+        y += step
     }
     val inkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFF1A1A2E.toInt()

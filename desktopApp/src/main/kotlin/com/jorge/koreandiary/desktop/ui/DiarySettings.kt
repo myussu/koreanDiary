@@ -17,7 +17,10 @@ import com.jorge.koreandiary.kiwi.KiwiService
 import com.jorge.koreandiary.scene.SceneDrawings
 import com.jorge.koreandiary.ai.ClaudeClient
 import com.jorge.koreandiary.settings.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun DiarySettings(c: AppContainer, onBack: () -> Unit, onOpenDrawings: () -> Unit = {}) {
@@ -25,16 +28,19 @@ internal fun DiarySettings(c: AppContainer, onBack: () -> Unit, onOpenDrawings: 
     var draft by remember(c) { mutableStateOf(saved) }
     LaunchedEffect(saved.level, saved.grammarLevels) { draft = draft.copy(level = saved.level, grammarLevels = saved.grammarLevels) }
     var authorizing by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var keysVersion by remember { mutableIntStateOf(0) }
     val keys = remember(c) { mutableStateMapOf<String, String>() }
     val scope = rememberCoroutineScope()
     val link by c.driveSync.state.collectAsState()
-    fun chooseDriveClient(): Boolean {
+    suspend fun chooseDriveClient(): Boolean {
         val chooser = javax.swing.JFileChooser().apply {
             dialogTitle = "Elige el cliente OAuth de escritorio de Google"
             fileFilter = javax.swing.filechooser.FileNameExtensionFilter("Cliente de Google (.json)", "json")
         }
         if (chooser.showOpenDialog(null) != javax.swing.JFileChooser.APPROVE_OPTION) return false
-        c.driveAuth.configure(chooser.selectedFile)
+        val file = chooser.selectedFile
+        withContext(Dispatchers.IO) { c.driveAuth.configure(file) }
         return true
     }
     var message by remember { mutableStateOf("") }
@@ -47,27 +53,42 @@ internal fun DiarySettings(c: AppContainer, onBack: () -> Unit, onOpenDrawings: 
         Row(verticalAlignment = Alignment.CenterVertically) {
             AppTextButton(onClick = onBack) { Text("‹ Volver") }
             Text("Ajustes del diario", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            AppButton(onClick = {
-                message = runCatching {
-                    keys.filterValues { it.isNotBlank() }.forEach { (id, value) -> c.secrets.put(id, value) }
-                    // Lo que esta pantalla no edita se conserva como está ahora: la prueba de vocabulario
-                    // (pudo llegar por Drive con Ajustes abierto) y el renglón de la hoja.
-                    // Normalizamos modelos/endpoints para no guardar valores vacíos o con espacios (HTTP 404).
-                    val defaults = AppSettings()
-                    val normalized = draft.copy(
-                        geminiModel = draft.geminiModel.trim().ifEmpty { defaults.geminiModel },
-                        explainModel = draft.explainModel.trim().ifEmpty { defaults.explainModel },
-                        claudeModel = draft.claudeModel.trim().ifEmpty { ClaudeClient.DEFAULT_MODEL },
-                        claudeTextModel = draft.claudeTextModel.trim().ifEmpty { ClaudeClient.DEFAULT_TEXT_MODEL },
-                        azureEndpoint = draft.azureEndpoint.trim(),
-                        azureDeployment = draft.azureDeployment.trim(),
-                    )
-                    draft = normalized
-                    c.settings.update { now -> normalized.copy(vocabTest = now.vocabTest, lineRatio = now.lineRatio) }
-                    keys.clear()
-                    "Ajustes guardados."
-                }.getOrElse { "No se pudieron guardar los ajustes: " + it.message }
-            }) { Text("Guardar ajustes") }
+            AppButton(enabled = !saving, onClick = {
+                if (saving) return@AppButton
+                saving = true
+                val pendingKeys = keys.filterValues { it.isNotBlank() }.toMap()
+                // Normalizamos modelos/endpoints para no guardar valores vacíos o con espacios (HTTP 404).
+                val defaults = AppSettings()
+                val normalized = draft.copy(
+                    geminiModel = draft.geminiModel.trim().ifEmpty { defaults.geminiModel },
+                    explainModel = draft.explainModel.trim().ifEmpty { defaults.explainModel },
+                    claudeModel = draft.claudeModel.trim().ifEmpty { ClaudeClient.DEFAULT_MODEL },
+                    claudeTextModel = draft.claudeTextModel.trim().ifEmpty { ClaudeClient.DEFAULT_TEXT_MODEL },
+                    azureEndpoint = draft.azureEndpoint.trim(),
+                    azureDeployment = draft.azureDeployment.trim(),
+                )
+                draft = normalized
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            pendingKeys.forEach { (id, value) -> c.secrets.put(id, value) }
+                            // Lo que esta pantalla no edita se conserva como está ahora: la prueba de vocabulario
+                            // (pudo llegar por Drive con Ajustes abierto) y el renglón de la hoja.
+                            c.settings.update { now -> normalized.copy(vocabTest = now.vocabTest, lineRatio = now.lineRatio) }
+                        }
+                        // Solo se borran las claves que realmente se guardaron; si falló DPAPI o disco, no se pierden.
+                        pendingKeys.forEach { (id, value) -> if (keys[id] == value) keys.remove(id) }
+                        keysVersion++
+                        message = "Ajustes guardados."
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        message = "No se pudieron guardar los ajustes: " + e.message
+                    } finally {
+                        saving = false
+                    }
+                }
+            }) { Text(if (saving) "Guardando…" else "Guardar ajustes") }
         }
         if (message.isNotBlank()) Text(message, Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.secondary)
         Column(Modifier.weight(1f).widthIn(max = 760.dp).verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
@@ -78,13 +99,24 @@ internal fun DiarySettings(c: AppContainer, onBack: () -> Unit, onOpenDrawings: 
                     try {
                         if (!c.driveAuth.configured && !chooseDriveClient()) return@launch
                         c.driveSync.connect(c.driveAuth.authorize())
-                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { c.driveSync.report(e.message ?: "No se pudo conectar con Google.") }
                     finally { authorizing = false }
                 }
-            }, onDisconnect = { scope.launch { c.driveSync.disconnect() } })
+            }, onDisconnect = {
+                // Corre en appScope para que volver de Ajustes no corte la desconexión a medias.
+                c.appScope.launch { runCatching { c.driveSync.disconnect() } }
+            })
             if (!link.connected && c.driveAuth.configured) AppTextButton(onClick = {
-                runCatching { chooseDriveClient() }.onFailure { c.driveSync.report(it.message.orEmpty()) }
+                scope.launch {
+                    try {
+                        chooseDriveClient()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        c.driveSync.report(e.message.orEmpty())
+                    }
+                }
             }, enabled = !authorizing) { Text("Cambiar cliente de Google…") }
             // Los mismos grupos que en el celular, para que «Ajustes › IA» o «Ajustes › Escritura» de los
             // avisos lleven al mismo lugar en las dos versiones. Aquí van todos en una sola página.
@@ -152,7 +184,7 @@ internal fun DiarySettings(c: AppContainer, onBack: () -> Unit, onOpenDrawings: 
             Field("Modelo de Claude para revisar y explicar", draft.claudeTextModel) { draft = draft.copy(claudeTextModel = it) }
             Choices("Cuánto piensa Claude", listOf("low" to "Poco", "medium" to "Medio", "high" to "Mucho"), draft.claudeEffort) { draft = draft.copy(claudeEffort = it) }
             Field("Límite diario de Claude", draft.claudeDailyLimit.toString()) { it.toIntOrNull()?.let { n -> draft = draft.copy(claudeDailyLimit = n.coerceAtLeast(0)) } }
-            KeyFields(c, keys, listOf(SecretStore.GEMINI_KEY to "Gemini", SecretStore.AZURE_KEY to "Azure")) { message = it }
+            KeyFields(c, keys, keysVersion, listOf(SecretStore.GEMINI_KEY to "Gemini", SecretStore.AZURE_KEY to "Azure"), scope, { keysVersion++ }) { message = it }
             // Quién explica lo que el diccionario no tiene y traduce el repaso rápido.
             Text("Explicaciones", style = MaterialTheme.typography.labelLarge)
             Text(
@@ -180,15 +212,33 @@ internal fun DiarySettings(c: AppContainer, onBack: () -> Unit, onOpenDrawings: 
                 "Al revisar una escena, lo que se ve y la escena viva no sabía pintar lo dibuja Claude en acuarela, con tu clave de la API de Claude (se paga por uso) y como mucho ${SceneDrawings.DAILY_LIMIT} dibujos por día.",
                 style = MaterialTheme.typography.bodySmall,
             )
-            KeyFields(c, keys, listOf(SecretStore.CLAUDE_KEY to "Claude")) { message = it }
+            KeyFields(c, keys, keysVersion, listOf(SecretStore.CLAUDE_KEY to "Claude"), scope, { keysVersion++ }) { message = it }
             Field("Modelo de Claude para dibujos", draft.claudeModel) { draft = draft.copy(claudeModel = it) }
             var claudeTest by remember { mutableStateOf<String?>(null) }
             AppOutlinedButton(onClick = {
-                // Como en el celular, se prueba lo que acabas de escribir: la clave y el modelo se guardan antes.
-                keys.remove(SecretStore.CLAUDE_KEY)?.takeIf { it.isNotBlank() }?.let { c.secrets.put(SecretStore.CLAUDE_KEY, it) }
-                c.settings.update { it.copy(claudeModel = draft.claudeModel) }
+                // Como en el celular, se prueba lo que acabas de escribir: primero se guarda en IO y solo
+                // tras éxito se limpia el campo, para no perder la clave si falla DPAPI o el disco.
+                val pendingKey = keys[SecretStore.CLAUDE_KEY]?.takeIf { it.isNotBlank() }
+                val modelToSave = draft.claudeModel.trim().ifEmpty { ClaudeClient.DEFAULT_MODEL }
+                draft = draft.copy(claudeModel = modelToSave)
                 claudeTest = "Probando…"
-                scope.launch { claudeTest = runCatching { c.sceneDrawings.test() }.getOrElse { it.message ?: it.javaClass.simpleName } }
+                scope.launch {
+                    claudeTest = try {
+                        withContext(Dispatchers.IO) {
+                            if (pendingKey != null) c.secrets.put(SecretStore.CLAUDE_KEY, pendingKey)
+                            c.settings.update { it.copy(claudeModel = modelToSave) }
+                        }
+                        if (pendingKey != null && keys[SecretStore.CLAUDE_KEY] == pendingKey) {
+                            keys.remove(SecretStore.CLAUDE_KEY)
+                            keysVersion++
+                        }
+                        c.sceneDrawings.test()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        e.message ?: e.javaClass.simpleName
+                    }
+                }
             }, enabled = claudeTest != "Probando…") { Text("Probar conexión") }
             claudeTest?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             Check("Dibujar al revisar una escena", draft.sceneDrawAuto) { draft = draft.copy(sceneDrawAuto = it) }
@@ -220,12 +270,33 @@ private fun explainingNow(c: AppContainer, s: AppSettings): String {
 }
 
 /** Las claves de esta PC (cifradas con DPAPI; no viajan en la copia ni por Drive). Se guardan con «Guardar ajustes». */
-@Composable private fun KeyFields(c: AppContainer, keys: MutableMap<String, String>, names: List<Pair<String, String>>, report: (String) -> Unit) {
+@Composable private fun KeyFields(
+    c: AppContainer,
+    keys: MutableMap<String, String>,
+    keysVersion: Int,
+    names: List<Pair<String, String>>,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onChanged: () -> Unit,
+    report: (String) -> Unit,
+) {
     names.forEach { (id, name) ->
-        val stored = c.secrets.has(id)
+        val stored = remember(c, id, keysVersion) { c.secrets.has(id) }
         OutlinedTextField(keys[id].orEmpty(), { keys[id] = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
             label = { Text(if (stored) "Reemplazar clave de $name" else "Clave de $name") }, visualTransformation = PasswordVisualTransformation())
-        if (stored) AppTextButton(onClick = { c.secrets.put(id, null); keys.remove(id); report("Se quitó la clave de $name.") }) { Text("Quitar clave de $name") }
+        if (stored) AppTextButton(onClick = {
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) { c.secrets.put(id, null) }
+                    keys.remove(id)
+                    onChanged()
+                    report("Se quitó la clave de $name.")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    report("No se pudo quitar la clave de $name: ${e.message}")
+                }
+            }
+        }) { Text("Quitar clave de $name") }
     }
 }
 

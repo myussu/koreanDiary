@@ -27,8 +27,11 @@ import java.util.concurrent.CopyOnWriteArraySet
 class AppContainer(val database: AppDatabase) : DiaryAi {
     // Las correcciones y los últimos trazos pueden terminar después de volver al inicio.
     private val pending = SupervisorJob()
-    val appScope = CoroutineScope(pending + Dispatchers.Default)
-    private val services = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scopeErrors = CoroutineExceptionHandler { _, error ->
+        java.util.logging.Logger.getLogger("DesktopAppContainer").log(java.util.logging.Level.WARNING, "Error no capturado en segundo plano", error)
+    }
+    val appScope = CoroutineScope(pending + Dispatchers.Default + scopeErrors)
+    private val services = CoroutineScope(SupervisorJob() + Dispatchers.Default + scopeErrors)
     val catalog = StandardCatalog { lines("standard/$it") }
     override val dictionary = KoreanDictionary { lines("dictionary/$it") }
     val diary = DiaryRepository(database)
@@ -91,8 +94,15 @@ class ImportedLessons(private val root: File) {
         root.listFiles().orEmpty().mapNotNull { dir ->
             runCatching { JSONObject(File(dir, "session.json").readText()) }.getOrNull()
         }.filter { it.optLong("createdAt") >= since }.sortedByDescending { it.optLong("createdAt") }.flatMap { session ->
-            session.optString("focus").takeIf { it.isNotBlank() }?.let(::listOf)
-                ?: runCatching { WorkbookParser.parseHints(session.getString("hintsRaw")).grammar.filter { it.focus }.map { it.form } }.getOrDefault(emptyList())
+            val list = session.optJSONArray("focusList")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    if (arr.isNull(i)) null else arr.optString(i).trim().takeIf { it.isNotEmpty() }
+                }
+            }.orEmpty()
+            list.ifEmpty {
+                session.optString("focus").trim().takeIf { it.isNotEmpty() }?.let(::listOf)
+                    ?: runCatching { WorkbookParser.parseHints(session.getString("hintsRaw")).grammar.filter { it.focus }.map { it.form } }.getOrDefault(emptyList())
+            }
         }.map(String::trim).filter(String::isNotEmpty).distinct()
     }
 }

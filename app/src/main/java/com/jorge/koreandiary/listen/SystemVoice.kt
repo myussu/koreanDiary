@@ -21,42 +21,78 @@ import kotlin.coroutines.resumeWithException
  * archivo WAV para poder repetir, pausar y cambiar la velocidad igual que con la voz de Gemini.
  */
 class SystemVoice(private val context: Context) {
+    private val lock = Any()
     private var tts: TextToSpeech? = null
-    private val ready = CompletableDeferred<String?>()
+    private var released = false
+    private val ready = CompletableDeferred<Result<TextToSpeech>>()
     private val pending = ConcurrentHashMap<String, (String?) -> Unit>()
 
     private suspend fun engine(): TextToSpeech {
-        if (tts == null) {
+        val needsCreate = synchronized(lock) {
+            if (released) throw IllegalStateException("La voz del celular ya se cerró.")
+            tts == null && !ready.isCompleted
+        }
+        if (needsCreate) {
             withContext(Dispatchers.Main) {
-                if (tts != null) return@withContext
-                tts = TextToSpeech(context.applicationContext) { status ->
-                    val t = tts
-                    val error = when {
-                        status != TextToSpeech.SUCCESS || t == null -> "La voz del celular no está disponible."
-                        t.setLanguage(Locale.KOREAN).let { it == TextToSpeech.LANG_MISSING_DATA || it == TextToSpeech.LANG_NOT_SUPPORTED } ->
-                            "Falta la voz coreana del celular: instálala en Ajustes › Texto a voz."
-                        else -> null
+                if (synchronized(lock) { released || tts != null || ready.isCompleted }) return@withContext
+                var syncStatus: Int? = null
+                val created = TextToSpeech(context.applicationContext) { status ->
+                    val target = synchronized(lock) {
+                        if (tts == null) {
+                            // Callback síncrono durante el constructor: se resolverá al volver.
+                            syncStatus = status
+                            return@TextToSpeech
+                        }
+                        tts
                     }
-                    t?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) = Unit
-                        override fun onDone(utteranceId: String?) {
-                            utteranceId?.let { pending.remove(it)?.invoke(null) }
-                        }
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) {
-                            utteranceId?.let { pending.remove(it)?.invoke("La voz del celular falló.") }
-                        }
-                        override fun onError(utteranceId: String?, errorCode: Int) {
-                            utteranceId?.let { pending.remove(it)?.invoke("La voz del celular falló ($errorCode).") }
-                        }
-                    })
-                    ready.complete(error)
+                    finishInit(target, status)
                 }
+                val runSync = synchronized(lock) {
+                    if (released) {
+                        runCatching { created.shutdown() }
+                        ready.complete(Result.failure(IllegalStateException("La voz del celular ya se cerró.")))
+                        return@withContext
+                    }
+                    tts = created
+                    syncStatus
+                }
+                if (runSync != null) finishInit(created, runSync)
             }
         }
-        val error = orFail(10_000, "La voz del celular no respondió.") { ready.await() }
-        if (error != null) throw IllegalStateException(error)
-        return tts!!
+        return orFail(10_000, "La voz del celular no respondió.") { ready.await() }.getOrThrow()
+    }
+
+    private fun finishInit(target: TextToSpeech?, status: Int) {
+        val isReleased = synchronized(lock) { released }
+        if (isReleased || target == null) {
+            if (target != null) runCatching { target.shutdown() }
+            ready.complete(Result.failure(IllegalStateException("La voz del celular no está disponible.")))
+            return
+        }
+        val error = when {
+            status != TextToSpeech.SUCCESS -> "La voz del celular no está disponible."
+            target.setLanguage(Locale.KOREAN).let { it == TextToSpeech.LANG_MISSING_DATA || it == TextToSpeech.LANG_NOT_SUPPORTED } ->
+                "Falta la voz coreana del celular: instálala en Ajustes › Texto a voz."
+            else -> null
+        }
+        if (error != null) {
+            ready.complete(Result.failure(IllegalStateException(error)))
+            return
+        }
+        target.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) = Unit
+            override fun onDone(utteranceId: String?) {
+                utteranceId?.let { pending.remove(it)?.invoke(null) }
+            }
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                utteranceId?.let { pending.remove(it)?.invoke("La voz del celular falló.") }
+            }
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                utteranceId?.let { pending.remove(it)?.invoke("La voz del celular falló ($errorCode).") }
+            }
+        })
+        ready.complete(Result.success(target))
     }
 
     /**
@@ -95,7 +131,12 @@ class SystemVoice(private val context: Context) {
     }
 
     fun release() {
-        runCatching { tts?.shutdown() }
-        tts = null
+        val toClose = synchronized(lock) {
+            released = true
+            tts.also { tts = null }
+        }
+        ready.complete(Result.failure(IllegalStateException("La voz del celular ya se cerró.")))
+        pending.keys.toList().forEach { id -> pending.remove(id)?.invoke("La voz del celular se cerró.") }
+        runCatching { toClose?.shutdown() }
     }
 }

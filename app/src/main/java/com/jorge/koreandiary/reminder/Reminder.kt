@@ -60,16 +60,18 @@ class ReminderReceiver : BroadcastReceiver() {
         val pending = goAsync()
         val container = (context.applicationContext as KoreanDiaryApp).container
         container.appScope.launch {
+            val settings = container.settings.state.value
             try {
-                val settings = container.settings.state.value
                 val today = LocalDate.now()
                 val diary = container.database.diaryDao()
                 if (settings.reminderEnabled && diary.pageCountForDate(today.toString()) == 0) {
                     val dates = diary.pagesPerDay().mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }
                     ReminderNotifier.show(context, MascotBrain.reminder(dates, today))
                 }
-                ReminderScheduler.apply(context, settings)
+            } catch (_: Exception) {
+                // Un fallo al consultar la base o notificar no debe apagar los recordatorios futuros.
             } finally {
+                runCatching { ReminderScheduler.apply(context, settings) }
                 pending.finish()
             }
         }

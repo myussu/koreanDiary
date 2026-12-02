@@ -26,6 +26,9 @@ import com.jorge.koreandiary.scene.SceneImages
 import com.jorge.koreandiary.ui.AppMascot
 import com.jorge.koreandiary.ui.AppTextButton
 import com.jorge.koreandiary.voice.KoreanSpeech
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal const val keyboardEntryAvailable = false
 @Composable internal fun KeyboardEntry(vm: PageViewModel, text: String, enabled: Boolean) {}
@@ -46,11 +49,24 @@ internal fun HandlePageShare(vm: PageViewModel): Boolean {
     val context = LocalContext.current
     LaunchedEffect(vm) {
         vm.shareIntents.collect { request ->
-            runCatching {
-                val intent = if (request.strokes.isEmpty()) ShareFlow.textIntent(context, request.prompt)
-                else ShareFlow.buildIntent(context, request.prompt, renderPage(request.strokes, request.width, request.height, request.lineHeight))
+            try {
+                val intent = if (request.strokes.isEmpty()) {
+                    ShareFlow.textIntent(context, request.prompt)
+                } else {
+                    val file = withContext(Dispatchers.IO) {
+                        val bmp = renderPage(request.strokes, request.width, request.height, request.lineHeight)
+                        try {
+                            ShareFlow.writePagePng(context, bmp)
+                        } finally {
+                            bmp.recycle()
+                        }
+                    }
+                    ShareFlow.buildIntent(context, request.prompt, file)
+                }
                 context.startActivity(intent)
-            }.onFailure {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 vm.showMessage("No se pudo abrir el menú para compartir.")
             }
         }

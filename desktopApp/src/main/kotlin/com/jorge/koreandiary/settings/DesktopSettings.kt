@@ -12,17 +12,27 @@ import java.time.LocalDate
 import java.util.Base64
 
 internal fun saveJson(file: File, json: JSONObject) {
-    file.parentFile.mkdirs()
+    file.parentFile?.mkdirs()
     val tmp = Files.createTempFile(file.parentFile.toPath(), file.name, ".tmp")
     try {
         Files.writeString(tmp, json.toString())
-        Files.move(tmp, file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-    } finally { Files.deleteIfExists(tmp) }
+        try {
+            Files.move(tmp, file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: Exception) {
+            Files.move(tmp, file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    } finally {
+        Files.deleteIfExists(tmp)
+    }
 }
+
+private fun loadJsonOrEmpty(file: File): JSONObject =
+    if (!file.isFile) JSONObject()
+    else runCatching { JSONObject(file.readText()) }.getOrElse { JSONObject() }
 
 class SettingsStore(root: File = DesktopPaths.dataDir) {
     private val file = File(root, "preferencias-pc.json")
-    private val json = if (file.isFile) JSONObject(file.readText()) else JSONObject()
+    private var json = loadJsonOrEmpty(file)
     private val defaults = AppSettings(stylusOnly = false, fixedAi = false)
     private val _state = MutableStateFlow(defaults.copy(
         profile = json.optString("profile", defaults.profile), level = json.optString("level", defaults.level),
@@ -43,7 +53,9 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
 
     @Synchronized fun update(change: (AppSettings) -> AppSettings) {
         val s = change(_state.value)
-        json.put("profile", s.profile).put("level", s.level).put("grammarLevels", s.grammarLevels).put("lineRatio", s.lineRatio.toDouble())
+        // Escribir una copia antes de mutar en memoria: si el disco falla, el estado sigue consistente.
+        val next = JSONObject(json.toString())
+            .put("profile", s.profile).put("level", s.level).put("grammarLevels", s.grammarLevels).put("lineRatio", s.lineRatio.toDouble())
             .put("defaultProvider", s.defaultProvider).put("fixedAi", s.fixedAi).put("geminiModel", s.geminiModel)
             .put("explainModel", s.explainModel).put("azureEndpoint", s.azureEndpoint).put("azureDeployment", s.azureDeployment)
             .put("explainProvider", s.explainProvider).put("azureEffort", s.azureEffort)
@@ -52,7 +64,8 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
             .put("claudeTextModel", s.claudeTextModel).put("claudeEffort", s.claudeEffort).put("claudeDailyLimit", s.claudeDailyLimit)
             .put("penWidth", s.penWidth).put("penPressure", s.penPressure).put("showMascot", s.showMascot)
             .put("vocabTest", s.vocabTest)
-        saveJson(file, json)
+        saveJson(file, next)
+        json = next
         _state.value = s
     }
 
@@ -60,24 +73,42 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
         if (json.optString("dia_$provider") == LocalDate.now().toString()) json.optInt("uso_$provider") else 0
 
     @Synchronized fun registerUse(provider: String) {
-        json.put("uso_$provider", usageToday(provider) + 1).put("dia_$provider", LocalDate.now().toString())
-        saveJson(file, json)
+        val next = JSONObject(json.toString())
+            .put("uso_$provider", usageToday(provider) + 1)
+            .put("dia_$provider", LocalDate.now().toString())
+        saveJson(file, next)
+        json = next
     }
 }
 
 /** DPAPI cifra las claves para el usuario de Windows. No viajan en la copia del diario. */
 class SecretStore(root: File = DesktopPaths.dataDir) {
     private val file = File(root, "credenciales-pc.json")
-    private val data = if (file.isFile) JSONObject(file.readText()) else JSONObject()
-    @Synchronized fun has(name: String) = data.has(name)
-    @Synchronized fun get(name: String): String? = data.optString(name).takeIf { it.isNotBlank() }?.let {
-        Crypt32Util.cryptUnprotectData(Base64.getDecoder().decode(it)).decodeToString()
+    private var data = loadJsonOrEmpty(file)
+    private val decrypted = mutableMapOf<String, String?>()
+
+    @Synchronized fun has(name: String): Boolean = get(name) != null
+
+    @Synchronized fun get(name: String): String? {
+        if (name in decrypted) return decrypted[name]
+        val raw = data.optString(name).takeIf { it.isNotBlank() }
+        val value = if (raw == null) null else runCatching {
+            Crypt32Util.cryptUnprotectData(Base64.getDecoder().decode(raw)).decodeToString()
+        }.getOrNull()
+        decrypted[name] = value
+        return value
     }
+
     @Synchronized fun put(name: String, value: String?) {
-        if (value.isNullOrBlank()) data.remove(name)
-        else data.put(name, Base64.getEncoder().encodeToString(Crypt32Util.cryptProtectData(value.trim().encodeToByteArray())))
-        saveJson(file, data)
+        val next = JSONObject(data.toString())
+        val trimmed = value?.trim()?.takeIf { it.isNotEmpty() }
+        if (trimmed == null) next.remove(name)
+        else next.put(name, Base64.getEncoder().encodeToString(Crypt32Util.cryptProtectData(trimmed.encodeToByteArray())))
+        saveJson(file, next)
+        data = next
+        decrypted[name] = trimmed
     }
+
     companion object {
         const val GEMINI_KEY = "gemini"
         const val AZURE_KEY = "azure"

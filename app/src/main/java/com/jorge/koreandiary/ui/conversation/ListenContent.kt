@@ -1,8 +1,13 @@
 package com.jorge.koreandiary.ui.conversation
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,12 +41,12 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
@@ -69,7 +74,6 @@ import com.jorge.koreandiary.ui.rememberSlowClock
 import com.jorge.koreandiary.voice.TurnMode
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import org.json.JSONObject
 import kotlin.math.PI
 import kotlin.math.cos
@@ -79,6 +83,20 @@ import kotlin.math.cos
 /** Campos del modo Escuchar en la preparación (el resto —objetivos, botón— es común). */
 @Composable
 internal fun ListenSetupFields(st: ConvUiState, vm: ConversationViewModel, recentTopics: List<String>) {
+    val context = LocalContext.current
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) vm.dictateTopic()
+        else vm.showMessage("Sin permiso de micrófono no se puede dictar el tema.")
+    }
+    fun dictateWithPermission() {
+        if (st.dictatingTopic ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            vm.dictateTopic()
+        } else {
+            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
     Label("Tema")
     OutlinedTextField(
         value = st.listenTopic,
@@ -88,7 +106,7 @@ internal fun ListenSetupFields(st: ConvUiState, vm: ConversationViewModel, recen
         modifier = Modifier.fillMaxWidth(),
     )
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        AppOutlinedButton(onClick = vm::dictateTopic) { Text(if (st.dictatingTopic) "Escuchando… (parar)" else "Dictar") }
+        AppOutlinedButton(onClick = ::dictateWithPermission) { Text(if (st.dictatingTopic) "Escuchando… (parar)" else "Dictar") }
         Text("Vacío = un tema cotidiano.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (recentTopics.isNotEmpty()) {
@@ -344,7 +362,7 @@ private fun SegmentCard(ko: String, es: String, blur: Boolean, key: Int, onWord:
 
 /** Parte de la revisión propia del modo Escuchar: comprensión, objetivos escuchados y el guion. */
 @Composable
-internal fun ListenReviewSection(r: ConversationRecord, audio: ListenAudioStore) {
+internal fun ListenReviewSection(r: ConversationRecord, audio: ListenAudioStore, onStar: (Boolean) -> Unit) {
     val script: ListenScript? = remember(r.scriptRaw) {
         r.scriptRaw?.let { runCatching { ListenScriptParser.decode(JSONObject(it)) }.getOrNull() }
     }
@@ -382,7 +400,7 @@ internal fun ListenReviewSection(r: ConversationRecord, audio: ListenAudioStore)
             }
         }
     }
-    ListenReplay(audio, r.id, script)
+    ListenReplay(audio, r.id, script, onStar)
     if (script != null) {
         var open by rememberSaveable(r.id) { mutableStateOf(false) }
         Label("Guion")
@@ -405,9 +423,8 @@ internal fun ListenReviewSection(r: ConversationRecord, audio: ListenAudioStore)
  * siguiente, cambiar la velocidad y marcar con ★ para conservarla más allá de las últimas escuchas.
  */
 @Composable
-private fun ListenReplay(store: ListenAudioStore, recordId: Long, script: ListenScript?) {
+private fun ListenReplay(store: ListenAudioStore, recordId: Long, script: ListenScript?, onStar: (Boolean) -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val scope = rememberCoroutineScope()
     val version by store.version.collectAsStateWithLifecycle()
     val saved = remember(recordId, version) { store.get(recordId) }
     Label("Volver a escuchar")
@@ -484,7 +501,8 @@ private fun ListenReplay(store: ListenAudioStore, recordId: Long, script: Listen
         Text("${"%.1f".format(speed)}×", style = MaterialTheme.typography.bodyMedium)
         AppTextButton(onClick = { setSpeed(speed + 0.1f) }, enabled = speed < 1.35f) { Text("+ Rápido") }
         AppToggle(if (saved.starred) "★ Guardada" else "☆ Guardar", saved.starred) {
-            scope.launch { store.setStarred(recordId, !saved.starred) }
+            // Corre en appScope del ViewModel: salir rápido de la pantalla no cancela el marcado.
+            onStar(!saved.starred)
         }
     }
     script?.segments?.getOrNull(segment)?.let { seg ->

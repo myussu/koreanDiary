@@ -8,6 +8,10 @@
 use serde_json::Value;
 
 pub const PRESION_MEDIA: f32 = 0.5;
+pub const MAX_TRAZOS: usize = 20_000;
+pub const MAX_PUNTOS_TOTAL: usize = 500_000;
+pub const MAX_LINEAS: usize = 400;
+pub const MAX_INDICE_LINEA: usize = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Punto {
@@ -41,12 +45,23 @@ impl Trazo {
 
     /// Igual que `InkStroke.lineIndex`: la línea es la del centro vertical del trazo.
     pub fn linea(&self, alto_linea: f32) -> usize {
-        (self.centro_y() / alto_linea).floor().max(0.0) as usize
+        if !alto_linea.is_finite() || alto_linea < 1e-4 {
+            return 0;
+        }
+        let ratio = self.centro_y() / alto_linea;
+        if !ratio.is_finite() || ratio <= 0.0 {
+            return 0;
+        }
+        (ratio.floor() as usize).min(MAX_INDICE_LINEA)
     }
 }
 
 /// Lee la tinta en formato v2 (o v1). Las coordenadas quedan normalizadas al ancho (0..1).
 pub fn leer(json: &Value) -> Result<Vec<Trazo>, String> {
+    leer_con_profundidad(json, true)
+}
+
+fn leer_con_profundidad(json: &Value, permitir_cadena: bool) -> Result<Vec<Trazo>, String> {
     let (lista, paso) = match json {
         Value::Object(o) => {
             let v = o.get("v").and_then(Value::as_i64).unwrap_or(2);
@@ -54,23 +69,39 @@ pub fn leer(json: &Value) -> Result<Vec<Trazo>, String> {
             (s, if v >= 2 { 4 } else { 3 })
         }
         Value::Array(a) => (a, 3),
-        Value::String(s) => {
+        Value::String(s) if permitir_cadena => {
             let interno: Value = serde_json::from_str(s).map_err(|e| format!("JSON de tinta inválido: {e}"))?;
-            return leer(&interno);
+            return leer_con_profundidad(&interno, false);
         }
         _ => return Err("La tinta debe ser un objeto {\"v\":2,\"s\":[...]}".into()),
     };
+    if lista.len() > MAX_TRAZOS {
+        return Err("La página supera el máximo de trazos admitidos".into());
+    }
     let mut trazos = Vec::with_capacity(lista.len());
+    let mut puntos_totales = 0usize;
     for arr in lista {
         let Some(nums) = arr.as_array() else { continue };
-        let mut puntos = Vec::with_capacity(nums.len() / paso);
+        let cantidad = nums.len() / paso;
+        puntos_totales = puntos_totales.saturating_add(cantidad);
+        if puntos_totales > MAX_PUNTOS_TOTAL {
+            return Err("La página supera el máximo de puntos admitidos".into());
+        }
+        let mut puntos = Vec::with_capacity(cantidad);
         for c in nums.chunks_exact(paso) {
             let f = |v: &Value| v.as_f64().unwrap_or(0.0);
+            let x = f(&c[0]) as f32;
+            let y = f(&c[1]) as f32;
+            if !x.is_finite() || !y.is_finite() {
+                return Err("La tinta contiene coordenadas inválidas".into());
+            }
+            let p_raw = if paso == 4 { f(&c[3]) as f32 } else { PRESION_MEDIA };
+            let p = if p_raw.is_finite() { p_raw.clamp(0.0, 1.0) } else { PRESION_MEDIA };
             puntos.push(Punto {
-                x: f(&c[0]) as f32,
-                y: f(&c[1]) as f32,
+                x,
+                y,
                 t: c[2].as_i64().unwrap_or_else(|| f(&c[2]) as i64),
-                p: if paso == 4 { f(&c[3]) as f32 } else { PRESION_MEDIA },
+                p,
             });
         }
         if !puntos.is_empty() {
@@ -204,5 +235,15 @@ mod tests {
         let t3 = trazo(0.11, 0.19, 0.07);
         let orden = orden_espacial(&[t1.clone(), t2.clone(), t3.clone()]);
         assert_eq!(orden, vec![t1, t2, t3]);
+    }
+
+    #[test]
+    fn rechaza_cadenas_anidadas_y_acota_linea_extrema() {
+        assert!(leer(&json!("\"[[0.1,0.2,0]]\"")).is_err());
+        let t = trazo(0.1, 0.2, 10.0);
+        assert_eq!(t.linea(f32::INFINITY), 0);
+        assert_eq!(t.linea(f32::NAN), 0);
+        assert_eq!(t.linea(1e-38), 0);
+        assert_eq!(t.linea(0.001), MAX_INDICE_LINEA);
     }
 }

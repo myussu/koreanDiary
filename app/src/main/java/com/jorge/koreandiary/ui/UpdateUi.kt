@@ -13,6 +13,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,7 @@ fun UpdatePanel(updater: Updater, alwaysVisible: Boolean, modifier: Modifier = M
 
     val actionable = state is UpdateState.Available || state is UpdateState.NeedsPermission ||
         state is UpdateState.Downloading || state is UpdateState.BackingUp || state is UpdateState.Installing ||
+        state is UpdateState.PendingConfirmation ||
         (state is UpdateState.Error && (state as UpdateState.Error).info != null)
     if (!alwaysVisible && !actionable) return
 
@@ -110,6 +112,26 @@ fun UpdatePanel(updater: Updater, alwaysVisible: Boolean, modifier: Modifier = M
                     "Instalando ${s.info.versionName}… La app se cerrará sola al terminar; ábrela de nuevo.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
+            }
+            is UpdateState.PendingConfirmation -> {
+                var launchError by remember(s.confirmIntent) { mutableStateOf<String?>(null) }
+                LaunchedEffect(s.confirmIntent) {
+                    runCatching { context.startActivity(s.confirmIntent) }
+                }
+                s.backupNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant) }
+                Text(
+                    "Android necesita tu confirmación para instalar ${s.info.versionName}.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                launchError?.let { Text(it, color = scheme.error, style = MaterialTheme.typography.bodySmall) }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AppButton(onClick = {
+                        launchError = null
+                        runCatching { context.startActivity(s.confirmIntent) }
+                            .onFailure { launchError = "No se pudo abrir el instalador de Android." }
+                    }) { Text("Confirmar instalación") }
+                    AppTextButton(onClick = updater::dismiss) { Text("Cancelar") }
+                }
             }
             is UpdateState.Error -> {
                 Text(s.message, color = scheme.error, style = MaterialTheme.typography.bodyMedium)

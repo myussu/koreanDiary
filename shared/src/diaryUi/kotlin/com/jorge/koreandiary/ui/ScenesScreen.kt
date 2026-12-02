@@ -58,11 +58,15 @@ fun ScenesScreen(container: AppContainer, onBack: () -> Unit, onOpenPage: (Long)
         )
         AppButton(
             onClick = {
+                if (creating) return@AppButton
                 creating = true
                 scope.launch {
-                    val id = newPageWithSuggestions(container, PageKind.SCENE)
-                    creating = false
-                    onOpenPage(id)
+                    try {
+                        val id = newPageWithSuggestions(container, PageKind.SCENE)
+                        onOpenPage(id)
+                    } finally {
+                        creating = false
+                    }
                 }
             },
             enabled = !creating,
