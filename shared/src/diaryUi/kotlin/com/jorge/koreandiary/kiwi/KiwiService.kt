@@ -7,14 +7,21 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -50,8 +57,9 @@ class KiwiService(private val storage: File, private val scope: CoroutineScope) 
     @Volatile private var loaded: KiwiAnalyzer? = null
     /** Si cargar falló (librería que este celular no puede usar), no se reintenta hasta reabrir la app. */
     @Volatile private var unusable: String? = null
-    private var idle: Job? = null
-    private var download: Job? = null
+    @Volatile private var closed = false
+    private val idle = AtomicReference<Job?>(null)
+    private val download = AtomicReference<Job?>(null)
 
     fun isInstalled(): Boolean = File(dir, READY).isFile
 
@@ -63,12 +71,15 @@ class KiwiService(private val storage: File, private val scope: CoroutineScope) 
      * o no se pudo cargar.
      */
     suspend fun analyzer(): SentenceAnalyzer? {
+        if (closed) return null
         loaded?.let {
             touch()
             return it
         }
         if (!isInstalled() || unusable != null) return null
         return loadLock.withLock {
+            // Re-verificar bajo lock: remove() o close() pudo borrar el modelo mientras esperábamos.
+            if (closed || !isInstalled() || unusable != null) return@withLock null
             loaded ?: withContext(loader) {
                 try {
                     KiwiAnalyzer.load(dir)
@@ -88,45 +99,65 @@ class KiwiService(private val storage: File, private val scope: CoroutineScope) 
 
     /** Un rato sin usarlo y se suelta (la memoria vuelve); se vuelve a cargar cuando se pida. */
     private fun touch() {
-        idle?.cancel()
-        idle = scope.launch {
+        if (closed) return
+        val next = scope.launch {
             delay(IDLE_MS)
             loadLock.withLock {
+                if (!isActive) return@withLock
                 loaded?.close()
                 loaded = null
             }
         }
+        idle.getAndSet(next)?.cancel()
+        if (closed) idle.getAndSet(null)?.cancel()
     }
 
     /** Baja el modelo del release oficial, comprueba que es el archivo esperado y lo deja listo. */
     fun download() {
-        if (download?.isActive == true || isInstalled()) return
-        download = scope.launch(Dispatchers.IO) {
+        if (closed || isInstalled()) return
+        val existing = download.get()
+        if (existing?.isActive == true) return
+        lateinit var job: Job
+        job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             val tmp = File(root, "descarga.tgz")
             val staging = File(root, "$VERSION.nuevo")
             try {
                 root.mkdirs()
                 _install.value = Install.Downloading(0, KiwiModel.SIZE)
                 fetch(KiwiModel.url(VERSION), tmp)
+                currentCoroutineContext().ensureActive()
                 _install.value = Install.Unpacking
                 staging.deleteRecursively()
-                tmp.inputStream().use { KiwiModel.extract(it, staging) }
+                val ctx = currentCoroutineContext()
+                tmp.inputStream().use { KiwiModel.extract(it, staging) { ctx.ensureActive() } }
                 File(staging, READY).writeText(VERSION)
-                dir.deleteRecursively()
-                if (!staging.renameTo(dir)) throw IOException("No pude dejar el modelo en su carpeta")
-                // Las versiones anteriores ya no sirven.
-                root.listFiles().orEmpty().filter { it.isDirectory && it.name != VERSION }.forEach { it.deleteRecursively() }
-                unusable = null
-                _install.value = Install.Ready(size(dir))
+                loadLock.withLock {
+                    ctx.ensureActive()
+                    dir.deleteRecursively()
+                    if (!staging.renameTo(dir)) throw IOException("No pude dejar el modelo en su carpeta")
+                    // Las versiones anteriores ya no sirven.
+                    root.listFiles().orEmpty().filter { it.isDirectory && it.name != VERSION }.forEach { it.deleteRecursively() }
+                    unusable = null
+                    _install.value = Install.Ready(size(dir))
+                }
             } catch (e: Throwable) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (e is CancellationException || !currentCoroutineContext().isActive) {
+                    staging.deleteRecursively()
+                    throw if (e is CancellationException) e else CancellationException("Descarga cancelada", e)
+                }
                 java.util.logging.Logger.getLogger(TAG).log(java.util.logging.Level.WARNING, "Falló la descarga de Kiwi", e)
                 staging.deleteRecursively()
                 _install.value = Install.Failed(message(e))
             } finally {
                 tmp.delete()
+                download.compareAndSet(job, null)
             }
         }
+        if (!download.compareAndSet(existing, job)) {
+            job.cancel()
+            return
+        }
+        job.start()
     }
 
     /**
@@ -135,6 +166,7 @@ class KiwiService(private val storage: File, private val scope: CoroutineScope) 
      * modelo en su carpeta no hace nada, y quedaba sin efecto. Si vuelve a fallar, sale el aviso otra vez.
      */
     fun retry() {
+        if (closed) return
         if (!isInstalled()) {
             download()
             return
@@ -146,6 +178,9 @@ class KiwiService(private val storage: File, private val scope: CoroutineScope) 
 
     /** Cierra los recursos nativos al cerrar o reemplazar el diario de Windows. */
     suspend fun close() {
+        closed = true
+        idle.getAndSet(null)?.cancel()
+        download.getAndSet(null)?.cancelAndJoin()
         loadLock.withLock {
             loaded?.close()
             loaded = null
@@ -155,26 +190,33 @@ class KiwiService(private val storage: File, private val scope: CoroutineScope) 
 
     /** «Quitar»: suelta el analizador y borra el modelo (se puede volver a bajar). */
     fun remove() {
-        download?.cancel()
+        idle.getAndSet(null)?.cancel()
+        val running = download.getAndSet(null)
+        running?.cancel()
         scope.launch(Dispatchers.IO) {
+            running?.join()
             loadLock.withLock {
                 loaded?.close()
                 loaded = null
+                root.deleteRecursively()
+                unusable = null
+                _install.value = Install.Missing
             }
-            root.deleteRecursively()
-            unusable = null
-            _install.value = Install.Missing
         }
     }
 
-    private fun fetch(url: String, to: File) {
+    private suspend fun fetch(url: String, to: File) {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
             readTimeout = 60_000
             // GitHub manda a objects.githubusercontent.com: https a https se sigue solo.
             instanceFollowRedirects = true
         }
+        val job = currentCoroutineContext()[Job]
+        // Cortar el socket al cancelar evita esperar al readTimeout de 60 s cuando se pulsa «Quitar».
+        val cancelHook = job?.invokeOnCompletion { if (job.isCancelled) runCatching { connection.disconnect() } }
         try {
+            currentCoroutineContext().ensureActive()
             val code = connection.responseCode
             if (code !in 200..299) throw IOException("el servidor respondió $code")
             val total = connection.contentLengthLong.takeIf { it > 0 } ?: KiwiModel.SIZE
@@ -185,6 +227,7 @@ class KiwiService(private val storage: File, private val scope: CoroutineScope) 
                 to.outputStream().buffered().use { out ->
                     val buffer = ByteArray(1 shl 16)
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val n = input.read(buffer)
                         if (n < 0) break
                         out.write(buffer, 0, n)
@@ -200,6 +243,7 @@ class KiwiService(private val storage: File, private val scope: CoroutineScope) 
             val sha = digest.digest().joinToString("") { "%02x".format(it) }
             if (sha != KiwiModel.SHA256) throw IOException("el archivo bajado no es el esperado (¿se cortó?)")
         } finally {
+            cancelHook?.dispose()
             connection.disconnect()
         }
     }

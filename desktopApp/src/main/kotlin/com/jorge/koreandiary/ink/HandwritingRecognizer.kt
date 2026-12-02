@@ -4,7 +4,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import org.json.JSONObject
 import java.io.File
-import java.nio.file.Files
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -38,7 +37,7 @@ class HandwritingRecognizer {
     }
 
     private suspend fun call(args: List<String>, payload: JSONObject?): JSONObject = runInterruptible(Dispatchers.IO) {
-        val process = ProcessBuilder(listOf(helper.absolutePath, "--diario") + args)
+        val process = ProcessBuilder(listOf(helperFile().absolutePath, "--diario") + args)
             .redirectError(ProcessBuilder.Redirect.DISCARD).start()
         try {
             val reply = CompletableFuture.supplyAsync {
@@ -56,12 +55,11 @@ class HandwritingRecognizer {
     companion object {
         const val INSTALL = "Activa Escritura a mano en Configuración de Windows → Hora e idioma → Idioma y región → Coreano → Opciones de idioma."
         fun inkMessage(e: Throwable): String? = (e as? InkException)?.message
-        private val helper: File by lazy {
-            val file = Files.createTempFile("KoreanDiary-tinta-", ".exe").toFile().apply { deleteOnExit() }
-            requireNotNull(HandwritingRecognizer::class.java.getResourceAsStream("/nativo/tinta-windows.exe")) {
-                "Esta instalación no incluye el reconocedor de Windows."
-            }.use { input -> file.outputStream().use(input::copyTo) }
-            file
-        }
+        private fun helperFile(): File = NativeAssets.extract(
+            resourcePath = "/nativo/tinta-windows.exe",
+            stem = "tinta-windows",
+            extension = "exe",
+            missingMessage = "Esta instalación no incluye el reconocedor de Windows.",
+        )
     }
 }

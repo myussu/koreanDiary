@@ -8,7 +8,6 @@ import java.awt.Canvas
 import java.awt.Component
 import java.awt.Container
 import java.awt.Window
-import java.nio.file.Files
 
 private interface PenApi : Library {
     fun diario_observar_lapiz(hwnd: Pointer): Int
@@ -18,8 +17,12 @@ private interface PenApi : Library {
 object WindowsPen {
     private var active: PenApi? = null
     private val library by lazy {
-        val dll = Files.createTempFile("KoreanDiary-lapiz-", ".dll").toFile().apply { deleteOnExit() }
-        requireNotNull(javaClass.getResourceAsStream("/nativo/diario_lapiz.dll")).use { input -> dll.outputStream().use(input::copyTo) }
+        val dll = NativeAssets.extract(
+            resourcePath = "/nativo/diario_lapiz.dll",
+            stem = "diario_lapiz",
+            extension = "dll",
+            missingMessage = "Esta instalación no incluye el puente de lápiz de Windows.",
+        )
         Native.load(dll.absolutePath, PenApi::class.java)
     }
 

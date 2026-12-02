@@ -1,5 +1,8 @@
 package com.jorge.koreandiary.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,7 +14,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
@@ -63,12 +69,24 @@ fun UpdatePanel(updater: Updater, alwaysVisible: Boolean, modifier: Modifier = M
                 AppButton(onClick = { updater.startInstall(s.info) }) { Text("Actualizar ahora") }
             }
             is UpdateState.NeedsPermission -> {
+                var openError by remember { mutableStateOf<String?>(null) }
                 Text(
                     "Para actualizarse sola, la app necesita el permiso “Instalar apps desconocidas”. Solo se pide una vez.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                openError?.let { Text(it, color = scheme.error, style = MaterialTheme.typography.bodySmall) }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AppOutlinedButton(onClick = { context.startActivity(updater.permissionSettingsIntent()) }) { Text("Dar permiso") }
+                    AppOutlinedButton(onClick = {
+                        openError = null
+                        val opened = runCatching { context.startActivity(updater.permissionSettingsIntent()) }.isSuccess ||
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }.isSuccess
+                        if (!opened) openError = "No se pudo abrir Ajustes del sistema. Activa “Instalar apps desconocidas” manualmente."
+                    }) { Text("Dar permiso") }
                     AppButton(onClick = { updater.startInstall(s.info) }) { Text("Ya lo di, actualizar") }
                 }
             }

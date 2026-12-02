@@ -3,6 +3,7 @@ package com.jorge.koreandiary.listen
 import com.jorge.koreandiary.ai.GeminiProvider
 import com.jorge.koreandiary.ai.HttpProviderException
 import com.jorge.koreandiary.ai.ProviderException
+import com.jorge.koreandiary.ai.optText
 import com.jorge.koreandiary.ai.postJson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -104,9 +105,11 @@ object ListenJson {
                 val blocks = step.optJSONArray("content") ?: JSONArray().put(step)
                 for (j in blocks.length() - 1 downTo 0) {
                     val b = blocks.optJSONObject(j) ?: continue
-                    val data = b.optString("data")
-                    val isAudio = b.optString("type") == "audio" || b.optString("mime_type").startsWith("audio") || b.optString("mimeType").startsWith("audio")
-                    if (isAudio && data.isNotEmpty()) return runCatching { Base64.getDecoder().decode(data) }.getOrNull()
+                    val data = b.optText("data") ?: continue
+                    val isAudio = b.optText("type") == "audio" ||
+                        b.optText("mime_type")?.startsWith("audio") == true ||
+                        b.optText("mimeType")?.startsWith("audio") == true
+                    if (isAudio) return runCatching { Base64.getDecoder().decode(data) }.getOrNull()
                 }
             }
         }
@@ -119,8 +122,8 @@ object ListenJson {
         fun walk(v: Any?) {
             when (v) {
                 is JSONObject -> {
-                    val url = v.optString("url")
-                    if (url.startsWith("http")) found.putIfAbsent(url, v.optString("title").ifBlank { url })
+                    val url = v.optText("url").orEmpty()
+                    if (url.startsWith("http")) found.putIfAbsent(url, v.optText("title")?.takeIf { it.isNotBlank() } ?: url)
                     v.keys().forEach { walk(v.opt(it)) }
                 }
                 is JSONArray -> for (i in 0 until v.length()) walk(v.opt(i))

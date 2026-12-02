@@ -37,14 +37,13 @@ sealed interface SessionSignal {
 class LiveSession(
     private val apiKey: String,
     private val scope: CoroutineScope,
+    /** Cliente compartido para los WebSockets; compartirlo evita fugas de hilos y cierres del ejecutor en uso. */
+    private val webSocketFactory: WebSocket.Factory = sharedClient,
+    private val retryDelayMs: (attempt: Int) -> Long = { 800L * it },
+    private val nowMs: () -> Long = System::currentTimeMillis,
     /** Configuración para cada conexión: (token de reanudación, nivel de plan B). */
     private val configFor: (resumeHandle: String?, fallback: Int) -> LiveConfig,
 ) {
-    private val client = OkHttpClient.Builder()
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
-        .build()
-
     private val signals = Channel<SessionSignal>(Channel.UNLIMITED)
     val events: Flow<SessionSignal> = signals.receiveAsFlow()
 
@@ -65,64 +64,109 @@ class LiveSession(
     fun start() = connect()
 
     private fun connect() {
-        val config = configFor(handle, fallback)
+        val (resumeHandle, level) = synchronized(lock) {
+            if (closedByUser || finished) return
+            handle to fallback
+        }
+        val config = configFor(resumeHandle, level)
         val url = LiveProtocol.ENDPOINT + "?key=" + URLEncoder.encode(apiKey, "UTF-8")
         val request = Request.Builder().url(url).build()
+        val setupMessage = LiveProtocol.setup(config)
         synchronized(lock) {
+            // Re-verificar bajo lock impide abrir un socket nuevo después de close()/finish().
+            if (closedByUser || finished) return
             ready = false
-            current = client.newWebSocket(request, Listener(LiveProtocol.setup(config)))
+            current = webSocketFactory.newWebSocket(request, Listener(setupMessage))
         }
     }
 
     /** Envía solo con la conexión lista; mientras reconecta, el audio se descarta. */
     fun send(message: String): Boolean {
-        val ws = current ?: return false
-        return ready && ws.send(message)
+        val ws = synchronized(lock) {
+            if (!ready || closedByUser || finished) return false
+            current
+        } ?: return false
+        return ws.send(message)
     }
 
     fun close() {
-        closedByUser = true
-        current?.close(1000, "fin")
-        finish("Terminaste la sesión.", error = false)
-        client.dispatcher.executorService.shutdown()
+        val wsToClose: WebSocket?
+        val shouldEmit: Boolean
+        synchronized(lock) {
+            closedByUser = true
+            ready = false
+            swapPending = false
+            wsToClose = current
+            current = null
+            shouldEmit = !finished
+            finished = true
+        }
+        // Nunca se apaga el ejecutor del cliente compartido: otras reconexiones en vuelo no lanzan RejectedExecutionException.
+        wsToClose?.close(1000, "fin")
+        if (shouldEmit) emitClosed("Terminaste la sesión.", error = false)
     }
 
     private fun finish(reason: String, error: Boolean) {
+        val wsToCancel: WebSocket?
         synchronized(lock) {
             if (finished) return
             finished = true
+            ready = false
+            swapPending = false
+            wsToCancel = current
+            current = null
         }
+        wsToCancel?.cancel()
+        emitClosed(reason, error)
+    }
+
+    private fun emitClosed(reason: String, error: Boolean) {
         signals.trySend(SessionSignal.Closed(reason, error))
         signals.close()
     }
 
     private fun reconnect(oldSocket: WebSocket?, reason: String, rejected: Boolean = false) {
-        if (closedByUser || finished) return
-        // El servidor cerró antes de aceptar la sesión: rechazó algo de la configuración. Se baja un nivel.
-        if (!everConnected) {
-            if (rejected && fallback < 2) {
-                fallback++
-                signals.trySend(SessionSignal.Fallback(fallback, reason))
-                scope.launch { connect() }
+        var fallbackSignal: SessionSignal.Fallback? = null
+        var waitMs: Long? = null
+        var shouldFinish = false
+        synchronized(lock) {
+            if (closedByUser || finished) return
+            // El servidor cerró antes de aceptar la sesión: rechazó algo de la configuración. Se baja un nivel.
+            if (!everConnected) {
+                if (rejected && fallback < 2) {
+                    fallback++
+                    fallbackSignal = SessionSignal.Fallback(fallback, reason)
+                } else {
+                    shouldFinish = true
+                }
             } else {
-                finish(reason, error = true)
+                // Los intentos vuelven a cero solo si la conexión que se cayó llegó a durar: si el servidor
+                // acepta y corta enseguida una y otra vez (p. ej. sin cuota), se termina en vez de reconectar
+                // cada segundo hasta el final de la sesión.
+                val connectedAt = setupAt
+                if (connectedAt > 0 && nowMs() - connectedAt >= STABLE_MS) attempts = 0
+                setupAt = 0
+                if (handle == null || attempts >= MAX_ATTEMPTS) {
+                    shouldFinish = true
+                } else {
+                    attempts++
+                    waitMs = retryDelayMs(attempts)
+                }
             }
-            return
         }
-        // Los intentos vuelven a cero solo si la conexión que se cayó llegó a durar: si el servidor
-        // acepta y corta enseguida una y otra vez (p. ej. sin cuota), se termina en vez de reconectar
-        // cada segundo hasta el final de la sesión.
-        val connectedAt = setupAt
-        if (connectedAt > 0 && System.currentTimeMillis() - connectedAt >= STABLE_MS) attempts = 0
-        setupAt = 0
-        if (handle == null || attempts >= MAX_ATTEMPTS) {
+        if (shouldFinish) {
             finish(reason, error = true)
             return
         }
-        attempts++
+        fallbackSignal?.let { signal ->
+            signals.trySend(signal)
+            scope.launch { connect() }
+            return
+        }
+        val delayMs = waitMs ?: return
         signals.trySend(SessionSignal.Reconnecting)
         scope.launch {
-            delay(800L * attempts)
+            delay(delayMs)
             if (!closedByUser && !finished) {
                 oldSocket?.cancel()
                 connect()
@@ -132,15 +176,21 @@ class LiveSession(
 
     /** Cambia a una conexión nueva (con el token) y cierra la vieja sin que cuente como caída. */
     private fun swap(old: WebSocket) {
-        swapPending = false
-        if (handle == null || closedByUser || finished) return
+        val canSwap = synchronized(lock) {
+            if (old !== current || !swapPending || handle == null || closedByUser || finished) false
+            else {
+                swapPending = false
+                true
+            }
+        }
+        if (!canSwap) return
         signals.trySend(SessionSignal.Reconnecting)
         connect()
         old.close(1000, "reconexión")
     }
 
     private inner class Listener(private val setupMessage: String) : WebSocketListener() {
-        private fun isCurrent(ws: WebSocket) = ws === current
+        private fun isCurrent(ws: WebSocket) = synchronized(lock) { ws === current }
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
             if (isCurrent(webSocket)) webSocket.send(setupMessage)
@@ -156,23 +206,35 @@ class LiveSession(
             for (event in LiveProtocol.parse(raw)) {
                 when (event) {
                     LiveEvent.SetupComplete -> {
-                        val resumed = everConnected
-                        ready = true
-                        everConnected = true
-                        setupAt = System.currentTimeMillis()
+                        val resumed = synchronized(lock) {
+                            if (webSocket !== current || closedByUser || finished) return
+                            val wasConnected = everConnected
+                            ready = true
+                            everConnected = true
+                            setupAt = nowMs()
+                            wasConnected
+                        }
                         signals.trySend(SessionSignal.Connected(resumed))
                     }
-                    is LiveEvent.ResumeHandle -> this@LiveSession.handle = event.handle
+                    is LiveEvent.ResumeHandle -> synchronized(lock) {
+                        if (webSocket === current) this@LiveSession.handle = event.handle
+                    }
                     // Aviso de corte: se reconecta cuando la IA termine de hablar, para no cortarla a media frase,
                     // o 3 s antes del corte si no termina. connect() reemplaza `current` al instante.
                     is LiveEvent.GoAway -> {
                         signals.trySend(SessionSignal.Event(event))
-                        if (this@LiveSession.handle != null && !swapPending) {
-                            swapPending = true
+                        val shouldSchedule = synchronized(lock) {
+                            if (webSocket !== current || this@LiveSession.handle == null || swapPending || closedByUser || finished) false
+                            else {
+                                swapPending = true
+                                true
+                            }
+                        }
+                        if (shouldSchedule) {
                             val wait = ((event.timeLeftMs ?: 10_000L) - 3_000L).coerceAtLeast(0L)
                             scope.launch {
                                 delay(wait)
-                                if (swapPending && isCurrent(webSocket)) swap(webSocket)
+                                swap(webSocket)
                             }
                         }
                     }
@@ -191,11 +253,10 @@ class LiveSession(
             // «Sin conexión» en vez de como un rechazo.
             runCatching { webSocket.close(1000, null) }
             // Un cierre del servidor antes de aceptar la sesión es un rechazo de la configuración (p. ej. 1007).
-            if (isCurrent(webSocket)) onDrop(webSocket, "Cierre $code${if (reason.isNotBlank()) ": $reason" else ""}", rejected = true)
+            onDrop(webSocket, "Cierre $code${if (reason.isNotBlank()) ": $reason" else ""}", rejected = true)
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            if (!isCurrent(webSocket)) return
             val detail = when {
                 // Respuesta HTTP al conectar: casi siempre la clave o el nombre del modelo.
                 response != null -> "El servidor rechazó la conexión (HTTP ${response.code}). Revisa tu clave de Gemini y el modelo de voz."
@@ -205,11 +266,16 @@ class LiveSession(
         }
 
         private fun onDrop(webSocket: WebSocket, reason: String, rejected: Boolean) {
-            synchronized(lock) {
-                if (!isCurrent(webSocket)) return
+            val shouldReconnect = synchronized(lock) {
+                if (webSocket !== current) return
+                // Soltar `current` al instante garantiza que un segundo callback del mismo socket
+                // (p. ej. onClosing 1007 seguido de onFailure por corte TCP) se ignore y no mate el fallback.
+                current = null
                 ready = false
+                swapPending = false
+                !closedByUser && !finished
             }
-            if (!closedByUser) reconnect(webSocket, reason, rejected)
+            if (shouldReconnect) reconnect(webSocket, reason, rejected)
         }
     }
 
@@ -218,5 +284,13 @@ class LiveSession(
 
         /** Una conexión que duró al menos esto cuenta como buena: los intentos vuelven a cero. */
         private const val STABLE_MS = 10_000L
+
+        /** Crea el cliente OkHttp configurado para sesiones de voz en vivo (sin timeout de lectura, ping cada 20 s). */
+        fun newHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+
+        private val sharedClient: OkHttpClient by lazy { newHttpClient() }
     }
 }

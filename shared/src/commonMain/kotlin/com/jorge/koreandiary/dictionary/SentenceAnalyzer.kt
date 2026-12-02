@@ -77,8 +77,11 @@ object SentenceLemmas {
         sentences.flatMap { s -> words(analyzer, dictionary, s).mapNotNull { it.lemma } }.toSet()
 
     /** Las palabras de la oración con su forma de diccionario. */
-    fun words(analyzer: SentenceAnalyzer, dictionary: KoreanDictionary, sentence: String): List<SentenceWord> {
-        val morphs = analyzer.analyze(sentence)
+    fun words(analyzer: SentenceAnalyzer, dictionary: KoreanDictionary, sentence: String): List<SentenceWord> =
+        words(analyzer, dictionary, sentence, analyzer.analyze(sentence))
+
+    /** Igual que [words], reutilizando los morfemas ya calculados para evitar una segunda llamada nativa. */
+    fun words(analyzer: SentenceAnalyzer, dictionary: KoreanDictionary, sentence: String, morphs: List<Morph>): List<SentenceWord> {
         return WORD.findAll(sentence).mapNotNull { m ->
             val lead = EDGE.find(m.value)?.takeIf { it.range.first == 0 }?.value?.length ?: 0
             val text = m.value.replace(EDGE, "")

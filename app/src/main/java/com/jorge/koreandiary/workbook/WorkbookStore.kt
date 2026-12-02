@@ -56,6 +56,7 @@ data class ManualWord(val form: String, val english: String = "")
 class WorkbookStore(private val context: Context) {
     private val root = File(context.filesDir, "workbook")
     private val photoRoot = File(context.filesDir, "workbook_photos")
+    private val createLock = Any()
 
     private val _sessions = MutableStateFlow<List<WorkbookSession>>(emptyList())
     val sessions: StateFlow<List<WorkbookSession>> = _sessions.asStateFlow()
@@ -81,10 +82,14 @@ class WorkbookStore(private val context: Context) {
     }
 
     suspend fun create(): WorkbookSession = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        val session = WorkbookSession(id = now, createdAt = now)
-        dir(session.id).mkdirs()
-        write(session)
+        val session = synchronized(createLock) {
+            var id = System.currentTimeMillis()
+            while (dir(id).exists()) id++
+            WorkbookSession(id = id, createdAt = id).also {
+                dir(it.id).mkdirs()
+                write(it)
+            }
+        }
         refresh()
         session
     }

@@ -1,12 +1,15 @@
 package com.jorge.koreandiary.listen
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.media.MediaMetadata
@@ -32,8 +35,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Mantiene viva la sesión de escucha con la pantalla apagada (servicio en primer plano de
- * reproducción y micrófono) y la controla desde la notificación, la pantalla de bloqueo y los
- * botones de los audífonos:
+ * reproducción y, si hay permiso y sesión activa, micrófono) y la controla desde la notificación,
+ * la pantalla de bloqueo y los botones de los audífonos:
  * - un toque: pausa; en una pausa, habla (pulsar para hablar) o sigue (modo automático);
  * - dos toques: sigue / siguiente segmento;
  * - tres toques: repite el segmento.
@@ -106,13 +109,14 @@ class ListenService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!started) goForeground(engine.state.value)
-        when (intent?.action) {
-            ACTION_TOGGLE -> engine.togglePause()
-            ACTION_REPEAT -> engine.repeat()
-            ACTION_TALK -> engine.toggleTalk()
-            ACTION_END -> engine.finish()
+        val state = engine.state.value
+        if (!started) goForeground(state)
+        if (!state.phase.active) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
         }
+        dispatchAction(engine, intent?.action)
         return START_NOT_STICKY
     }
 
@@ -158,13 +162,18 @@ class ListenService : Service() {
     private fun goForeground(state: ListenState) {
         val s = Snapshot(state.phase, state.status, state.script?.title.orEmpty(), state.talking, state.turnMode, state.connected)
         val notification = notification(s)
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val types = foregroundServiceTypes(Build.VERSION.SDK_INT, state.phase.active, hasMic)
         when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> startForeground(
-                NOTIFICATION_ID, notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
-            )
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                try {
+                    startForeground(NOTIFICATION_ID, notification, types)
+                } catch (_: SecurityException) {
+                    // Android 14+ puede rechazar MICROPHONE si la app perdió primer plano entre start() y onCreate():
+                    // se degrada solo a reproducción para no tumbar la narración.
+                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                }
+            }
             else -> startForeground(NOTIFICATION_ID, notification)
         }
         started = true
@@ -216,8 +225,10 @@ class ListenService : Service() {
     }
 
     private fun action(icon: Int, title: String, action: String): Notification.Action {
-        val pi = PendingIntent.getService(
-            this, action.hashCode(), Intent(this, ListenService::class.java).setAction(action),
+        // Las acciones pasan por BroadcastReceiver explícito (no exported): un toque en una
+        // notificación rezagada nunca relanza el ForegroundService desde segundo plano.
+        val pi = PendingIntent.getBroadcast(
+            this, action.hashCode(), Intent(this, ListenActionReceiver::class.java).setAction(action),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Action.Builder(Icon.createWithResource(this, icon), title, pi).build()
@@ -246,14 +257,52 @@ class ListenService : Service() {
         private const val CHANNEL = "escuchar"
         private const val NOTIFICATION_ID = 4_201
         private const val CLICK_WINDOW_MS = 450L
-        private const val ACTION_TOGGLE = "com.jorge.koreandiary.escuchar.TOGGLE"
-        private const val ACTION_REPEAT = "com.jorge.koreandiary.escuchar.REPEAT"
-        private const val ACTION_TALK = "com.jorge.koreandiary.escuchar.TALK"
-        private const val ACTION_END = "com.jorge.koreandiary.escuchar.END"
+        internal const val ACTION_TOGGLE = "com.jorge.koreandiary.escuchar.TOGGLE"
+        internal const val ACTION_REPEAT = "com.jorge.koreandiary.escuchar.REPEAT"
+        internal const val ACTION_TALK = "com.jorge.koreandiary.escuchar.TALK"
+        internal const val ACTION_END = "com.jorge.koreandiary.escuchar.END"
+
+        /**
+         * Tipos de servicio en primer plano según versión de Android, sesión activa y permiso de micrófono.
+         * En Android 14+ pedir `MICROPHONE` sin permiso o sin sesión activa lanza `SecurityException`.
+         */
+        internal fun foregroundServiceTypes(sdkInt: Int, active: Boolean, hasMicPermission: Boolean): Int = when {
+            sdkInt >= Build.VERSION_CODES.R -> {
+                if (active && hasMicPermission) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                }
+            }
+            sdkInt >= Build.VERSION_CODES.Q -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            else -> 0
+        }
+
+        internal fun dispatchAction(engine: ListenEngine, action: String?) {
+            when (action) {
+                ACTION_TOGGLE -> engine.togglePause()
+                ACTION_REPEAT -> engine.repeat()
+                ACTION_TALK -> engine.toggleTalk()
+                ACTION_END -> engine.finish()
+            }
+        }
 
         /** Llamar con la app en primer plano (Android no deja abrir el micrófono en segundo plano si no). */
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, ListenService::class.java))
         }
+    }
+}
+
+/**
+ * Recibe los botones de la notificación de Escuchar sin arrancar [ListenService] desde segundo plano:
+ * si la sesión ya terminó, el toque rezagado simplemente se descarta.
+ */
+class ListenActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val app = context.applicationContext as? KoreanDiaryApp ?: return
+        val engine = app.container.listen
+        if (!engine.state.value.phase.active) return
+        ListenService.dispatchAction(engine, intent?.action)
     }
 }

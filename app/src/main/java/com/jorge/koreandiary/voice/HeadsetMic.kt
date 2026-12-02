@@ -14,6 +14,7 @@ import android.os.Build
 class HeadsetMic(context: Context) {
     private val audio = context.getSystemService(AudioManager::class.java)
     private var routed = false
+    private var previousMode: Int? = null
 
     /** Audífonos Bluetooth con micrófono conectados, o null. */
     fun device(): AudioDeviceInfo? {
@@ -26,7 +27,16 @@ class HeadsetMic(context: Context) {
         if (routed) return true
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || audio == null) return false
         val target = device() ?: return false
+        val prior = runCatching { audio.mode }.getOrNull()
+        // Muchos HAL de Android 12+ exigen MODE_IN_COMMUNICATION junto con MODIFY_AUDIO_SETTINGS
+        // para activar realmente el micrófono HFP/LE Audio de los audífonos.
+        runCatching { audio.mode = AudioManager.MODE_IN_COMMUNICATION }
         routed = runCatching { audio.setCommunicationDevice(target) }.getOrDefault(false)
+        if (routed) {
+            previousMode = prior
+        } else {
+            runCatching { audio.mode = prior ?: AudioManager.MODE_NORMAL }
+        }
         return routed
     }
 
@@ -34,7 +44,10 @@ class HeadsetMic(context: Context) {
     fun release() {
         if (!routed) return
         routed = false
+        val restore = previousMode ?: AudioManager.MODE_NORMAL
+        previousMode = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) runCatching { audio?.clearCommunicationDevice() }
+        runCatching { audio?.mode = restore }
     }
 
     private companion object {

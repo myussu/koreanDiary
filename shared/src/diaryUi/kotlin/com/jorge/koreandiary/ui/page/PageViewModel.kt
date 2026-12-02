@@ -486,6 +486,8 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
 
     fun dismissMessage() = _state.update { it.copy(message = null) }
 
+    fun showMessage(text: String) = _state.update { it.copy(message = text) }
+
     // ---------- Revisión ----------
 
     fun review() {

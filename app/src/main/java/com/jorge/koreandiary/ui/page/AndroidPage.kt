@@ -46,9 +46,13 @@ internal fun HandlePageShare(vm: PageViewModel): Boolean {
     val context = LocalContext.current
     LaunchedEffect(vm) {
         vm.shareIntents.collect { request ->
-            val intent = if (request.strokes.isEmpty()) ShareFlow.textIntent(context, request.prompt)
-            else ShareFlow.buildIntent(context, request.prompt, renderPage(request.strokes, request.width, request.height, request.lineHeight))
-            context.startActivity(intent)
+            runCatching {
+                val intent = if (request.strokes.isEmpty()) ShareFlow.textIntent(context, request.prompt)
+                else ShareFlow.buildIntent(context, request.prompt, renderPage(request.strokes, request.width, request.height, request.lineHeight))
+                context.startActivity(intent)
+            }.onFailure {
+                vm.showMessage("No se pudo abrir el menú para compartir.")
+            }
         }
     }
     return false
@@ -57,7 +61,12 @@ internal fun HandlePageShare(vm: PageViewModel): Boolean {
 @Composable
 internal fun rememberPasteText(): () -> String? {
     val context = LocalContext.current
-    return { (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() }
+    return {
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+        }.getOrNull()
+    }
 }
 
 @Composable

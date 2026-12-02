@@ -4,6 +4,7 @@ import com.jorge.koreandiary.ai.ParseException
 import com.jorge.koreandiary.ai.PromptItem
 import com.jorge.koreandiary.ai.Prompts
 import com.jorge.koreandiary.ai.extractJsonObject
+import com.jorge.koreandiary.ai.optText
 import com.jorge.koreandiary.conversation.CorrectionStyle
 import org.json.JSONArray
 import org.json.JSONException
@@ -79,17 +80,21 @@ object ListenScriptParser {
         val segs = o.optJSONArray("segmentos") ?: JSONArray()
         val segments = (0 until segs.length()).mapNotNull { i ->
             val s = segs.optJSONObject(i) ?: return@mapNotNull null
-            val ko = s.optString("texto").trim()
+            val ko = s.optText("texto")?.trim().orEmpty()
             if (ko.isEmpty()) return@mapNotNull null
             val refs = s.optJSONArray("objetivos")
             val q = s.optJSONObject("pregunta")?.let { p ->
-                val text = p.optString("texto").trim()
-                if (text.isEmpty()) null else PausePrompt(text, p.optString("es").trim(), p.optString("objetivo").trim().takeIf(::ok))
+                val text = p.optText("texto")?.trim().orEmpty()
+                if (text.isEmpty()) null else PausePrompt(
+                    text,
+                    p.optText("es")?.trim().orEmpty(),
+                    p.optText("objetivo")?.trim()?.takeIf(::ok),
+                )
             }
             ScriptSegment(
                 ko = ko,
-                es = s.optString("es").trim(),
-                targets = (0 until (refs?.length() ?: 0)).map { refs!!.optString(it).trim() }.filter(::ok),
+                es = s.optText("es")?.trim().orEmpty(),
+                targets = (0 until (refs?.length() ?: 0)).mapNotNull { refs!!.optText(it)?.trim() }.filter(::ok),
                 question = q,
             )
         }
@@ -98,15 +103,19 @@ object ListenScriptParser {
         val comp = o.optJSONArray("comprension") ?: JSONArray()
         val sources = o.optJSONArray("fuentes")
         return ListenScript(
-            title = o.optString("titulo").trim(),
-            titleEs = o.optString("titulo_es").trim(),
+            title = o.optText("titulo")?.trim().orEmpty(),
+            titleEs = o.optText("titulo_es")?.trim().orEmpty(),
             segments = fixed,
             comprehension = (0 until comp.length()).mapNotNull { i ->
                 val c = comp.optJSONObject(i) ?: return@mapNotNull null
-                val q = c.optString("pregunta").trim()
-                if (q.isEmpty()) null else ComprehensionQuestion(q, c.optString("es").trim(), c.optString("respuesta").trim())
+                val q = c.optText("pregunta")?.trim().orEmpty()
+                if (q.isEmpty()) null else ComprehensionQuestion(
+                    q,
+                    c.optText("es")?.trim().orEmpty(),
+                    c.optText("respuesta")?.trim().orEmpty(),
+                )
             },
-            sources = (0 until (sources?.length() ?: 0)).map { sources!!.optString(it) }.filter { it.isNotBlank() },
+            sources = (0 until (sources?.length() ?: 0)).mapNotNull { sources!!.optText(it) }.filter { it.isNotBlank() },
         )
     }
 }

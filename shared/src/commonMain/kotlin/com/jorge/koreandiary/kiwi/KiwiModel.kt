@@ -36,13 +36,14 @@ object KiwiModel {
      * Saca de [tgz] los [FILES] (sin carpetas) a [dir], que se crea. Lanza si el archivo está roto o
      * falta alguno. Devuelve cuántos bytes escribió.
      */
-    fun extract(tgz: InputStream, dir: File): Long {
+    fun extract(tgz: InputStream, dir: File, checkActive: () -> Unit = {}): Long {
         dir.mkdirs()
         var written = 0L
         val found = mutableSetOf<String>()
         val input = DataInputStream(GZIPInputStream(tgz.buffered(), 1 shl 16))
         val header = ByteArray(BLOCK)
         while (true) {
+            checkActive()
             if (!readBlock(input, header)) break
             // Dos bloques vacíos marcan el final.
             if (header.all { it == 0.toByte() }) break
@@ -55,15 +56,15 @@ object KiwiModel {
             val base = name.substringAfterLast('/')
             val keep = (type == '0' || type == '\u0000') && base in FILES
             if (keep) {
-                File(dir, base).outputStream().buffered().use { out -> copy(input, out, size) }
+                File(dir, base).outputStream().buffered().use { out -> copy(input, out, size, checkActive) }
                 found += base
                 written += size
             } else {
-                skip(input, size)
+                skip(input, size, checkActive)
             }
             // Los datos van rellenos hasta completar bloques de 512.
             val pad = (BLOCK - size % BLOCK) % BLOCK
-            skip(input, pad)
+            skip(input, pad, checkActive)
         }
         val missing = FILES - found
         if (missing.isNotEmpty()) throw IOException("Al modelo le faltan archivos: ${missing.sorted().joinToString()}")
@@ -90,10 +91,11 @@ object KiwiModel {
         return if (s.isEmpty()) 0L else s.toLong(8)
     }
 
-    private fun copy(input: InputStream, out: java.io.OutputStream, size: Long) {
+    private fun copy(input: InputStream, out: java.io.OutputStream, size: Long, checkActive: () -> Unit) {
         val buffer = ByteArray(1 shl 16)
         var left = size
         while (left > 0) {
+            checkActive()
             val n = input.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
             if (n < 0) throw IOException("El modelo se cortó")
             out.write(buffer, 0, n)
@@ -101,10 +103,11 @@ object KiwiModel {
         }
     }
 
-    private fun skip(input: InputStream, size: Long) {
+    private fun skip(input: InputStream, size: Long, checkActive: () -> Unit) {
         var left = size
         val buffer = ByteArray(1 shl 16)
         while (left > 0) {
+            checkActive()
             val n = input.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
             if (n < 0) throw IOException("El modelo se cortó")
             left -= n

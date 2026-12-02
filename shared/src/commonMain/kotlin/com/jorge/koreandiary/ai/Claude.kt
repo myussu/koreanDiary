@@ -36,7 +36,7 @@ class ClaudeClient(private val apiKey: String, private val model: String) {
             .put("max_tokens", 16)
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Responde solo: OK")))
         val res = postJson(ENDPOINT, ClaudeProtocol.headers(apiKey), body, "Claude", 30_000)
-        res.optString("model").ifEmpty { model }
+        res.optText("model") ?: model
     }
 
     /**
@@ -163,15 +163,18 @@ object ClaudeProtocol {
         fun feed(line: String) {
             if (!line.startsWith("data:")) return
             val o = runCatching { JSONObject(line.removePrefix("data:").trim()) }.getOrNull() ?: return
-            when (o.optString("type")) {
-                "content_block_delta" -> o.optJSONObject("delta")?.takeIf { it.optString("type") == "text_delta" }?.let { out.append(it.optString("text")) }
+            when (o.optText("type")) {
+                "content_block_delta" -> o.optJSONObject("delta")
+                    ?.takeIf { it.optText("type") == "text_delta" }
+                    ?.optText("text")
+                    ?.let { out.append(it) }
                 "message_delta" -> {
-                    o.optJSONObject("delta")?.optString("stop_reason")?.takeIf { it.isNotEmpty() && it != "null" }?.let { stopReason = it }
+                    o.optJSONObject("delta")?.optText("stop_reason")?.takeIf { it != "null" }?.let { stopReason = it }
                     o.optJSONObject("usage")?.let { outputTokens = it.optInt("output_tokens", outputTokens) }
                 }
                 "error" -> o.optJSONObject("error").let {
-                    errorType = it?.optString("type")
-                    errorMessage = it?.optString("message")?.takeIf { m -> m.isNotBlank() }
+                    errorType = it?.optText("type")
+                    errorMessage = it?.optText("message")?.takeIf { m -> m.isNotBlank() }
                 }
             }
         }
@@ -197,7 +200,7 @@ object ClaudeProtocol {
     /** El JSON del bloque de texto. Lanza con un mensaje claro si se cortó, se negó o no es JSON. */
     fun reply(res: JSONObject): ClaudeReply {
         val usage = res.optJSONObject("usage")
-        when (res.optString("stop_reason")) {
+        when (res.optText("stop_reason")) {
             "max_tokens" -> throw ClaudeCutOffException(usage?.optInt("input_tokens") ?: 0, usage?.optInt("output_tokens") ?: 0)
             "refusal" -> throw ProviderException("Claude no quiso dibujarlo.")
         }
@@ -205,7 +208,7 @@ object ClaudeProtocol {
         val text = buildString {
             for (i in 0 until content.length()) {
                 val block = content.optJSONObject(i) ?: continue
-                if (block.optString("type") == "text") append(block.optString("text"))
+                if (block.optText("type") == "text") block.optText("text")?.let(::append)
             }
         }
         if (text.isBlank()) throw ProviderException("Claude no devolvió texto.")

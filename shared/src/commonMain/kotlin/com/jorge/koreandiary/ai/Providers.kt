@@ -120,7 +120,7 @@ fun postStream(
 fun errorMessage(text: String): String? = runCatching {
     val t = text.trim()
     val o = if (t.startsWith("[")) JSONArray(t).optJSONObject(0) else JSONObject(t)
-    o?.optJSONObject("error")?.optString("message")?.trim()?.takeIf { it.isNotEmpty() }
+    o?.optJSONObject("error")?.optText("message")?.trim()?.takeIf { it.isNotEmpty() }
 }.getOrNull()
 
 /** Gemini por la Interactions API (v1beta). La capa gratuita de Google AI Studio basta para un diario. */
@@ -153,7 +153,7 @@ class GeminiProvider(
 
         /** Interactions API: steps[].content[] con type "text". Acepta también el formato de generateContent. */
         internal fun extractText(json: JSONObject): String? {
-            json.optString("output_text").takeIf { it.isNotBlank() }?.let { return it }
+            json.optText("output_text")?.takeIf { it.isNotBlank() }?.let { return it }
             val steps = json.optJSONArray("steps")
             if (steps != null) {
                 for (i in steps.length() - 1 downTo 0) {
@@ -161,7 +161,7 @@ class GeminiProvider(
                     val text = buildString {
                         for (j in 0 until content.length()) {
                             val block = content.optJSONObject(j) ?: continue
-                            if (block.optString("type") == "text") append(block.optString("text"))
+                            if (block.optText("type") == "text") block.optText("text")?.let(::append)
                         }
                     }
                     if (text.isNotBlank()) return text
@@ -169,7 +169,9 @@ class GeminiProvider(
             }
             val parts = json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
             if (parts != null) {
-                val text = buildString { for (j in 0 until parts.length()) append(parts.optJSONObject(j)?.optString("text").orEmpty()) }
+                val text = buildString {
+                    for (j in 0 until parts.length()) parts.optJSONObject(j)?.optText("text")?.let(::append)
+                }
                 if (text.isNotBlank()) return text
             }
             return null
@@ -222,8 +224,8 @@ class AzureOpenAIProvider(
                 throw e
             }
         }
-        if (json.optString("status") == "incomplete") {
-            val reason = json.optJSONObject("incomplete_details")?.optString("reason") ?: "desconocido"
+        if (json.optText("status") == "incomplete") {
+            val reason = json.optJSONObject("incomplete_details")?.optText("reason") ?: "desconocido"
             throw ProviderException("Azure cortó la respuesta antes de terminar ($reason).")
         }
         extractText(json) ?: throw ProviderException("Azure no devolvió texto.")
@@ -232,16 +234,16 @@ class AzureOpenAIProvider(
     companion object {
         /** Responses API: output[] con items "message" cuyo content[] trae "output_text". */
         internal fun extractText(json: JSONObject): String? {
-            json.optString("output_text").takeIf { it.isNotBlank() }?.let { return it }
+            json.optText("output_text")?.takeIf { it.isNotBlank() }?.let { return it }
             val output = json.optJSONArray("output") ?: return null
             val text = buildString {
                 for (i in 0 until output.length()) {
                     val item = output.optJSONObject(i) ?: continue
-                    if (item.optString("type") != "message") continue
+                    if (item.optText("type") != "message") continue
                     val parts = item.optJSONArray("content") ?: continue
                     for (j in 0 until parts.length()) {
                         val part = parts.optJSONObject(j) ?: continue
-                        if (part.optString("type") == "output_text") append(part.optString("text"))
+                        if (part.optText("type") == "output_text") part.optText("text")?.let(::append)
                     }
                 }
             }

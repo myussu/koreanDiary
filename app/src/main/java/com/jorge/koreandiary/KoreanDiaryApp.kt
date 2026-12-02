@@ -26,7 +26,9 @@ import com.jorge.koreandiary.settings.SecretStore
 import com.jorge.koreandiary.settings.SettingsStore
 import com.jorge.koreandiary.srs.SuggestionEngine
 import com.jorge.koreandiary.update.Updater
+import com.jorge.koreandiary.voice.LiveSession
 import com.jorge.koreandiary.sync.*
+import okhttp3.OkHttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -63,6 +65,8 @@ class AppContainer(val app: Application) : DiaryAi {
     val listen by lazy { ListenEngine(this) }
     /** Audio de las últimas escuchas y las marcadas, para volver a oírlas. */
     val listenAudio by lazy { ListenAudioStore(app) }
+    /** Cliente OkHttp único para los WebSockets de voz (Conversar y Escuchar). */
+    val liveHttpClient: OkHttpClient by lazy { LiveSession.newHttpClient() }
 
     /** Para trabajos que deben terminar aunque se cierre la pantalla (p. ej. el guardado final). */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

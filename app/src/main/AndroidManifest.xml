@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Conversación por voz y preguntas en el modo Escuchar -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Cambiar el micrófono a los audífonos Bluetooth (AudioManager.setCommunicationDevice / MODE_IN_COMMUNICATION) -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Modo Escuchar con la pantalla apagada: reproducción y micrófono en primer plano -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
@@ -66,6 +68,10 @@
             android:name=".listen.ListenService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback|microphone" />
+
+        <receiver
+            android:name=".listen.ListenActionReceiver"
+            android:exported="false" />
 
         <receiver
             android:name=".update.InstallResultReceiver"

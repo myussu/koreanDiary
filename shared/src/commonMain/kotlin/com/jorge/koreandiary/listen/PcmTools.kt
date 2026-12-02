@@ -37,7 +37,10 @@ object Wav {
                 }
             }
             if (size < 0) break
-            pos = body + size + (size and 1)
+            // Aritmética en Long: un tamaño malformado cercano a Int.MAX_VALUE no desborda a índice negativo.
+            val nextPos = body.toLong() + size.toLong() + (size and 1).toLong()
+            if (nextPos > bytes.size || nextPos <= pos) break
+            pos = nextPos.toInt()
         }
         throw IllegalArgumentException("WAV sin datos de audio.")
     }
@@ -89,8 +92,13 @@ object SilenceSplitter {
     fun atPauses(audio: PcmAudio, weights: List<Int>): List<IntRange>? {
         val parts = weights.size
         val total = audio.data.size and 1.inv()
-        if (parts <= 1 || total < 4) return listOf(0 until total)
+        if (parts <= 0) return emptyList()
+        if (parts == 1) return listOf(0 until total)
+        // Con audio minúsculo y varias partes no hay pausas: devolver null deja que split() reparta en `parts`
+        // rangos en vez de devolver 1 solo rango y romper a quien indexa por segmento.
+        if (total < 4) return null
         val frameBytes = (audio.rate * FRAME_MS / 1000) * 2
+        if (frameBytes < 2) return null
         val frames = total / frameBytes
         if (frames < parts * 2) return null
 
@@ -161,6 +169,7 @@ object SilenceSplitter {
     }
 
     private fun proportional(total: Int, weights: List<Int>): List<IntRange> {
+        if (weights.isEmpty()) return emptyList()
         val sum = weights.sumOf { it.coerceAtLeast(1) }.toDouble()
         var acc = 0.0
         val bounds = mutableListOf(0)

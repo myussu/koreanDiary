@@ -100,7 +100,7 @@ internal fun invalidJson(e: Exception): ParseException {
 }
 
 private fun JSONObject.str(key: String): String? =
-    if (isNull(key)) null else optString(key).trim().takeIf { it.isNotEmpty() && it != "null" }
+    optText(key)?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
 
 private inline fun <T> JSONArray?.mapObjects(block: (JSONObject) -> T?): List<T> {
     if (this == null) return emptyList()
@@ -167,7 +167,7 @@ object CorrectionParser {
         return CorrectionResponse(
             sentences, corrections, allUsed, improvements, notes,
             sceneElements(json.optJSONArray("escena")), sceneMood(json.opt("tono")),
-            json.optString("imagen").trim().take(600),
+            json.str("imagen")?.take(600).orEmpty(),
             sceneNew(json.optJSONArray("nuevos")),
             naturals = naturals,
         )
@@ -247,7 +247,7 @@ object ExplainParser {
  * id no está en `SceneMoods` o si no vino.
  */
 internal fun sceneMood(value: Any?): MoodReading? = when (value) {
-    is JSONObject -> SceneMoods.reading(value.optString("id"), value.optInt("n", 2))
+    is JSONObject -> value.str("id")?.let { SceneMoods.reading(it, value.optInt("n", 2)) }
     is String -> SceneMoods.reading(value, 2)
     else -> null
 }
@@ -258,7 +258,7 @@ internal fun sceneMood(value: Any?): MoodReading? = when (value) {
  */
 internal fun sceneElements(arr: JSONArray?): List<String> {
     if (arr == null) return emptyList()
-    return (0 until arr.length()).map { arr.optString(it).trim().lowercase() }
+    return (0 until arr.length()).mapNotNull { arr.optText(it)?.trim()?.lowercase() }
         .filter { SceneDictionary.element(it) != null || CustomDrawing.isCustomId(it) }
         .distinct()
 }
@@ -269,8 +269,8 @@ internal fun sceneNew(arr: JSONArray?): List<NewSceneThing> {
     val hangul = Regex("^[\\p{IsHangul}]{1,8}$")
     return (0 until arr.length()).mapNotNull { i ->
         val o = arr.optJSONObject(i) ?: return@mapNotNull null
-        val ko = o.optString("ko").trim()
-        val es = o.optString("es").trim().take(40)
+        val ko = o.str("ko") ?: return@mapNotNull null
+        val es = o.str("es")?.take(40).orEmpty()
         if (!hangul.matches(ko) || SceneDictionary.detect(ko).isNotEmpty()) null else NewSceneThing(ko, es.ifEmpty { ko })
     }.distinctBy { it.ko }.take(2)
 }
@@ -294,7 +294,7 @@ object HowToSayParser {
 
     private fun phrase(o: JSONObject?): HowToSayResponse.Phrase? {
         val text = o?.str("k") ?: return null
-        val grammar = o.optJSONArray("g")?.let { arr -> (0 until arr.length()).map { arr.optString(it).trim() } }
+        val grammar = o.optJSONArray("g")?.let { arr -> (0 until arr.length()).mapNotNull { arr.optText(it)?.trim() } }
             ?.filter { it.isNotEmpty() && it != "null" } ?: emptyList()
         return HowToSayResponse.Phrase(text, grammar)
     }
@@ -313,7 +313,7 @@ object SceneSuggestionsParser {
         }
         val arr = json.optJSONArray("items") ?: return emptyList()
         return (0 until arr.length())
-            .map { arr.optString(it).trim() }
+            .mapNotNull { arr.optText(it)?.trim() }
             .filter { it in allowed }
             .distinct()
             .take(max)
@@ -359,7 +359,7 @@ object WorkbookParser {
 
     /** El significado en inglés de [Prompts.wordEnglish]; vacío si no vino. */
     fun wordEnglish(raw: String): String =
-        runCatching { JSONObject(extractJsonObject(raw)).optString("en").trim() }.getOrDefault("")
+        runCatching { JSONObject(extractJsonObject(raw)).str("en").orEmpty() }.getOrDefault("")
 
     fun parseReview(raw: String): WorkbookReview {
         val json = parseObject(raw)
@@ -443,8 +443,8 @@ object ImportParser {
                 appliesTo = appliesTo.ifEmpty { GrammarTxtParser.appliesTo(pattern) },
                 meaning = o.str("significado"),
                 example = o.str("ejemplo"),
-                tags = o.optJSONArray("etiquetas")?.let { arr -> (0 until arr.length()).map { arr.optString(it) } }
-                    ?.filter { it.isNotBlank() } ?: emptyList(),
+                tags = o.optJSONArray("etiquetas")?.let { arr -> (0 until arr.length()).mapNotNull { arr.optText(it)?.trim() } }
+                    ?.filter { it.isNotEmpty() && it != "null" } ?: emptyList(),
             )
         }
         if (words.isEmpty() && grammar.isEmpty()) throw ParseException("No se encontraron palabras ni gramática.")

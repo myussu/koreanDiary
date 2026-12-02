@@ -346,7 +346,7 @@ class ListenEngine(private val c: AppContainer) {
         val s = c.settings.state.value
         val system = ListenPrompts.liveSystem(s.profile, s.level, s.standardLevel, script, targets, s.voiceCorrection)
         val vocabulary = (targets.map { it.label } + scriptWords(script)).distinct()
-        val live = LiveSession(key, scope) { handle, fallback ->
+        val live = LiveSession(key, scope, webSocketFactory = c.liveHttpClient) { handle, fallback ->
             LiveConfig(
                 model = s.voiceModel, voice = s.voiceName, systemInstruction = system,
                 turnMode = s.voiceTurnMode, silenceMs = s.voiceSilenceMs,

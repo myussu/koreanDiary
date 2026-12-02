@@ -93,6 +93,7 @@ import java.io.File
 fun WorkbookListScreen(container: AppContainer, onBack: () -> Unit, onOpen: (Long) -> Unit) {
     val sessions by container.workbook.sessions.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    var creating by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { container.workbook.refresh() }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).verticalScroll(rememberScrollState())) {
@@ -108,7 +109,18 @@ fun WorkbookListScreen(container: AppContainer, onBack: () -> Unit, onOpen: (Lon
             modifier = Modifier.padding(vertical = 8.dp),
         )
         AppButton(
-            onClick = { scope.launch { onOpen(container.workbook.create().id) } },
+            onClick = {
+                if (creating) return@AppButton
+                creating = true
+                scope.launch {
+                    try {
+                        onOpen(container.workbook.create().id)
+                    } finally {
+                        creating = false
+                    }
+                }
+            },
+            enabled = !creating,
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Nueva página") }
         sessions.forEach { s ->
@@ -137,7 +149,12 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
     var pendingStage by rememberSaveable { mutableStateOf(WorkbookStage.HINTS) }
     var confirmDelete by remember { mutableStateOf(false) }
 
-    LaunchedEffect(vm) { vm.shareIntents.collect { context.startActivity(it) } }
+    LaunchedEffect(vm) {
+        vm.shareIntents.collect {
+            runCatching { context.startActivity(it) }
+                .onFailure { vm.showMessage("No se encontró ninguna app para compartir.") }
+        }
+    }
 
     val captureUri = remember(sessionId) {
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", container.workbook.captureFile(sessionId))
@@ -150,11 +167,13 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
     }
     fun takePhoto(stage: WorkbookStage) {
         pendingStage = stage
-        camera.launch(captureUri)
+        runCatching { camera.launch(captureUri) }
+            .onFailure { vm.showMessage("No se pudo abrir la cámara en este dispositivo.") }
     }
     fun pickPhoto(stage: WorkbookStage) {
         pendingStage = stage
-        gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        runCatching { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            .onFailure { vm.showMessage("No se pudo abrir la galería en este dispositivo.") }
     }
     val ankiPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         vm.onAnkiPermission(granted)
@@ -272,8 +291,12 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
         }
         if (state.awaitingPaste != null) {
             AppOutlinedButton(onClick = {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let(vm::submitPaste)
+                val text = runCatching {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+                }.getOrNull()
+                if (text.isNullOrBlank()) vm.showMessage("El portapapeles está vacío.")
+                else vm.submitPaste(text)
             }) { Text("Pegar respuesta del chat") }
         }
 

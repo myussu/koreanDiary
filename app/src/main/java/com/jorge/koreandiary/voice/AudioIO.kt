@@ -7,6 +7,7 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
 import android.media.audiofx.NoiseSuppressor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Micrófono a 16 kHz, mono, PCM de 16 bits (lo que pide la Live API), en trozos de 40 ms.
@@ -25,59 +27,75 @@ class Microphone(
     private val onLost: () -> Unit = {},
     private val onChunk: (ByteArray, Int) -> Unit,
 ) {
+    private val lock = Any()
     private var record: AudioRecord? = null
     private var job: Job? = null
-    private val effects = mutableListOf<android.media.audiofx.AudioEffect>()
+    @Volatile private var stopped = false
 
     /** Llamar solo con el permiso RECORD_AUDIO concedido. */
     @SuppressLint("MissingPermission")
     fun start(scope: CoroutineScope) {
-        if (job != null) return
-        val minBuffer = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val r = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            maxOf(minBuffer, CHUNK_BYTES * 4),
-        )
-        if (r.state != AudioRecord.STATE_INITIALIZED) {
-            r.release()
-            throw IllegalStateException("No se pudo abrir el micrófono.")
-        }
-        if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(r.audioSessionId)?.let { it.setEnabled(true); effects += it }
-        if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(r.audioSessionId)?.let { it.setEnabled(true); effects += it }
-        record = r
-        r.startRecording()
-        job = scope.launch(Dispatchers.IO) {
-            val buffer = ByteArray(CHUNK_BYTES)
-            while (isActive) {
-                val n = r.read(buffer, 0, buffer.size)
-                when {
-                    n > 0 -> onChunk(buffer, n)
-                    // Un error (p. ej. el sistema reinició el audio) vuelve al instante una y otra vez:
-                    // sin cortar aquí, este ciclo dejaba un núcleo del procesador al máximo hasta el
-                    // final de la sesión.
-                    n < 0 -> {
-                        if (isActive) onLost()
-                        break
+        synchronized(lock) {
+            if (job != null) return
+            stopped = false
+            val minBuffer = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            val r = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuffer, CHUNK_BYTES * 4),
+            )
+            if (r.state != AudioRecord.STATE_INITIALIZED) {
+                r.release()
+                throw IllegalStateException("No se pudo abrir el micrófono.")
+            }
+            val effects = mutableListOf<AudioEffect>()
+            if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(r.audioSessionId)?.let { it.setEnabled(true); effects += it }
+            if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(r.audioSessionId)?.let { it.setEnabled(true); effects += it }
+            record = r
+            r.startRecording()
+            job = scope.launch(Dispatchers.IO) {
+                val buffer = ByteArray(CHUNK_BYTES)
+                while (!stopped && isActive) {
+                    val n = r.read(buffer, 0, buffer.size)
+                    when {
+                        n > 0 -> onChunk(buffer, n)
+                        // Un error (p. ej. el sistema reinició el audio) vuelve al instante una y otra vez:
+                        // sin cortar aquí, este ciclo dejaba un núcleo del procesador al máximo hasta el
+                        // final de la sesión.
+                        n < 0 -> {
+                            if (!stopped && isActive) onLost()
+                            break
+                        }
+                        else -> delay(10)
                     }
-                    else -> delay(10)
+                }
+            }.also { reader ->
+                // AudioRecord y los AudioEffect se liberan cuando el ciclo de lectura ya terminó (como Speaker):
+                // liberarlos desde Main mientras IO sigue dentro de `r.read(...)` podía provocar un crash nativo.
+                reader.invokeOnCompletion {
+                    runCatching { r.stop() }
+                    runCatching { r.release() }
+                    effects.forEach { runCatching { it.release() } }
                 }
             }
         }
     }
 
     fun stop() {
-        job?.cancel()
-        job = null
-        record?.let {
-            runCatching { it.stop() }
-            it.release()
+        val currentRecord: AudioRecord?
+        val currentJob: Job?
+        synchronized(lock) {
+            stopped = true
+            currentRecord = record
+            record = null
+            currentJob = job
+            job = null
         }
-        record = null
-        effects.forEach { runCatching { it.release() } }
-        effects.clear()
+        // `stop()` desbloquea un `read()` en curso; `invokeOnCompletion` hace `release()` al salir del ciclo.
+        runCatching { currentRecord?.stop() }
+        currentJob?.cancel()
     }
 
     companion object {
@@ -89,6 +107,11 @@ class Microphone(
 
 /** Parlante a 24 kHz (lo que devuelve la Live API). Se puede vaciar al instante si interrumpes a la IA. */
 class Speaker(scope: CoroutineScope) {
+    private sealed interface Op {
+        class Chunk(val gen: Int, val pcm: ByteArray) : Op
+        class Flush(val gen: Int) : Op
+    }
+
     private val track: AudioTrack = AudioTrack.Builder()
         .setAudioAttributes(
             AudioAttributes.Builder()
@@ -107,69 +130,111 @@ class Speaker(scope: CoroutineScope) {
         .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT), RATE))
         .build()
 
-    private val queue = Channel<ByteArray>(Channel.UNLIMITED)
-    @Volatile private var framesWritten = 0L
-    @Volatile private var generation = 0
-
+    private val queue = Channel<Op>(Channel.UNLIMITED)
+    /** Protege estado de [track] y [framesWritten] sin mantenerse tomado durante el `track.write(...)` bloqueante. */
+    private val trackLock = Any()
+    private var framesWritten = 0L
+    private val generation = AtomicInteger(0)
     @Volatile private var released = false
 
     private val job = scope.launch(Dispatchers.IO) {
-        track.play()
-        for (chunk in queue) {
+        synchronized(trackLock) { if (!released) runCatching { track.play() } }
+        for (op in queue) {
             if (released) break
-            val gen = generation
-            var offset = 0
-            while (!released && offset < chunk.size && gen == generation) {
-                val n = track.write(chunk, offset, chunk.size - offset)
-                if (n <= 0) break
-                offset += n
+            when (op) {
+                is Op.Flush -> {
+                    // Se reanuda y resetea el contador solo cuando ya salió cualquier `write` de la generación previa,
+                    // manteniendo `framesWritten` alineado con `playbackHeadPosition`.
+                    synchronized(trackLock) {
+                        if (!released && op.gen == generation.get()) {
+                            runCatching {
+                                track.pause()
+                                track.flush()
+                                framesWritten = 0L
+                                track.play()
+                            }
+                        }
+                    }
+                }
+                is Op.Chunk -> {
+                    val gen = op.gen
+                    if (gen != generation.get()) continue
+                    var offset = 0
+                    while (!released && offset < op.pcm.size && gen == generation.get()) {
+                        val n = track.write(op.pcm, offset, op.pcm.size - offset)
+                        if (n <= 0) break
+                        offset += n
+                    }
+                    if (offset > 0) {
+                        synchronized(trackLock) {
+                            if (!released && gen == generation.get()) framesWritten += offset / 2
+                        }
+                    }
+                }
             }
-            if (gen == generation) framesWritten += offset / 2
         }
     }.also { writer ->
         // El AudioTrack se libera cuando este ciclo ya terminó, nunca mientras escribe: liberarlo desde
         // otro hilo a mitad de un `write` podía cerrar la app al pulsar «Terminar» con la IA hablando.
         // Corre también si el ciclo se cancela antes de empezar o si se cancela su alcance.
         writer.invokeOnCompletion {
-            runCatching { track.stop() }
-            runCatching { track.release() }
+            synchronized(trackLock) {
+                released = true
+                runCatching { track.stop() }
+                runCatching { track.release() }
+            }
         }
     }
 
     fun play(pcm: ByteArray) {
-        queue.trySend(pcm)
+        if (released) return
+        queue.trySend(Op.Chunk(generation.get(), pcm))
     }
 
     /** Corta lo que la IA estaba diciendo (la interrumpiste o empezaste a hablar). */
     fun flush() {
-        generation++
-        while (queue.tryReceive().isSuccess) Unit
-        runCatching {
-            track.pause()
-            track.flush()
-            framesWritten = 0
-            track.play()
+        if (released) return
+        val gen = generation.incrementAndGet()
+        while (queue.tryReceive().isSuccess) {}
+        // Pausa y vacía de inmediato para desbloquear un `write` en curso; el escritor reanuda y resetea `framesWritten`.
+        synchronized(trackLock) {
+            if (!released) {
+                runCatching {
+                    track.pause()
+                    track.flush()
+                    framesWritten = 0L
+                }
+            }
         }
+        queue.trySend(Op.Flush(gen))
     }
 
     /** Milisegundos de audio que faltan por sonar: > 0 mientras la IA habla. */
-    fun pendingMs(): Long {
+    fun pendingMs(): Long = synchronized(trackLock) {
+        if (released) return 0L
         val played = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
         val queued = (framesWritten - played).coerceAtLeast(0)
-        return queued * 1000 / RATE
+        queued * 1000 / RATE
     }
 
     fun release() {
-        released = true
-        generation++
-        while (queue.tryReceive().isSuccess) Unit
-        queue.close()
-        // Corta lo que suena y saca al ciclo de un `write` que esté esperando sitio; el ciclo termina
-        // solo y entonces se libera el AudioTrack (ver `job`).
-        runCatching {
-            track.pause()
-            track.flush()
+        val wasReleased = synchronized(trackLock) {
+            val prev = released
+            released = true
+            generation.incrementAndGet()
+            // Corta lo que suena y saca al ciclo de un `write` que esté esperando sitio; el ciclo termina
+            // solo y entonces se libera el AudioTrack (ver `job`).
+            if (!prev) {
+                runCatching {
+                    track.pause()
+                    track.flush()
+                }
+            }
+            prev
         }
+        if (wasReleased) return
+        while (queue.tryReceive().isSuccess) {}
+        queue.close()
         job.cancel()
     }
 

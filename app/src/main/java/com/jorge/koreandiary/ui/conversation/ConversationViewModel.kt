@@ -374,7 +374,7 @@ class ConversationViewModel(private val c: AppContainer) : ViewModel() {
             _state.update { it.copy(message = "No se pudo abrir el audio del celular: ${e.message}") }
             return
         }
-        val live = LiveSession(key, viewModelScope) { handle, fallback ->
+        val live = LiveSession(key, viewModelScope, webSocketFactory = c.liveHttpClient) { handle, fallback ->
             LiveConfig(
                 model = s.voiceModel, voice = s.voiceName, systemInstruction = system,
                 turnMode = s.voiceTurnMode, silenceMs = s.voiceSilenceMs,

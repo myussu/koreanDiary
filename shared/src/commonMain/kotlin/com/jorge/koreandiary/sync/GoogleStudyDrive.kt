@@ -1,5 +1,6 @@
 package com.jorge.koreandiary.sync
 
+import com.jorge.koreandiary.ai.optText
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -53,7 +54,7 @@ class GoogleStudyDrive internal constructor(private val accessToken: String, pri
 
     override fun user(): DriveUser {
         val u = json("/about?fields=user(permissionId,emailAddress)").getJSONObject("user")
-        return DriveUser(u.getString("permissionId"), u.optString("emailAddress"))
+        return DriveUser(u.getString("permissionId"), u.optText("emailAddress").orEmpty())
     }
     override fun startCursor() = json("/changes/startPageToken").getString("startPageToken")
 
@@ -62,17 +63,24 @@ class GoogleStudyDrive internal constructor(private val accessToken: String, pri
         val pageParam = page?.let { "&pageToken=" + param(it) }.orEmpty()
         val data = json("/files?spaces=appDataFolder&q=$query&pageSize=100&fields=nextPageToken,files(id,name)$pageParam")
         val rows = data.getJSONArray("files")
-        val ids = (0 until rows.length()).map { rows.getJSONObject(it) }.filter { it.getString("name").startsWith(PREFIX) }.map { it.getString("id") }
-        return DrivePage(ids, data.optString("nextPageToken").ifBlank { null })
+        val ids = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+            .filter { it.optText("name")?.startsWith(PREFIX) == true }
+            .mapNotNull { it.optText("id") }
+        return DrivePage(ids, data.optText("nextPageToken")?.takeIf { it.isNotBlank() })
     }
 
     override fun changes(cursor: String): DrivePage {
         val data = json("/changes?spaces=appDataFolder&includeRemoved=false&pageSize=100&pageToken=" + param(cursor) +
             "&fields=nextPageToken,newStartPageToken,changes(removed,file(id,name,trashed))")
         val rows = data.getJSONArray("changes")
-        val ids = (0 until rows.length()).mapNotNull { rows.getJSONObject(it).optJSONObject("file") }
-            .filter { !it.optBoolean("trashed") && it.optString("name").startsWith(PREFIX) }.map { it.getString("id") }
-        return DrivePage(ids, data.optString("nextPageToken").ifBlank { null }, data.optString("newStartPageToken").ifBlank { null })
+        val ids = (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.optJSONObject("file") }
+            .filter { !it.optBoolean("trashed") && it.optText("name")?.startsWith(PREFIX) == true }
+            .mapNotNull { it.optText("id") }
+        return DrivePage(
+            ids,
+            data.optText("nextPageToken")?.takeIf { it.isNotBlank() },
+            data.optText("newStartPageToken")?.takeIf { it.isNotBlank() },
+        )
     }
 
     override fun read(id: String): List<StudyEdit> {

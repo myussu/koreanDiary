@@ -1,5 +1,6 @@
 package com.jorge.koreandiary.voice
 
+import com.jorge.koreandiary.ai.optText
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
@@ -232,36 +233,38 @@ object LiveProtocol {
         val events = mutableListOf<LiveEvent>()
         if (o.has("setupComplete")) events += LiveEvent.SetupComplete
         o.optJSONObject("serverContent")?.let { sc ->
-            sc.optJSONObject("inputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let {
+            sc.optJSONObject("inputTranscription")?.optText("text")?.let {
                 events += LiveEvent.InputText(it)
             }
             val parts = sc.optJSONObject("modelTurn")?.optJSONArray("parts")
             if (parts != null) {
                 for (i in 0 until parts.length()) {
                     val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
-                    val mime = inline.optString("mimeType")
+                    val mime = inline.optText("mimeType").orEmpty()
                     if (mime.isNotEmpty() && !mime.startsWith("audio/")) continue
-                    val data = inline.optString("data")
-                    if (data.isEmpty()) continue
+                    val data = inline.optText("data") ?: continue
                     runCatching { Base64.getDecoder().decode(data) }.getOrNull()?.let { events += LiveEvent.Audio(it) }
                 }
             }
-            sc.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let {
+            sc.optJSONObject("outputTranscription")?.optText("text")?.let {
                 events += LiveEvent.OutputText(it)
             }
             if (sc.optBoolean("interrupted")) events += LiveEvent.Interrupted
             if (sc.optBoolean("turnComplete")) events += LiveEvent.TurnComplete
         }
         o.optJSONObject("sessionResumptionUpdate")?.let { u ->
-            val handle = u.optString("newHandle")
-            if (u.optBoolean("resumable") && handle.isNotEmpty()) events += LiveEvent.ResumeHandle(handle)
+            val handle = u.optText("newHandle")
+            if (u.optBoolean("resumable") && handle != null) events += LiveEvent.ResumeHandle(handle)
         }
         o.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.let { calls ->
             for (i in 0 until calls.length()) {
                 val call = calls.optJSONObject(i) ?: continue
                 val args = call.optJSONObject("args")
-                val map = args?.keys()?.asSequence()?.associateWith { args.optString(it) }.orEmpty()
-                events += LiveEvent.ToolCall(call.optString("id"), call.optString("name"), map)
+                val map = args?.keys()?.asSequence()
+                    ?.mapNotNull { k -> args.optText(k)?.let { v -> k to v } }
+                    ?.toMap()
+                    .orEmpty()
+                events += LiveEvent.ToolCall(call.optText("id").orEmpty(), call.optText("name").orEmpty(), map)
             }
         }
         if (o.has("goAway")) events += LiveEvent.GoAway(durationMs(o.optJSONObject("goAway")?.opt("timeLeft")))

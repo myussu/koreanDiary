@@ -33,25 +33,29 @@ object SentenceBreakdown {
 
     fun of(dictionary: KoreanDictionary, sentence: String, analyzer: SentenceAnalyzer?): Result {
         val morphs = analyzer?.let { runCatching { it.analyze(sentence) }.getOrNull() }
-        val words = if (analyzer != null && morphs != null) {
-            SentenceLemmas.words(analyzer, dictionary, sentence).map { w ->
-                val head = w.pieces.firstOrNull { !it.tag.startsWith("S") }?.tag
-                Word(w.text, w.lemma, w.lemma?.let { gloss(dictionary, it, head) }, grammar(w.pieces))
-            }
+        // Reutilizar `morphs` evita una segunda llamada a analyze() y captura cierres de Kiwi a mitad de camino.
+        val analyzedWords = if (analyzer != null && morphs != null) {
+            runCatching {
+                SentenceLemmas.words(analyzer, dictionary, sentence, morphs).map { w ->
+                    val head = w.pieces.firstOrNull { !it.tag.startsWith("S") }?.tag
+                    Word(w.text, w.lemma, w.lemma?.let { gloss(dictionary, it, head) }, grammar(w.pieces))
+                }
+            }.getOrNull()
         } else {
-            WORD.findAll(sentence).mapNotNull { m ->
-                val text = m.value.replace(EDGE, "")
-                if (text.isEmpty()) return@mapNotNull null
-                val lemma = dictionary.baseForms(text).firstOrNull()?.form
-                Word(text, lemma, lemma?.let { gloss(dictionary, it) }, emptyList())
-            }.toList()
+            null
         }
+        val words = analyzedWords ?: WORD.findAll(sentence).mapNotNull { m ->
+            val text = m.value.replace(EDGE, "")
+            if (text.isEmpty()) return@mapNotNull null
+            val lemma = dictionary.baseForms(text).firstOrNull()?.form
+            Word(text, lemma, lemma?.let { gloss(dictionary, it) }, emptyList())
+        }.toList()
         return Result(
             sentence = sentence,
-            sound = Pronunciation.of(sentence, morphs, dictionary),
+            sound = Pronunciation.of(sentence, if (analyzedWords != null) morphs else null, dictionary),
             words = words,
             idioms = idioms(dictionary, words.mapNotNull { it.lemma }),
-            analyzed = morphs != null,
+            analyzed = analyzedWords != null,
         )
     }
 

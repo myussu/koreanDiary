@@ -77,4 +77,25 @@ class KiwiModelTest {
             KiwiModel.url(),
         )
     }
+
+    @Test
+    fun extractDetieneInmediatamenteAlCancelar() {
+        val files = KiwiModel.FILES.associateWith { ByteArray(1024) { 1 } }
+        val dir = Files.createTempDirectory("kiwi-cancel").toFile()
+        var checks = 0
+        try {
+            var cancelled = false
+            try {
+                KiwiModel.extract(ByteArrayInputStream(tgz(files)), dir) {
+                    if (++checks >= 3) throw kotlinx.coroutines.CancellationException("cancelado")
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                cancelled = true
+            }
+            assertTrue("Debe interrumpir la extracción al cancelarse", cancelled)
+            assertTrue(dir.list().orEmpty().size < KiwiModel.FILES.size)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

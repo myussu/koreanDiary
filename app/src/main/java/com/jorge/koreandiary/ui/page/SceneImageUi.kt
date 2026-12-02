@@ -72,7 +72,11 @@ fun SceneImageDialog(images: SceneImages, pageId: Long, vm: PageViewModel, onDis
                 AppOutlinedButton(onClick = { sharePrompt(context, vm.sceneImageChatPrompt()) }) { Text("Copiar prompt para Gemini") }
                 AppOutlinedButton(onClick = {
                     images.dismiss(pageId)
-                    pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    runCatching {
+                        pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }.onFailure {
+                        vm.showMessage("No se pudo abrir la galería en este dispositivo.")
+                    }
                 }) { Text("Elegir imagen") }
                 if (hasImage) AppTextButton(onClick = vm::removeSceneImage) { Text("Quitar imagen") }
             }
@@ -83,10 +87,12 @@ fun SceneImageDialog(images: SceneImages, pageId: Long, vm: PageViewModel, onDis
 
 /** Copia el prompt y abre el menú de compartir, para elegir la app de Gemini directo. */
 private fun sharePrompt(context: Context, text: String) {
-    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-        .setPrimaryClip(ClipData.newPlainText("Prompt de la escena", text))
-    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
-    context.startActivity(Intent.createChooser(send, "Pegar en Gemini"))
+    runCatching {
+        (context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+            ?.setPrimaryClip(ClipData.newPlainText("Prompt de la escena", text))
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        context.startActivity(Intent.createChooser(send, "Pegar en Gemini"))
+    }
 }
 
 /** «Pintar en mi servidor» (también para pintarla otra vez). */
