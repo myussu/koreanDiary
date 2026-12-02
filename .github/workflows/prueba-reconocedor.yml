@@ -61,6 +61,7 @@ jobs:
       - name: Publicar release "prueba-reconocedor"
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
           TAG="prueba-reconocedor"
@@ -70,4 +71,5 @@ jobs:
             gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES"
           fi
           gh release upload "$TAG" prueba-reconocedor.exe --clobber
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true --silent || true
           gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --prerelease

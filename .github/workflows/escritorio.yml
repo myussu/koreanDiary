@@ -111,6 +111,7 @@ jobs:
       - name: Publicar release "escritorio"
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
           TAG="escritorio"
@@ -123,4 +124,5 @@ jobs:
           screens=(tests/desktopApp/build/screens/*.png tests/screens/*.png)
           gh release upload "$TAG" release/KoreanDiary-windows.zip "${screens[@]}" --clobber
           gh release upload "$TAG" release/version.json --clobber
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true --silent || true
           gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --prerelease

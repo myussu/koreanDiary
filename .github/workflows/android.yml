@@ -122,6 +122,7 @@ jobs:
       - name: Agregar esquemas nuevos a la rama del PR
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
           cd new-schemas-stage
@@ -148,6 +149,7 @@ jobs:
       - name: Publicar release "latest"
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
           # version.json: lo lee el actualizador de la app para saber si hay algo nuevo.
@@ -170,4 +172,5 @@ jobs:
           # Primero el APK, después version.json: nunca apunta a un APK que todavía no se terminó de subir.
           gh release upload "$TAG" koreandiary.apk --clobber
           gh release upload "$TAG" version.json --clobber
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true --silent || true
           gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --prerelease
