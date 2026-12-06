@@ -93,3 +93,7 @@ internal fun readTextFile(file: File): String {
 internal fun rememberCopyText(): (String) -> Boolean = { text ->
     runCatching { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null) }.isSuccess
 }
+
+/** En Windows AnkiConnect no requiere permiso del sistema operativo. */
+@Composable
+internal fun rememberAnkiPermissionRequester(onResult: (Boolean) -> Unit): () -> Unit = { onResult(true) }

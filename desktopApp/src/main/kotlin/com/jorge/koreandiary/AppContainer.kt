@@ -1,11 +1,13 @@
 package com.jorge.koreandiary
 
 import com.jorge.koreandiary.ai.WorkbookParser
+import com.jorge.koreandiary.anki.AnkiStudyBridge
 import com.jorge.koreandiary.data.*
 import com.jorge.koreandiary.data.db.*
 import com.jorge.koreandiary.data.standard.StandardCatalog
 import com.jorge.koreandiary.desktop.DesktopPaths
 import com.jorge.koreandiary.desktop.WindowsDriveAuthorization
+import com.jorge.koreandiary.desktop.anki.DesktopAnkiBridge
 import com.jorge.koreandiary.sync.*
 import com.jorge.koreandiary.dictionary.KoreanDictionary
 import com.jorge.koreandiary.ink.HandwritingRecognizer
@@ -50,12 +52,26 @@ class AppContainer(val database: AppDatabase) : DiaryAi {
         factoryFiles = { lines("dibujos/index.txt") }, readFactory = { lines("dibujos/$it").joinToString("\n") })
     val workbook = ImportedLessons(File(DesktopPaths.files, "workbook"))
     val driveAuth = WindowsDriveAuthorization(secrets)
+    @Volatile private var requestDriveSync: () -> Unit = {}
+    private val desktopAnki = DesktopAnkiBridge(
+        File(DesktopPaths.dataDir, "anki-status.json"),
+        dictionary,
+        catalog,
+        kiwi,
+        onSnapshotChanged = { requestDriveSync() },
+    )
+    val anki: AnkiStudyBridge = desktopAnki
     val driveSync = StudySync(database, File(DesktopPaths.dataDir, "drive-link.json"), "desktop", driveAuth, services,
         { settings.state.value.let { StudyLevels(it.level, it.grammarLevels, it.vocabTest) } },
-        { levels -> settings.update { it.copy(level = levels.level, grammarLevels = levels.grammar, vocabTest = levels.vocabTest) } })
+        { levels -> settings.update { it.copy(level = levels.level, grammarLevels = levels.grammar, vocabTest = levels.vocabTest) } },
+        ankiStatus = { desktopAnki.encodedForSync() })
     /** «Suena como»: la palabra del diccionario que se escribió como suena (para «Por revisar»). */
     val soundAlike by lazy { SoundAlike(dictionary) }
     init {
+        requestDriveSync = driveSync::request
+        services.launch {
+            driveSync.ankiStatus.collect { desktopAnki.absorbSynced(it) }
+        }
         services.launch {
             settings.state.map { Triple(it.level, it.grammarLevels, it.vocabTest) }.distinctUntilChanged().drop(1).collect { driveSync.request() }
         }

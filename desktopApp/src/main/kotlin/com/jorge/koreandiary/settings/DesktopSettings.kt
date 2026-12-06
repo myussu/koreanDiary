@@ -48,6 +48,7 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
         liveScene = json.optBoolean("liveScene", true), penWidth = json.optString("penWidth", defaults.penWidth),
         penPressure = json.optBoolean("penPressure", true), showMascot = json.optBoolean("showMascot", true),
         vocabTest = json.optString("vocabTest"),
+        ankiWordDeck = json.optString("ankiWordDeck"), ankiSentenceDeck = json.optString("ankiSentenceDeck"),
     ))
     val state = _state.asStateFlow()
 
@@ -64,6 +65,7 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
             .put("claudeTextModel", s.claudeTextModel).put("claudeEffort", s.claudeEffort).put("claudeDailyLimit", s.claudeDailyLimit)
             .put("penWidth", s.penWidth).put("penPressure", s.penPressure).put("showMascot", s.showMascot)
             .put("vocabTest", s.vocabTest)
+            .put("ankiWordDeck", s.ankiWordDeck).put("ankiSentenceDeck", s.ankiSentenceDeck)
         saveJson(file, next)
         json = next
         _state.value = s

@@ -73,6 +73,72 @@ class AnkiDroid(private val context: Context) {
         return uri.lastPathSegment?.toLongOrNull()
     }
 
+    /** Mazos propios bajo `Coreano` (sin Evita ni `::Sentences`): id → nombre completo. */
+    fun ownKoreanVocabDecks(): Map<Long, String> {
+        val out = LinkedHashMap<Long, String>()
+        context.contentResolver.query(DECKS, arrayOf(DECK_ID, DECK_NAME), null, null, null)?.use { c ->
+            val id = c.getColumnIndexOrThrow(DECK_ID)
+            val n = c.getColumnIndexOrThrow(DECK_NAME)
+            while (c.moveToNext()) {
+                val name = c.getString(n).orEmpty()
+                if (AnkiDecks.isOwnVocabDeck(name)) out[c.getLong(id)] = name
+            }
+        }
+        return out
+    }
+
+    /**
+     * Lee notas de `Maru Korean` cuyos mazos estén dentro de [ownDecks] (`Coreano::*` sin Evita).
+     * AnkiDroid no expone intervalos por ContentProvider, así que estas notas entran con etapa `NEW`
+     * y al combinarse con la foto sincronizada de PC prevalece la etapa real de AnkiConnect.
+     */
+    fun readOwnMaruWords(ownDecks: Map<Long, String>): Pair<Map<String, AnkiCardInfo>, List<AnkiImportWord>> {
+        if (ownDecks.isEmpty()) return emptyMap<String, AnkiCardInfo>() to emptyList()
+        val type = noteType(MaruCards.WORD_MODEL) ?: return emptyMap<String, AnkiCardInfo>() to emptyList()
+        val wordIdx = type.fields.indexOf("Word").takeIf { it >= 0 } ?: 0
+        val meaningEsIdx = type.fields.indexOf("MeaningEs")
+        val meaningIdx = type.fields.indexOf("Meaning")
+        val posIdx = type.fields.indexOf("POS")
+        val levelIdx = type.fields.indexOf("Level")
+
+        val cards = LinkedHashMap<String, AnkiCardInfo>()
+        val imports = LinkedHashMap<String, AnkiImportWord>()
+        context.contentResolver.query(NOTES_V2, arrayOf(ID, FLDS), "mid=${type.id}", null, null)?.use { c ->
+            val idCol = c.getColumnIndexOrThrow(ID)
+            val fldsCol = c.getColumnIndexOrThrow(FLDS)
+            while (c.moveToNext()) {
+                val noteId = c.getLong(idCol)
+                val deckName = firstCardDeck(noteId, ownDecks) ?: continue
+                val fields = c.getString(fldsCol).orEmpty().split(SEPARATOR)
+                val word = AnkiDecks.cleanWord(fields.getOrNull(wordIdx))
+                if (word.isEmpty() || !word.any { it in '가'..'힣' }) continue
+                val shortDeck = AnkiDecks.shortSubdeck(deckName)
+                val meaningEs = if (meaningEsIdx >= 0) AnkiDecks.cleanWord(fields.getOrNull(meaningEsIdx)) else ""
+                val meaningEn = if (meaningIdx >= 0) AnkiDecks.cleanWord(fields.getOrNull(meaningIdx)) else ""
+                val meaning = meaningEs.ifEmpty { meaningEn }.takeIf { it.isNotEmpty() }
+                val pos = AnkiDecks.mapPos(if (posIdx >= 0) AnkiDecks.cleanWord(fields.getOrNull(posIdx)) else null)
+                val level = (if (levelIdx >= 0) AnkiDecks.cleanWord(fields.getOrNull(levelIdx)) else "").ifEmpty { "desconocido" }
+                cards.putIfAbsent(word, AnkiCardInfo(word, shortDeck, AnkiStage.NEW))
+                imports.putIfAbsent(word, AnkiImportWord(word, pos, meaning, level, shortDeck, AnkiStage.NEW))
+            }
+        }
+        return cards to imports.values.toList()
+    }
+
+    private fun firstCardDeck(noteId: Long, ownDecks: Map<Long, String>): String? {
+        val uri = Uri.withAppendedPath(Uri.withAppendedPath(NOTES, noteId.toString()), "cards")
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(DECK_ID), null, null, null)?.use { c ->
+                val col = c.getColumnIndexOrThrow(DECK_ID)
+                while (c.moveToNext()) {
+                    val name = ownDecks[c.getLong(col)]
+                    if (name != null) return@use name
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
     /**
      * De [keys] (primeros campos, como se escriben en la nota), los que ya tiene alguna nota de [type]: se busca
      * por la suma del primer campo, como `findDuplicateNotes` de la API, y se confirma el texto.

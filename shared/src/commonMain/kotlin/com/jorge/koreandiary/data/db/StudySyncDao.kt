@@ -18,6 +18,7 @@ data class PageSelection(val id: Long, val syncId: String, val date: String, val
 interface StudySyncDao {
     @Query("SELECT * FROM study_changes") suspend fun all(): List<StudyChange>
     @Query("SELECT * FROM study_changes WHERE `key` = :key") suspend fun record(key: String): StudyChange?
+    @Query("SELECT body FROM study_changes WHERE `key` = :key") fun observeRecord(key: String): Flow<String?>
     @Upsert suspend fun save(changes: List<StudyChange>)
     @Query("SELECT * FROM study_changes WHERE pending = 1 ORDER BY `key` LIMIT 250") suspend fun outgoing(): List<StudyChange>
     @Query("UPDATE study_changes SET pending = 0 WHERE `key` = :key AND revision = :revision AND writer = :writer")

@@ -2,6 +2,7 @@ package com.jorge.koreandiary.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jorge.koreandiary.AppContainer
+import com.jorge.koreandiary.data.ItemRef
 import com.jorge.koreandiary.data.db.ItemType
 import com.jorge.koreandiary.mascot.MascotBrain
 import com.jorge.koreandiary.progress.HeatDay
@@ -48,7 +50,12 @@ private val shortDate = DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageT
  * «Resumen», debajo de «Tu nivel» (antes era la pantalla Progreso). Se compila en el celular y en la PC.
  */
 @Composable
-fun ProgressSummary(container: AppContainer) {
+fun ProgressSummary(
+    container: AppContainer,
+    totalWords: Int = 0,
+    totalGrammar: Int = 0,
+    onOpenItem: ((ItemRef) -> Unit)? = null,
+) {
     val days by container.diary.pagesPerDay.collectAsStateWithLifecycle(emptyList())
     val states by container.study.memoryStates.collectAsStateWithLifecycle(emptyList())
     val tenses by container.diary.tenseCounts.collectAsStateWithLifecycle(emptyList())
@@ -105,8 +112,8 @@ fun ProgressSummary(container: AppContainer) {
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SectionLabel("Memoria (FSRS)")
-            MemoryRow("Palabras", words)
-            MemoryRow("Gramática", grammar)
+            MemoryRow("Palabras", words, unused = (totalWords - words.practiced).coerceAtLeast(0))
+            MemoryRow("Gramática", grammar, unused = (totalGrammar - grammar.practiced).coerceAtLeast(0))
             Text(
                 "Firme: la recuerdas aunque pasen 3 semanas. Te toca hoy: buen momento para usarla en el diario.",
                 style = MaterialTheme.typography.bodySmall,
@@ -138,7 +145,14 @@ fun ProgressSummary(container: AppContainer) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 SectionLabel("Lo que más te cuesta")
                 hardest.forEach { m ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    val ref = ItemRef(m.itemType, m.itemId)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .then(if (onOpenItem != null) Modifier.clickable { onOpenItem(ref) } else Modifier)
+                            .padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
                             labels[m.itemType to m.itemId] ?: "…",
                             maxLines = 1,
@@ -153,7 +167,8 @@ fun ProgressSummary(container: AppContainer) {
                     }
                 }
                 Text(
-                    "La app te las sugiere más seguido hasta que se afirmen.",
+                    if (onOpenItem != null) "Toca cualquiera para ver tus fallos o editarla. La app te las sugiere más seguido hasta que se afirmen."
+                    else "La app te las sugiere más seguido hasta que se afirmen.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -228,12 +243,13 @@ private fun Heatmap(grid: List<List<HeatDay>>, today: LocalDate) {
 }
 
 @Composable
-private fun MemoryRow(label: String, m: MemorySummary) {
+private fun MemoryRow(label: String, m: MemorySummary, unused: Int = 0) {
     Row(
         Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant).padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+        if (unused > 0) MiniStat(unused, "sin usar")
         MiniStat(m.practiced, "practicadas")
         MiniStat(m.solid, "firmes")
         MiniStat(m.dueToday, "te tocan hoy", highlight = m.dueToday > 0)

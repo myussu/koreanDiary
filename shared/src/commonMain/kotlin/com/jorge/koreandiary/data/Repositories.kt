@@ -6,6 +6,7 @@ import com.jorge.koreandiary.ai.ImportPayload
 import com.jorge.koreandiary.ai.PromptItem
 import com.jorge.koreandiary.ai.UsedItemDto
 import com.jorge.koreandiary.ai.WorkbookGrammar
+import com.jorge.koreandiary.anki.AnkiImportWord
 import com.jorge.koreandiary.workbook.LessonContext
 import com.jorge.koreandiary.data.db.AppDatabase
 import com.jorge.koreandiary.data.db.Correction
@@ -79,7 +80,28 @@ object ItemSource {
     const val STANDARD = "estandar"
     /** Una palabra que tocaste en una oración del repaso rápido y agregaste. */
     const val REVIEW = "repaso"
+    /** Traída desde tus mazos propios de Anki (`Coreano::*`, sin Evita). */
+    const val ANKI = "anki"
+    /** Agregada manualmente desde Estudio. */
+    const val MANUAL = "manual"
 }
+
+/** Resultado al agregar o editar una palabra desde Estudio. */
+sealed interface WordSaveResult {
+    data class Saved(val word: Word) : WordSaveResult
+    data object Exists : WordSaveResult
+    data object Invalid : WordSaveResult
+}
+
+/** Resultado al agregar o editar un punto de gramática desde Estudio. */
+sealed interface GrammarSaveResult {
+    data class Saved(val point: GrammarPoint) : GrammarSaveResult
+    data object Exists : GrammarSaveResult
+    data object Invalid : GrammarSaveResult
+}
+
+/** Sugerencia rápida del diccionario/estándar al agregar una palabra a mano en Estudio. */
+data class WordDraftHint(val baseForm: String, val type: String, val meaning: String?, val level: String)
 
 /** Cómo terminó «Corregir» una palabra en Estudio. */
 enum class WordFix {
@@ -612,6 +634,165 @@ class StudyRepository(
         memory.deleteEvents(ItemType.WORD, id)
         db.diaryDao().unlinkCorrections(ItemType.WORD, id)
         study.deleteWord(id)
+    }
+
+    /** Busca pistas del diccionario y del estándar para autocompletar «+ Agregar palabra». */
+    suspend fun lookupWordDraft(raw: String): WordDraftHint? {
+        val base = raw.trim()
+        if (base.isEmpty() || base.any { it.isWhitespace() }) return null
+        val std = standardWord(base)
+        val dict = dictionaryWord(base)
+        if (std == null && dict == null) return null
+        val type = std?.type ?: dict?.wordType ?: "otro"
+        val meaning = dictionaryMeaning(base)
+        val level = std?.let { "${it.level}급" } ?: "desconocido"
+        return WordDraftHint(base, type, meaning, level)
+    }
+
+    /** Agrega una palabra manualmente desde Estudio (autocompleta nivel/significado si faltan). */
+    suspend fun addManualWord(baseForm: String, type: String, meaning: String?, level: String?): WordSaveResult {
+        val base = baseForm.trim()
+        if (base.isEmpty() || base.any { it.isWhitespace() } || !base.any { it in '가'..'힣' }) return WordSaveResult.Invalid
+        val std = standardWord(base)
+        val resolvedType = type.trim().lowercase().takeIf { it in WORD_KINDS || it == "otro" } ?: std?.type ?: "otro"
+        val resolvedMeaning = meaning?.trim()?.takeIf { it.isNotEmpty() } ?: dictionaryMeaning(base)
+        val resolvedLevel = level?.trim()?.takeIf { it.isNotEmpty() && it != "desconocido" }
+            ?: std?.let { "${it.level}급" } ?: "desconocido"
+        return db.withWriteTransaction {
+            if (study.findWord(base) != null) return@withWriteTransaction WordSaveResult.Exists
+            val word = Word(
+                baseForm = base,
+                type = resolvedType,
+                meaning = resolvedMeaning,
+                level = resolvedLevel,
+                source = ItemSource.MANUAL,
+            )
+            WordSaveResult.Saved(word.copy(id = study.insertWord(word)))
+        }
+    }
+
+    /** Edita forma, tipo, significado y nivel de una palabra conservando su historial FSRS. */
+    suspend fun updateWord(id: Long, baseForm: String, type: String, meaning: String?, level: String?): WordSaveResult {
+        val base = baseForm.trim()
+        if (base.isEmpty() || base.any { it.isWhitespace() } || !base.any { it in '가'..'힣' }) return WordSaveResult.Invalid
+        val std = standardWord(base)
+        return db.withWriteTransaction {
+            val current = study.wordsByIds(listOf(id)).firstOrNull() ?: return@withWriteTransaction WordSaveResult.Invalid
+            if (base != current.baseForm && study.findWord(base) != null) return@withWriteTransaction WordSaveResult.Exists
+            val resolvedType = type.trim().lowercase().takeIf { it in WORD_KINDS || it == "otro" } ?: current.type
+            val resolvedLevel = level?.trim()?.takeIf { it.isNotEmpty() }
+                ?: std?.let { "${it.level}급" } ?: current.level
+            val updated = current.copy(
+                baseForm = base,
+                type = resolvedType,
+                meaning = meaning?.trim()?.takeIf { it.isNotEmpty() },
+                level = resolvedLevel,
+            )
+            study.updateWord(updated)
+            WordSaveResult.Saved(updated)
+        }
+    }
+
+    /** Agrega un punto de gramática manualmente desde Estudio. */
+    suspend fun addManualGrammar(
+        pattern: String,
+        level: String,
+        unit: Int?,
+        meaning: String?,
+        variants: String,
+        example: String?,
+    ): GrammarSaveResult {
+        val clean = pattern.trim()
+        if (!looksLikeGrammar(clean)) return GrammarSaveResult.Invalid
+        val std = standardGrammar(clean)
+        val resolvedLevel = level.trim().ifEmpty { std?.let { "${it.level}급" } ?: "?" }
+        val resolvedMeaning = meaning?.trim()?.takeIf { it.isNotEmpty() } ?: std?.meaning?.takeIf { it.isNotBlank() }
+        val resolvedVariants = variants.split('|').map { it.trim() }.filter { it.isNotEmpty() }
+            .ifEmpty { listOf(clean) + std?.related.orEmpty() }
+            .distinct()
+            .joinToString(" | ")
+        return db.withWriteTransaction {
+            if (study.findGrammar(clean) != null) return@withWriteTransaction GrammarSaveResult.Exists
+            val point = GrammarPoint(
+                unit = unit,
+                level = resolvedLevel,
+                pattern = clean,
+                variants = resolvedVariants,
+                appliesTo = "",
+                meaning = resolvedMeaning,
+                example = example?.trim()?.takeIf { it.isNotEmpty() },
+                source = ItemSource.MANUAL,
+            )
+            GrammarSaveResult.Saved(point.copy(id = study.insertGrammar(point)))
+        }
+    }
+
+    /** Edita patrón, nivel, unidad, significado, variantes y ejemplo de una gramática. */
+    suspend fun updateGrammar(
+        id: Long,
+        pattern: String,
+        level: String,
+        unit: Int?,
+        meaning: String?,
+        variants: String,
+        example: String?,
+    ): GrammarSaveResult {
+        val clean = pattern.trim()
+        if (!looksLikeGrammar(clean)) return GrammarSaveResult.Invalid
+        return db.withWriteTransaction {
+            val current = study.grammarByIds(listOf(id)).firstOrNull() ?: return@withWriteTransaction GrammarSaveResult.Invalid
+            if (clean != current.pattern && study.findGrammar(clean) != null) return@withWriteTransaction GrammarSaveResult.Exists
+            val resolvedVariants = variants.split('|').map { it.trim() }.filter { it.isNotEmpty() }
+                .ifEmpty { listOf(clean) }
+                .distinct()
+                .joinToString(" | ")
+            val updated = current.copy(
+                unit = unit,
+                level = level.trim().ifEmpty { current.level },
+                pattern = clean,
+                variants = resolvedVariants,
+                meaning = meaning?.trim()?.takeIf { it.isNotEmpty() },
+                example = example?.trim()?.takeIf { it.isNotEmpty() },
+            )
+            db.syncDao().updateGrammar(updated)
+            GrammarSaveResult.Saved(updated)
+        }
+    }
+
+    /** Quita un punto de gramática de tu lista junto con su memoria y su historial de repaso. */
+    suspend fun removeGrammar(id: Long): Unit = db.withWriteTransaction {
+        memory.deleteState(ItemType.GRAMMAR, id)
+        memory.deleteEvents(ItemType.GRAMMAR, id)
+        db.diaryDao().unlinkCorrections(ItemType.GRAMMAR, id)
+        db.syncDao().deleteGrammar(id)
+    }
+
+    /**
+     * Trae palabras nuevas desde tus mazos propios de `Coreano` (sin Evita) hacia Estudio.
+     * Entran sin repaso previo en el diario para que Diario y Escenas las sugieran al escribir.
+     */
+    suspend fun importFromAnki(items: List<AnkiImportWord>): Int {
+        if (items.isEmpty()) return 0
+        val prepared = items.distinctBy { it.baseForm.trim() }.mapNotNull { item ->
+            val base = item.baseForm.trim()
+            if (base.isEmpty() || !base.any { it in '가'..'힣' }) return@mapNotNull null
+            val std = standardWord(base)
+            val dict = if (std == null) dictionaryWord(base) else null
+            val level = item.level.takeUnless { it.isBlank() || it == "desconocido" }
+                ?: std?.let { "${it.level}급" } ?: "desconocido"
+            val type = item.type.takeIf { it in WORD_KINDS } ?: std?.type ?: dict?.wordType ?: "otro"
+            val meaning = item.meaning?.trim()?.takeIf { it.isNotEmpty() } ?: dictionaryMeaning(base)
+            Word(baseForm = base, type = type, meaning = meaning, level = level, source = ItemSource.ANKI)
+        }
+        return db.withWriteTransaction {
+            var added = 0
+            for (w in prepared) {
+                if (study.findWord(w.baseForm) != null) continue
+                study.insertWord(w)
+                added++
+            }
+            added
+        }
     }
 
     /** ¿Esta palabra (forma de diccionario) ya está en tu lista? */

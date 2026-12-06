@@ -248,15 +248,13 @@ fun DiaryApp(
                         },
                         pickDriveClient = chooseDriveClient,
                     )
-                    Screen.STUDY -> StudyColumn {
-                        StudyScreen(
-                            c,
-                            onBack = { screen = Screen.HOME },
-                            onImport = { screen = Screen.IMPORT },
-                            onSettings = { settingsBack = Screen.STUDY; screen = Screen.SETTINGS },
-                            onQuickReview = { screen = Screen.QUICK_REVIEW },
-                        )
-                    }
+                    Screen.STUDY -> StudyScreen(
+                        c,
+                        onBack = { screen = Screen.HOME },
+                        onImport = { screen = Screen.IMPORT },
+                        onSettings = { settingsBack = Screen.STUDY; screen = Screen.SETTINGS },
+                        onQuickReview = { screen = Screen.QUICK_REVIEW },
+                    )
                     // Un ViewModel por vez que se abre: cada repaso arma su propia sesión.
                     Screen.QUICK_REVIEW -> key(c) {
                         val owner = remember { object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() } }

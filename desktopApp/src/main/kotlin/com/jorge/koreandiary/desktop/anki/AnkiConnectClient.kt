@@ -1,0 +1,260 @@
+package com.jorge.koreandiary.desktop.anki
+
+import com.jorge.koreandiary.anki.AnkiCardInfo
+import com.jorge.koreandiary.anki.AnkiDecks
+import com.jorge.koreandiary.anki.AnkiImportWord
+import com.jorge.koreandiary.anki.AnkiSendResult
+import com.jorge.koreandiary.anki.AnkiSnapshot
+import com.jorge.koreandiary.anki.AnkiStage
+import com.jorge.koreandiary.anki.MaruCards
+import com.jorge.koreandiary.anki.WordCard
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URI
+
+/**
+ * Cliente HTTP mínimo para AnkiConnect (`127.0.0.1:8765`, sin dependencias externas).
+ * Solo lee los mazos propios bajo `Coreano` (excluyendo `Evita` y submazos `::Sentences`)
+ * y permite agregar tarjetas en formato `Maru Korean` al mazo configurado.
+ */
+class AnkiConnectClient(
+    private val endpoint: String = DEFAULT_URL,
+    private val connectTimeoutMs: Int = 1_500,
+    private val readTimeoutMs: Int = 8_000,
+) {
+    /** Lee el estado (`Nueva` / `En repaso` / `Madura`) y el vocabulario de tus mazos propios de `Coreano`. */
+    suspend fun readOwnVocab(now: Long = System.currentTimeMillis()): Pair<AnkiSnapshot, List<AnkiImportWord>> =
+        withContext(Dispatchers.IO) {
+            val allDecks = deckNames()
+            val ownDecks = allDecks.filter(AnkiDecks::isOwnVocabDeck)
+            if (ownDecks.isEmpty()) return@withContext AnkiSnapshot(now, emptyMap()) to emptyList()
+
+            val cardIds = LinkedHashSet<Long>()
+            for (deck in ownDecks) {
+                val query = "deck:\"${escapeQuery(deck)}\""
+                val ids = invoke("findCards", JSONObject().put("query", query)) as? JSONArray ?: continue
+                for (i in 0 until ids.length()) cardIds += ids.getLong(i)
+            }
+            if (cardIds.isEmpty()) return@withContext AnkiSnapshot(now, emptyMap()) to emptyList()
+
+            // Por cada nota guardamos el submazo y la etapa más avanzada entre sus tarjetas.
+            data class NoteMeta(val deck: String, val stage: AnkiStage)
+            val noteMeta = LinkedHashMap<Long, NoteMeta>()
+            for (chunk in cardIds.toList().chunked(BATCH_SIZE)) {
+                val cards = invoke("cardsInfo", JSONObject().put("cards", JSONArray(chunk))) as? JSONArray ?: continue
+                for (i in 0 until cards.length()) {
+                    val c = cards.optJSONObject(i) ?: continue
+                    val deckName = c.optString("deckName")
+                    if (!AnkiDecks.isOwnVocabDeck(deckName)) continue
+                    val noteId = c.optLong("note", -1L)
+                    if (noteId <= 0L) continue
+                    val stage = AnkiDecks.stageFor(c.optInt("type", 0), c.optInt("interval", 0))
+                    val shortDeck = AnkiDecks.shortSubdeck(deckName)
+                    val prev = noteMeta[noteId]
+                    if (prev == null || stage.rank > prev.stage.rank) {
+                        noteMeta[noteId] = NoteMeta(shortDeck, stage)
+                    }
+                }
+            }
+            if (noteMeta.isEmpty()) return@withContext AnkiSnapshot(now, emptyMap()) to emptyList()
+
+            val cardsByWord = LinkedHashMap<String, AnkiCardInfo>()
+            val importsByWord = LinkedHashMap<String, AnkiImportWord>()
+            for (chunk in noteMeta.keys.toList().chunked(BATCH_SIZE)) {
+                val notes = invoke("notesInfo", JSONObject().put("notes", JSONArray(chunk))) as? JSONArray ?: continue
+                for (i in 0 until notes.length()) {
+                    val n = notes.optJSONObject(i) ?: continue
+                    val noteId = n.optLong("noteId", -1L)
+                    val meta = noteMeta[noteId] ?: continue
+                    val model = n.optString("modelName")
+                    if (model.equals(MaruCards.SENTENCE_MODEL, ignoreCase = true) ||
+                        model.contains("Sentence", ignoreCase = true)
+                    ) continue
+                    val fields = n.optJSONObject("fields") ?: continue
+                    val rawWord = fieldValue(fields, "Word")
+                        ?: fieldValue(fields, "Korean")
+                        ?: firstFieldValue(fields)
+                    val word = AnkiDecks.cleanWord(rawWord)
+                    if (word.isEmpty() || !word.any { it in '가'..'힣' }) continue
+
+                    val meaningEs = AnkiDecks.cleanWord(fieldValue(fields, "MeaningEs"))
+                    val meaningEn = AnkiDecks.cleanWord(fieldValue(fields, "Meaning") ?: fieldValue(fields, "English"))
+                    val meaning = meaningEs.ifEmpty { meaningEn }.takeIf { it.isNotEmpty() }
+                    val pos = AnkiDecks.mapPos(AnkiDecks.cleanWord(fieldValue(fields, "POS")))
+                    val level = AnkiDecks.cleanWord(fieldValue(fields, "Level")).ifEmpty { "desconocido" }
+
+                    val prev = cardsByWord[word]
+                    if (prev == null || meta.stage.rank > prev.stage.rank) {
+                        cardsByWord[word] = AnkiCardInfo(word, meta.deck, meta.stage)
+                    }
+                    val prevImport = importsByWord[word]
+                    if (prevImport == null || (prevImport.meaning.isNullOrBlank() && !meaning.isNullOrBlank())) {
+                        importsByWord[word] = AnkiImportWord(
+                            baseForm = word,
+                            type = pos,
+                            meaning = meaning,
+                            level = level,
+                            deck = meta.deck,
+                            stage = cardsByWord.getValue(word).stage,
+                        )
+                    }
+                }
+            }
+            AnkiSnapshot(now, cardsByWord) to importsByWord.values.toList()
+        }
+
+    /** Manda una tarjeta `Maru Korean` al mazo [deck]; crea mazo o tipo de nota si faltan. */
+    suspend fun sendWord(card: WordCard, deck: String): AnkiSendResult = withContext(Dispatchers.IO) {
+        val targetDeck = deck.trim().ifEmpty { error("Indica un mazo de destino para Anki.") }
+        val word = card.word.trim()
+        require(word.isNotEmpty()) { "La palabra está vacía." }
+
+        val decks = deckNames()
+        if (targetDeck !in decks) {
+            invoke("createDeck", JSONObject().put("deck", targetDeck))
+        }
+        val models = stringList(invoke("modelNames"))
+        if (MaruCards.WORD_MODEL !in models) {
+            createMaruWordModel()
+        }
+
+        // Comprobar si ya existe en alguno de tus mazos propios de Coreano (sin contar Evita).
+        val existingDeck = findWordInOwnDecks(word)
+        if (existingDeck != null) {
+            return@withContext AnkiSendResult(
+                sent = false,
+                alreadyExists = true,
+                deck = existingDeck,
+                message = "«$word» ya está en Anki ($existingDeck).",
+            )
+        }
+
+        val fields = JSONObject().apply {
+            MaruCards.wordFields(card).forEach { (k, v) -> put(k, v) }
+        }
+        val note = JSONObject()
+            .put("deckName", targetDeck)
+            .put("modelName", MaruCards.WORD_MODEL)
+            .put("fields", fields)
+            .put("tags", JSONArray(card.tags))
+            .put(
+                "options",
+                JSONObject()
+                    .put("allowDuplicate", false)
+                    .put("duplicateScope", "deck")
+                    .put("duplicateScopeOptions", JSONObject().put("deckName", targetDeck).put("checkChildren", false)),
+            )
+        invoke("addNote", JSONObject().put("note", note))
+        AnkiSendResult(
+            sent = true,
+            deck = AnkiDecks.shortSubdeck(targetDeck),
+            message = "Agregada a «$targetDeck» en Anki.",
+        )
+    }
+
+    private fun findWordInOwnDecks(word: String): String? {
+        val esc = escapeQuery(word)
+        val q = "deck:\"${AnkiDecks.ROOT}\" (Word:\"$esc\" OR Korean:\"$esc\")"
+        val cids = invoke("findCards", JSONObject().put("query", q)) as? JSONArray ?: return null
+        if (cids.length() == 0) return null
+        val info = invoke("cardsInfo", JSONObject().put("cards", cids)) as? JSONArray ?: return null
+        for (i in 0 until info.length()) {
+            val deck = info.optJSONObject(i)?.optString("deckName").orEmpty()
+            if (AnkiDecks.isOwnVocabDeck(deck)) return AnkiDecks.shortSubdeck(deck)
+        }
+        return null
+    }
+
+    private fun createMaruWordModel() {
+        val spec = MaruCards.WORD_NOTE_TYPE
+        val templates = JSONArray().apply {
+            spec.templates.forEach { t ->
+                put(JSONObject().put("Name", t.name).put("Front", t.front).put("Back", t.back))
+            }
+        }
+        invoke(
+            "createModel",
+            JSONObject()
+                .put("modelName", spec.name)
+                .put("inOrderFields", JSONArray(spec.fields))
+                .put("css", spec.css)
+                .put("isCloze", false)
+                .put("cardTemplates", templates),
+        )
+    }
+
+    fun deckNames(): List<String> = stringList(invoke("deckNames"))
+
+    private fun invoke(action: String, params: JSONObject? = null): Any? {
+        val payload = JSONObject().put("action", action).put("version", 6)
+        if (params != null) payload.put("params", params)
+        val conn = URI(endpoint).toURL().openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = connectTimeoutMs
+            conn.readTimeout = readTimeoutMs
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.use(::readBounded).orEmpty()
+            if (code !in 200..299) throw IOException("AnkiConnect devolvió HTTP $code.")
+            val json = JSONObject(body)
+            if (!json.isNull("error")) {
+                throw IOException(json.optString("error", "Error en AnkiConnect."))
+            }
+            return if (json.isNull("result")) null else json.get("result")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun readBounded(stream: java.io.InputStream): String {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        while (true) {
+            val n = stream.read(buf)
+            if (n < 0) break
+            if (out.size() + n > MAX_RESPONSE_BYTES) throw IOException("La respuesta de AnkiConnect supera el límite.")
+            out.write(buf, 0, n)
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    private fun fieldValue(fields: JSONObject, name: String): String? =
+        fields.optJSONObject(name)?.optString("value")?.takeIf { it.isNotBlank() }
+
+    private fun firstFieldValue(fields: JSONObject): String? {
+        var bestOrder = Int.MAX_VALUE
+        var best: String? = null
+        val keys = fields.keys()
+        while (keys.hasNext()) {
+            val obj = fields.optJSONObject(keys.next()) ?: continue
+            val order = obj.optInt("order", Int.MAX_VALUE)
+            if (order < bestOrder) {
+                bestOrder = order
+                best = obj.optString("value")
+            }
+        }
+        return best
+    }
+
+    private fun stringList(value: Any?): List<String> {
+        val arr = value as? JSONArray ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotEmpty() } }
+    }
+
+    private fun escapeQuery(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"")
+
+    companion object {
+        const val DEFAULT_URL = "http://127.0.0.1:8765"
+        private const val BATCH_SIZE = 500
+        private const val MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+    }
+}

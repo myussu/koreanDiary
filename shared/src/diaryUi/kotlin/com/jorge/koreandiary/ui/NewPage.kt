@@ -19,7 +19,8 @@ suspend fun newPageWithSuggestions(container: AppContainer, kind: String): Long 
     val day = LocalDate.now().toEpochDay()
     val random = if (linked) Random(day * 31 + kind.hashCode()) else Random.Default
     val reference = if (linked) day * com.jorge.koreandiary.srs.Fsrs.DAY_MS else now
-    val suggestions = container.suggestions.suggest(reference, s.grammarLevelList, s.standardLevel, random = random)
+    val ankiStages = container.driveSync.sharedAnkiStatus()?.stageByWord().orEmpty()
+    val suggestions = container.suggestions.suggest(reference, s.grammarLevelList, s.standardLevel, ankiStages = ankiStages, random = random)
     if (kind != PageKind.SCENE) return container.diary.newPage(now, suggestions.encode(), kind)
     val fresh = container.suggestions.newGrammarForScene(s.standardLevel, exclude = suggestions.gapGrammar.map { it.id }.toSet(), random = random)
     val items = (listOf(suggestions.encode()) + fresh.map { "${ItemType.STD_GRAMMAR}:${it.id}" })

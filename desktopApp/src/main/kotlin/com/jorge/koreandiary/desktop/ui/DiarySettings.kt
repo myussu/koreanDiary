@@ -75,7 +75,14 @@ internal fun DiarySettings(
                             pendingKeys.forEach { (id, value) -> c.secrets.put(id, value) }
                             // Lo que esta pantalla no edita se conserva como está ahora: la prueba de vocabulario
                             // (pudo llegar por Drive con Ajustes abierto) y el renglón de la hoja.
-                            c.settings.update { now -> normalized.copy(vocabTest = now.vocabTest, lineRatio = now.lineRatio) }
+                            c.settings.update { now ->
+                                normalized.copy(
+                                    vocabTest = now.vocabTest,
+                                    lineRatio = now.lineRatio,
+                                    ankiWordDeck = now.ankiWordDeck,
+                                    ankiSentenceDeck = now.ankiSentenceDeck,
+                                )
+                            }
                         }
                         // Solo se borran las claves que realmente se guardaron; si falló DPAPI o disco, no se pierden.
                         pendingKeys.forEach { (id, value) -> if (keys[id] == value) keys.remove(id) }

@@ -1,5 +1,6 @@
 package com.jorge.koreandiary.srs
 
+import com.jorge.koreandiary.anki.AnkiStage
 import com.jorge.koreandiary.data.db.GrammarPoint
 import com.jorge.koreandiary.data.db.ItemType
 import com.jorge.koreandiary.data.db.MemoryDao
@@ -54,10 +55,16 @@ class SuggestionEngine(
         newWordsPerPage: Int = 2,
         gapWordCount: Int = 1,
         gapGrammarCount: Int = 1,
+        /** Etapa en tus mazos propios de Anki (`Coreano` sin Evita), para Filosofía A en palabras nunca usadas. */
+        ankiStages: Map<String, AnkiStage> = emptyMap(),
         random: Random = Random.Default,
     ): Suggestions {
+        val allWords = studyDao.allWords().sortedBy { it.baseForm }
         val wordStates = memoryDao.allOfType(ItemType.WORD).associateBy { it.itemId }
-        val wordIds = pick(studyDao.allWordIds(), wordStates, now, wordCount, newWordsPerPage, random)
+        val unseenOrder = withContext(Dispatchers.Default) {
+            rankUnseenWords(allWords.filter { it.id !in wordStates }, standardLevel, ankiStages, random)
+        }
+        val wordIds = pick(allWords.map { it.id }, wordStates, now, wordCount, newWordsPerPage, random, unseenOrder)
         val words = balanceByType(studyDao.wordsByIds(wordIds), wordIds)
 
         val grammarStates = memoryDao.allOfType(ItemType.GRAMMAR).associateBy { it.itemId }
@@ -65,12 +72,53 @@ class SuggestionEngine(
         val grammarIds = pick(grammarPool, grammarStates, now, grammarCount, newPerPage = 1, random = random)
         val grammar = studyDao.grammarByIds(grammarIds).sortedBy { grammarIds.indexOf(it.id) }
 
-        val myWordForms = studyDao.allWordForms().toSet()
+        val myWordForms = allWords.map { it.baseForm }.toSet()
         val myGrammar = studyDao.allGrammar()
         val (gapWords, gapGrammar) = withContext(Dispatchers.Default) {
             findGaps(myWordForms, myGrammar, standardLevel, gapWordCount, gapGrammarCount, random)
         }
         return Suggestions(words, grammar, gapWords, gapGrammar)
+    }
+
+    /**
+     * Filosofía A (equilibrada) solo para palabras *nunca usadas en el diario* (sin estado FSRS):
+     * 1. Cotidianas del estándar (`1급`–`6급`, primero hasta tu nivel + 1) que ya están Maduras o En repaso en Anki.
+     * 2. Cotidianas del estándar que aún no están en Anki (el vocabulario de clase/base nunca queda desplazado).
+     * 3. Cotidianas que siguen como «Nueva» en Anki (aún no vistas en Anki).
+     * 4. Palabras fuera del estándar (`desconocido`, p. ej. minadas de ficción) que ya están Maduras o En repaso en Anki.
+     * 5. Resto (fuera del estándar y sin Anki o «Nueva»).
+     * Dentro de cada franja se mezclan al azar con [random].
+     */
+    internal fun rankUnseenWords(
+        unseen: List<Word>,
+        standardLevel: Int,
+        ankiStages: Map<String, AnkiStage>,
+        random: Random,
+    ): List<Long> {
+        if (unseen.isEmpty()) return emptyList()
+        val targetMax = (standardLevel + 1).coerceIn(1, 6)
+        fun stdLevelOf(w: Word): Int? =
+            catalog.word(w.baseForm)?.level
+                ?: w.level.firstOrNull { it.isDigit() }?.digitToInt()?.takeIf { it in 1..6 }
+
+        fun tier(w: Word): Int {
+            val std = stdLevelOf(w)
+            val stage = ankiStages[w.baseForm]
+            val activeInAnki = stage == AnkiStage.MATURE || stage == AnkiStage.LEARNING
+            val inTarget = std != null && std <= targetMax
+            return when {
+                inTarget && activeInAnki -> if (stage == AnkiStage.MATURE) 0 else 1
+                std != null && activeInAnki -> 2
+                inTarget && stage == null -> 3
+                std != null && stage == null -> 4
+                inTarget && stage == AnkiStage.NEW -> 5
+                std != null && stage == AnkiStage.NEW -> 6
+                activeInAnki -> 7
+                else -> 8
+            }
+        }
+        // Ordenar por baseForm antes de mezclar mantiene las sugerencias del día independientes de los IDs de SQLite.
+        return unseen.sortedBy { it.baseForm }.shuffled(random).sortedBy(::tier).map { it.id }
     }
 
     /**
@@ -147,11 +195,12 @@ class SuggestionEngine(
         count: Int,
         newPerPage: Int,
         random: Random,
+        preorderedUnseen: List<Long>? = null,
     ): List<Long> {
         if (pool.isEmpty() || count <= 0) return emptyList()
         val recentCutoff = now - 12 * 60 * 60 * 1000L
         val seen = pool.mapNotNull { states[it] }.filter { it.lastReviewAt < recentCutoff }
-        val unseen = pool.filter { it !in states }.shuffled(random)
+        val unseen = preorderedUnseen ?: pool.filter { it !in states }.shuffled(random)
 
         fun recall(s: MemoryState) = Fsrs.retrievabilityAt(
             Fsrs.Memory(s.stability, s.difficulty, s.lastReviewAt, s.reps, s.lapses), now,

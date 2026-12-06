@@ -865,9 +865,11 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
                 } else {
                     val already = ItemRef.decodeList(page.suggestedItems).toSet()
                     val now = System.currentTimeMillis()
+                    val ankiStages = c.driveSync.sharedAnkiStatus()?.stageByWord().orEmpty()
                     val pool = c.suggestions.suggest(
                         now, settings.grammarLevelList, settings.standardLevel,
                         wordCount = 30, grammarCount = 6, newWordsPerPage = 8, gapWordCount = 15, gapGrammarCount = 3,
+                        ankiStages = ankiStages,
                     )
                     // Con prioridad, si encajan: la lección reciente del workbook y lo que fallaste hace poco.
                     val priority = c.study.priorityItems(now, c.driveSync.lessonGrammar(c.workbook.recentLessonGrammar(now))).filterNot { it in already }

@@ -38,6 +38,44 @@ data class SentenceProposal(val card: SentenceCard, val origin: SentenceOrigin, 
 object WorkbookCards {
     const val TAG = "diario"
     const val WORKBOOK_TAG = "diario::workbook"
+    const val STUDY_TAG = "diario::estudio"
+
+    /** Tarjeta `Maru Korean` a partir de una palabra de Estudio (sin IA: usa diccionario, estándar y tus oraciones). */
+    fun studyWordCard(
+        form: String,
+        kind: String,
+        meaningEs: String?,
+        level: String,
+        sentence: String?,
+        dictionary: KoreanDictionary?,
+        catalog: StandardCatalog?,
+        analyzer: SentenceAnalyzer?,
+        month: String,
+    ): WordCard {
+        val base = form.trim()
+        val entry = dictionary?.entries(base)?.firstOrNull { !it.grammar }
+        val pos = englishPos(entry?.pos) ?: englishKind(kind)
+        val verb = entry?.isVerb == true || kind == "verbo" || kind == "adjetivo"
+        val cleanSentence = sentence?.trim().orEmpty()
+        val gloss = meaningEs?.trim()?.takeIf { it.isNotEmpty() }
+            ?: dictionary?.let { runCatching { SentenceBreakdown.gloss(it, base) }.getOrNull() }.orEmpty()
+        val cardLevel = level.takeUnless { it.isBlank() || it == "desconocido" }
+            ?: catalog?.let { runCatching { it.word(base) }.getOrNull() }?.let { "${it.level}급" }
+            ?: entry?.level?.let(::dictionaryLevel).orEmpty()
+        return WordCard(
+            word = base,
+            surface = if (cleanSentence.isEmpty()) base else surfaceIn(cleanSentence, base, verb, dictionary, analyzer),
+            meaningEn = gloss,
+            meaningEs = gloss,
+            pronunciation = entry?.let { e -> runCatching { dictionary.detail(e)?.pronunciation }.getOrNull() }.orEmpty(),
+            pos = pos.orEmpty(),
+            level = cardLevel,
+            sentence = cleanSentence,
+            translation = "",
+            source = "KoreanDiary · Estudio",
+            tags = MaruCards.tags(listOfNotNull(TAG, STUDY_TAG, pos?.let(MaruCards::posTag), "added::$month")),
+        )
+    }
 
     /** «Workbook 4A · unidad 5». */
     fun source(level: String, unit: Int?): String =

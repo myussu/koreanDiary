@@ -101,3 +101,10 @@ internal fun rememberCopyText(): (String) -> Boolean {
         }.isSuccess
     }
 }
+
+/** Pide el permiso de lectura/escritura de AnkiDroid en Android. */
+@Composable
+internal fun rememberAnkiPermissionRequester(onResult: (Boolean) -> Unit): () -> Unit {
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), onResult)
+    return { launcher.launch(com.jorge.koreandiary.anki.AnkiDroid.PERMISSION) }
+}

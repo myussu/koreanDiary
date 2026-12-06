@@ -1,9 +1,15 @@
 package com.jorge.koreandiary.sync
 
 import androidx.room3.withWriteTransaction
+import com.jorge.koreandiary.anki.AnkiSnapshot
 import com.jorge.koreandiary.data.db.*
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import java.time.LocalDate
+
+/** Clave de la foto del estado de Anki (`Coreano` sin Evita) compartida por Google Drive. */
+internal const val ANKI_STATUS_KEY = "anki/status"
 
 /** Los lotes son inmutables. El orden de entrega, repetirlos o cerrar la app después de subirlos da el mismo resultado. */
 data class StudyEdit(val key: String, val body: String?, val revision: Long, val writer: String) {
@@ -20,11 +26,13 @@ class StudyExchange(
     private val levels: () -> StudyLevels,
     private val setLevels: (StudyLevels) -> Unit,
     private val lessonForms: suspend () -> List<String>? = { null },
+    private val ankiStatus: suspend () -> String? = { null },
 ) {
     private val dao = db.syncDao()
 
     suspend fun reconcile(incoming: List<StudyEdit> = emptyList(), checkpoint: DriveCheckpoint? = null) {
         val lessons = lessonForms()?.let { JSONArray(it).toString() }
+        val anki = ankiStatus()
         var levelsToApply: Pair<StudyLevels, StudyLevels>? = null
         db.withWriteTransaction {
             val projection = StudyProjection(db)
@@ -32,6 +40,7 @@ class StudyExchange(
             val currentLevels = levels()
             val local = projection.read(currentLevels).toMutableMap()
             if (lessons != null) local["lessons/phone"] = lessons
+            if (anki != null) local[ANKI_STATUS_KEY] = anki
             if (prior.isEmpty()) local.putAll(projection.initialSeeds())
             val records = prior.toMutableMap()
             val changed = mutableSetOf<String>()
@@ -44,11 +53,10 @@ class StudyExchange(
                 prior.values.none { it.writer == device } &&
                 local.keys.all { it == STUDY_LEVELS_KEY || it in prior } &&
                 currentLevels.isFactoryStudy()
-            // Las semillas son permanentes y las lecciones solo las emite el equipo que tiene workbook
-            // (si la PC importa una copia del celular, `prior` trae `lessons/phone` observado y la PC
-            // no tiene `lessonForms`: emitir null borraría las lecciones sincronizadas en Drive).
+            // Las semillas son permanentes; `lessons/` solo lo emite quien tiene workbook y `anki/`
+            // solo quien tiene AnkiConnect (PC): otro equipo nunca debe emitir null ni borrar lo sincronizado.
             for (k in local.keys + prior.keys) {
-                if ((k.startsWith("seed/") || k.startsWith("lessons/")) && k !in local) continue
+                if ((k.startsWith("seed/") || k.startsWith("lessons/") || k.startsWith("anki/")) && k !in local) continue
                 if (k == STUDY_LEVELS_KEY && skipFactoryLevels) continue
                 if (k == VOCAB_TEST_KEY && k !in local) {
                     // Este equipo no tiene la prueba (p. ej. tras restaurar una copia): se toma la registrada.
@@ -76,7 +84,7 @@ class StudyExchange(
                 }
                 val after = projection.read(updatedLevels ?: currentLevels)
                 for ((k, r) in records.toMap()) {
-                    if (k.startsWith("seed/") || k.startsWith("lessons/")) continue
+                    if (k.startsWith("seed/") || k.startsWith("lessons/") || k.startsWith("anki/")) continue
                     if (r.observed != after[k]) {
                         records[k] = r.copy(observed = after[k])
                         written += k
@@ -112,6 +120,10 @@ class StudyExchange(
     }
 
     suspend fun sharedLessons(): List<String> = dao.record("lessons/phone")?.body?.let { JSONArray(it).strings() }.orEmpty()
+
+    fun observeAnkiStatus(): Flow<AnkiSnapshot?> = dao.observeRecord(ANKI_STATUS_KEY).map { AnkiSnapshot.decode(it) }
+
+    suspend fun sharedAnkiStatus(): AnkiSnapshot? = AnkiSnapshot.decode(dao.record(ANKI_STATUS_KEY)?.body)
 }
 
 data class DriveUser(val id: String, val email: String)

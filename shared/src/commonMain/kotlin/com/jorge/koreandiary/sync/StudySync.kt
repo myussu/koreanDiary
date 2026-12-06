@@ -1,5 +1,6 @@
 package com.jorge.koreandiary.sync
 
+import com.jorge.koreandiary.anki.AnkiSnapshot
 import com.jorge.koreandiary.data.db.AppDatabase
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -28,12 +29,13 @@ class StudySync(
     private val auth: DriveAuthorization, private val scope: CoroutineScope,
     levels: () -> StudyLevels, setLevels: (StudyLevels) -> Unit,
     lessons: suspend () -> List<String>? = { null },
+    ankiStatus: suspend () -> String? = { null },
     private val pollIntervalMs: Long = 120_000L,
 ) {
     // Un drive-link.json truncado o corrupto no debe impedir abrir la app: arranca desconectado.
     private var link = if (linkFile.isFile) runCatching { JSONObject(linkFile.readText()) }.getOrElse { JSONObject() } else JSONObject()
     private val writer = link.optString("device").ifEmpty { platform + "-" + UUID.randomUUID() }
-    private val exchange = StudyExchange(db, writer, levels, setLevels, lessons)
+    private val exchange = StudyExchange(db, writer, levels, setLevels, lessons, ankiStatus)
     private val changes = db.syncDao()
     private val gate = Mutex()
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -41,6 +43,8 @@ class StudySync(
     private val mutable = MutableStateFlow(LinkStatus(link.optBoolean("connected"), link.optString("email")))
     val state = mutable.asStateFlow()
     val pending = changes.pendingCount()
+    /** Último estado de Anki (`Coreano` sin Evita) sincronizado desde la PC. */
+    val ankiStatus: Flow<AnkiSnapshot?> = exchange.observeAnkiStatus()
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -133,6 +137,7 @@ class StudySync(
 
     suspend fun selection(kind: String) = if (state.value.connected) exchange.dailySelection(kind) else null
     suspend fun lessonGrammar(local: List<String>) = if (state.value.connected) (local + exchange.sharedLessons()).distinct() else local
+    suspend fun sharedAnkiStatus(): AnkiSnapshot? = exchange.sharedAnkiStatus()
 
     private fun persist(data: JSONObject) {
         linkFile.parentFile?.mkdirs()
