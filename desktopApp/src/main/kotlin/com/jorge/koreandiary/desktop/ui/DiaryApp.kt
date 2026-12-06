@@ -96,7 +96,13 @@ import java.util.Locale
 private enum class Screen { HOME, SCENES, DRAWINGS, SETTINGS, PAGE, STUDY, QUICK_REVIEW, IMPORT }
 
 @Composable
-fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, onInstall: (File) -> Unit = {}, chooseZip: () -> File?) {
+fun DiaryApp(
+    closing: Boolean = false,
+    onClosed: () -> Unit = {},
+    onInstall: (File) -> Unit = {},
+    chooseDriveClient: suspend () -> File? = ::chooseDriveClientFile,
+    chooseZip: () -> File?,
+) {
     var container by remember { mutableStateOf<AppContainer?>(AppContainer(openDatabase())) }
     val database = container?.database
     val current by rememberUpdatedState(container)
@@ -182,17 +188,23 @@ fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, onInstall: (Fi
     }
 
     fun startImport() {
-        val zip = chooseZip() ?: return
+        if (busy) return
         busy = true
         message = null
         scope.launch {
             try {
+                val zip = awaitSwingDialog { chooseZip() }
+                if (zip == null) {
+                    busy = false
+                    return@launch
+                }
                 val result = withContext(Dispatchers.IO) { BackupImporter.prepare(zip) }
                 val existing = withContext(Dispatchers.IO) { database?.diaryDao()?.pageCount() ?: 0 }
                 busy = false
                 // Si esta computadora ya tiene páginas, se pide confirmación antes de reemplazarlas.
                 if (existing == 0) applyImport(result) else pending = result
             } catch (e: kotlinx.coroutines.CancellationException) {
+                busy = false
                 throw e
             } catch (e: BackupException) {
                 message = e.message
@@ -227,10 +239,15 @@ fun DiaryApp(closing: Boolean = false, onClosed: () -> Unit = {}, onInstall: (Fi
                         if (drawingsBack != Screen.SETTINGS) settingsBack = Screen.DRAWINGS
                         screen = Screen.SETTINGS
                     })
-                    Screen.SETTINGS -> DiarySettings(c, onBack = { screen = settingsBack }, onOpenDrawings = {
-                        if (settingsBack != Screen.DRAWINGS) drawingsBack = Screen.SETTINGS
-                        screen = Screen.DRAWINGS
-                    })
+                    Screen.SETTINGS -> DiarySettings(
+                        c,
+                        onBack = { screen = settingsBack },
+                        onOpenDrawings = {
+                            if (settingsBack != Screen.DRAWINGS) drawingsBack = Screen.SETTINGS
+                            screen = Screen.DRAWINGS
+                        },
+                        pickDriveClient = chooseDriveClient,
+                    )
                     Screen.STUDY -> StudyColumn {
                         StudyScreen(
                             c,

@@ -41,12 +41,14 @@ fun main() = application {
 
 /** Diálogo nativo para elegir la copia .zip exportada desde el celular. */
 private fun chooseZip(parent: Frame): File? {
-    val dialog = FileDialog(parent, "Importar copia del celular", FileDialog.LOAD).apply {
+    val dialog = FileDialog(parent, "Importar copia del celular", FileDialog.LOAD)
+    return try {
         // Windows filtra por este patrón; macOS y Linux por el FilenameFilter.
-        file = "*.zip"
-        setFilenameFilter { _, name -> name.endsWith(".zip", ignoreCase = true) }
-        isVisible = true
+        dialog.file = "*.zip"
+        dialog.setFilenameFilter { _, name -> name.endsWith(".zip", ignoreCase = true) }
+        dialog.isVisible = true
+        dialog.file?.let { File(dialog.directory, it) }
+    } finally {
+        dialog.dispose()
     }
-    val name = dialog.file ?: return null
-    return File(dialog.directory, name)
 }

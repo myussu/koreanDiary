@@ -52,17 +52,10 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import java.io.File
-import java.awt.EventQueue
-import java.awt.Toolkit
-import java.awt.AWTEvent
-import java.awt.event.AWTEventListener
-import java.awt.event.WindowEvent
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import javax.imageio.ImageIO
-import javax.swing.JDialog
-import javax.swing.JFileChooser
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -144,37 +137,26 @@ class DesktopSmokeTest {
     fun conectarDrivePermiteCancelarYVolverAElegirUnArchivo() {
         val invalid = File(DesktopPaths.dataDir, "cliente-web.json").apply { writeText("""{"web":{}}""") }
         val opened = AtomicInteger()
-        // Solo responde al selector abierto por esta prueba, dentro de su propio proceso.
-        val listener = AWTEventListener { event ->
-            if (event.id != WindowEvent.WINDOW_OPENED) return@AWTEventListener
-            val dialog = (event as WindowEvent).window as? JDialog ?: return@AWTEventListener
-            if (dialog.title != "Elige el cliente OAuth de escritorio de Google") return@AWTEventListener
-            val chooser = dialog.contentPane.components.filterIsInstance<JFileChooser>().single()
-            val attempt = opened.incrementAndGet()
-            EventQueue.invokeLater {
-                if (attempt == 1) chooser.cancelSelection() else {
-                    chooser.selectedFile = invalid
-                    chooser.approveSelection()
+        uiTest {
+            setContent {
+                KoreanDiaryTheme(false) {
+                    DiaryApp(
+                        chooseDriveClient = {
+                            if (opened.incrementAndGet() == 1) null else invalid
+                        },
+                        chooseZip = { null },
+                    )
                 }
             }
-        }
-        val toolkit = Toolkit.getDefaultToolkit()
-        toolkit.addAWTEventListener(listener, AWTEvent.WINDOW_EVENT_MASK)
-        try {
-            uiTest {
-                setContent { KoreanDiaryTheme(false) { DiaryApp(chooseZip = { null }) } }
-                onNodeWithText("Ajustes").performClick()
-                repeat(2) { before ->
-                    waitForText("Conectar con Google")
-                    onNodeWithText("Conectar con Google").performMouseInput { click() }
-                    waitUntil(timeoutMillis = 15_000) { opened.get() > before }
-                }
-                waitForText("Ese JSON debe ser de tipo «Aplicación de escritorio».")
-                onNodeWithText("‹ Volver").performClick()
-                waitForText("Nueva página")
+            onNodeWithText("Ajustes").performClick()
+            repeat(2) { before ->
+                waitForText("Conectar con Google")
+                onNodeWithText("Conectar con Google").performMouseInput { click() }
+                waitUntil(timeoutMillis = 15_000) { opened.get() > before }
             }
-        } finally {
-            toolkit.removeAWTEventListener(listener)
+            waitForText("Ese JSON debe ser de tipo «Aplicación de escritorio».")
+            onNodeWithText("‹ Volver").performClick()
+            waitForText("Nueva página")
         }
     }
 

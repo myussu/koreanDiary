@@ -17,13 +17,19 @@ import com.jorge.koreandiary.kiwi.KiwiService
 import com.jorge.koreandiary.scene.SceneDrawings
 import com.jorge.koreandiary.ai.ClaudeClient
 import com.jorge.koreandiary.settings.*
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun DiarySettings(c: AppContainer, onBack: () -> Unit, onOpenDrawings: () -> Unit = {}) {
+internal fun DiarySettings(
+    c: AppContainer,
+    onBack: () -> Unit,
+    onOpenDrawings: () -> Unit = {},
+    pickDriveClient: suspend () -> File? = ::chooseDriveClientFile,
+) {
     val saved by c.settings.state.collectAsState()
     var draft by remember(c) { mutableStateOf(saved) }
     LaunchedEffect(saved.level, saved.grammarLevels) { draft = draft.copy(level = saved.level, grammarLevels = saved.grammarLevels) }
@@ -34,12 +40,7 @@ internal fun DiarySettings(c: AppContainer, onBack: () -> Unit, onOpenDrawings: 
     val scope = rememberCoroutineScope()
     val link by c.driveSync.state.collectAsState()
     suspend fun chooseDriveClient(): Boolean {
-        val chooser = javax.swing.JFileChooser().apply {
-            dialogTitle = "Elige el cliente OAuth de escritorio de Google"
-            fileFilter = javax.swing.filechooser.FileNameExtensionFilter("Cliente de Google (.json)", "json")
-        }
-        if (chooser.showOpenDialog(null) != javax.swing.JFileChooser.APPROVE_OPTION) return false
-        val file = chooser.selectedFile
+        val file = pickDriveClient() ?: return false
         withContext(Dispatchers.IO) { c.driveAuth.configure(file) }
         return true
     }
@@ -109,12 +110,18 @@ internal fun DiarySettings(c: AppContainer, onBack: () -> Unit, onOpenDrawings: 
             })
             if (!link.connected && c.driveAuth.configured) AppTextButton(onClick = {
                 scope.launch {
+                    authorizing = true
                     try {
-                        chooseDriveClient()
+                        if (chooseDriveClient()) {
+                            c.driveSync.report("")
+                            message = "Cliente de Google actualizado."
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         c.driveSync.report(e.message.orEmpty())
+                    } finally {
+                        authorizing = false
                     }
                 }
             }, enabled = !authorizing) { Text("Cambiar cliente de Google…") }

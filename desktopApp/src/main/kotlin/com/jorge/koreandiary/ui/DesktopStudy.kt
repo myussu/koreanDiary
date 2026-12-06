@@ -2,16 +2,18 @@ package com.jorge.koreandiary.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import com.jorge.koreandiary.AppContainer
+import com.jorge.koreandiary.desktop.ui.awaitSwingDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.FileDialog
-import java.awt.Frame
-import java.awt.KeyboardFocusManager
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.io.File
@@ -34,30 +36,42 @@ private const val MAX_TXT_BYTES = 5L * 1024 * 1024
 internal fun rememberTextFilePicker(onRead: (Result<String>) -> Unit): () -> Unit {
     val scope = rememberCoroutineScope()
     val deliver by rememberUpdatedState(onRead)
+    var picking by remember { mutableStateOf(false) }
     return {
-        val parent = KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow as? Frame
-        val dialog = FileDialog(parent, "Elegir la lista de gramática (TXT)", FileDialog.LOAD)
-        try {
-            // Windows filtra por este patrón; otros sistemas, por el FilenameFilter.
-            dialog.file = "*.txt"
-            dialog.setFilenameFilter { _, name -> name.endsWith(".txt", ignoreCase = true) }
-            dialog.isVisible = true
-            val name = dialog.file
-            if (name != null) {
-                val file = File(dialog.directory, name)
-                scope.launch {
-                    val read = try {
-                        Result.success(withContext(Dispatchers.IO) { readTextFile(file) })
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Result.failure(IOException("No se pudo leer «${file.name}»: ${e.message ?: e.javaClass.simpleName}"))
+        if (!picking) {
+            picking = true
+            scope.launch {
+                try {
+                    val file = awaitSwingDialog { parent ->
+                        val dialog = FileDialog(parent, "Elegir la lista de gramática (TXT)", FileDialog.LOAD)
+                        try {
+                            // Windows filtra por este patrón; otros sistemas, por el FilenameFilter.
+                            dialog.file = "*.txt"
+                            dialog.setFilenameFilter { _, name -> name.endsWith(".txt", ignoreCase = true) }
+                            dialog.isVisible = true
+                            dialog.file?.let { File(dialog.directory, it) }
+                        } finally {
+                            dialog.dispose()
+                        }
                     }
-                    deliver(read)
+                    if (file != null) {
+                        val read = try {
+                            Result.success(withContext(Dispatchers.IO) { readTextFile(file) })
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Result.failure(IOException("No se pudo leer «${file.name}»: ${e.message ?: e.javaClass.simpleName}"))
+                        }
+                        deliver(read)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    deliver(Result.failure(IOException("No se pudo abrir el selector de archivos: ${e.message ?: e.javaClass.simpleName}")))
+                } finally {
+                    picking = false
                 }
             }
-        } finally {
-            dialog.dispose()
         }
     }
 }

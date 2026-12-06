@@ -1,22 +1,39 @@
 package com.jorge.koreandiary.desktop
 
 import com.jorge.koreandiary.ImportedLessons
+import com.jorge.koreandiary.desktop.ui.awaitSwingDialog
 import com.jorge.koreandiary.settings.SecretStore
 import com.jorge.koreandiary.settings.SettingsStore
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.swing.Swing
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
+import java.awt.Dialog
+import java.awt.GraphicsEnvironment
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import javax.swing.JDialog
+import javax.swing.SwingUtilities
 
 /** Endurecimiento de escritorio (bloque 4): ajustes/DPAPI (A7), OAuth loopback (A8) y focusList (M10). */
 class DesktopHardeningTest {
@@ -116,6 +133,65 @@ class DesktopHardeningTest {
             assertNull(cachedField.get(auth))
         } finally {
             dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun awaitSwingDialogEvitaReentradaEnFlushCoroutineDispatcher() = runBlocking {
+        Assume.assumeFalse("Requiere entorno gráfico para abrir un diálogo modal", GraphicsEnvironment.isHeadless())
+        val dispatcherClass = Class.forName("androidx.compose.ui.platform.FlushCoroutineDispatcher")
+        val flushMethod = dispatcherClass.getMethod("flush")
+        val swingScope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
+        val flushDispatcher = dispatcherClass.getConstructor(CoroutineScope::class.java)
+            .newInstance(swingScope) as CoroutineDispatcher
+        val errors = CopyOnWriteArrayList<Throwable>()
+        val scope = CoroutineScope(
+            SupervisorJob() + flushDispatcher + CoroutineExceptionHandler { _, e -> errors.add(e) },
+        )
+        try {
+            val pressCount = AtomicInteger()
+            val nestedCount = AtomicInteger()
+            val picked = CompletableDeferred<String>()
+
+            // Mismo patrón que un clic en Compose Desktop: primero la corrutina de liberación del clic
+            // y en el mismo flush la corrutina que abre el selector de archivos.
+            scope.launch { pressCount.incrementAndGet() }
+            scope.launch {
+                val value = awaitSwingDialog { parent ->
+                    val dialog = JDialog(parent, "Prueba modal", Dialog.ModalityType.APPLICATION_MODAL)
+                    try {
+                        // Mientras el diálogo modal bombea el EDT, Compose encola otro trabajo y llama flush().
+                        SwingUtilities.invokeLater {
+                            scope.launch { nestedCount.incrementAndGet() }
+                            flushMethod.invoke(flushDispatcher)
+                            dialog.dispose()
+                        }
+                        dialog.setSize(120, 80)
+                        dialog.isVisible = true
+                        "elegido.json"
+                    } finally {
+                        dialog.dispose()
+                    }
+                }
+                picked.complete(value)
+            }
+
+            // Ejecutar el flush inicial en el EDT, igual que ComposeScene antes de dibujar un cuadro.
+            SwingUtilities.invokeAndWait { flushMethod.invoke(flushDispatcher) }
+
+            assertEquals("elegido.json", withTimeout(10_000) { picked.await() })
+            assertEquals("La continuación del clic solo debe ejecutarse una vez", 1, pressCount.get())
+            assertEquals(1, nestedCount.get())
+            assertTrue("No debe ocurrir CoroutinesInternalError en FlushCoroutineDispatcher: $errors", errors.isEmpty())
+
+            // Un error dentro del selector debe propagarse al llamador para que finally libere el botón.
+            val failure = runCatching {
+                awaitSwingDialog<String> { error("selector no disponible") }
+            }.exceptionOrNull()
+            assertEquals("selector no disponible", failure?.message)
+        } finally {
+            scope.cancel()
+            swingScope.cancel()
         }
     }
 }

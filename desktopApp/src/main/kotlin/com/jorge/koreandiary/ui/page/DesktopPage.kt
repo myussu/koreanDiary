@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.*
 import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.desktop.DesktopPaths
+import com.jorge.koreandiary.desktop.ui.awaitSwingDialog
 import com.jorge.koreandiary.data.db.PageStatus
 import com.jorge.koreandiary.mascot.*
 import com.jorge.koreandiary.ui.*
@@ -129,29 +130,30 @@ internal fun AppContainer.pageSpeech() = KoreanSpeech()
                 if (share.strokes.isNotEmpty()) {
                     Text("Guarda la hoja si quieres adjuntarla al mismo mensaje.")
                     AppOutlinedButton(enabled = !savingImage, onClick = {
-                        val dialog = FileDialog(KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow as? Frame,
-                            "Guardar la hoja manuscrita", FileDialog.SAVE)
-                        val target = try {
-                            dialog.file = "pagina.png"
-                            dialog.isVisible = true
-                            dialog.file?.let { name ->
-                                File(dialog.directory, if (name.endsWith(".png", true)) name else "$name.png")
-                            }
-                        } finally { dialog.dispose() }
-                        if (target != null) {
-                            savingImage = true
-                            info = "Guardando imagen…"
-                            scope.launch {
-                                try {
+                        savingImage = true
+                        scope.launch {
+                            try {
+                                val target = awaitSwingDialog { parent ->
+                                    val dialog = FileDialog(parent, "Guardar la hoja manuscrita", FileDialog.SAVE)
+                                    try {
+                                        dialog.file = "pagina.png"
+                                        dialog.isVisible = true
+                                        dialog.file?.let { name ->
+                                            File(dialog.directory, if (name.endsWith(".png", true)) name else "$name.png")
+                                        }
+                                    } finally { dialog.dispose() }
+                                }
+                                if (target != null) {
+                                    info = "Guardando imagen…"
                                     withContext(Dispatchers.IO) { ImageIO.write(renderSheet(share), "png", target) }
                                     info = "Imagen guardada en " + target.name
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    info = "No se pudo guardar la imagen: " + e.message
-                                } finally {
-                                    savingImage = false
                                 }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                info = "No se pudo guardar la imagen: " + e.message
+                            } finally {
+                                savingImage = false
                             }
                         }
                     }) { Text(if (savingImage) "Guardando…" else "Guardar imagen…") }
