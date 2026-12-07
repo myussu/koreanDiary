@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
@@ -31,6 +32,7 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.hypot
 
@@ -45,8 +47,8 @@ enum class InkTool {
 private const val EXTRA_LINES = 6
 
 /**
- * Desplazamiento vertical del lienzo. La página crece hacia abajo: siempre hay [EXTRA_LINES]
- * libres debajo de lo escrito y de la zona revisada, para reescribir las correcciones.
+ * Desplazamiento vertical (y horizontal cuando el zoom supera el ancho visible) del lienzo.
+ * La página crece hacia abajo: siempre hay [EXTRA_LINES] libres debajo de lo escrito y de la zona revisada.
  */
 @Stable
 class InkScrollState {
@@ -54,25 +56,77 @@ class InkScrollState {
         internal set
     var maxOffset by mutableFloatStateOf(0f)
         internal set
+    var offsetX by mutableFloatStateOf(0f)
+        internal set
+    var maxOffsetX by mutableFloatStateOf(0f)
+        internal set
     internal var lineHeight = 1f
+    internal var zoom = 1f
+    var viewportWidth by mutableFloatStateOf(0f)
+        internal set
+    var viewportHeight by mutableFloatStateOf(0f)
+        internal set
 
     fun scrollBy(dy: Float) {
         offset = (offset + dy).coerceIn(0f, maxOffset)
     }
 
+    fun scrollTo(y: Float) {
+        offset = y.coerceIn(0f, maxOffset)
+    }
+
+    fun scrollByX(dx: Float) {
+        offsetX = (offsetX + dx).coerceIn(0f, maxOffsetX)
+    }
+
+    fun scrollToX(x: Float) {
+        offsetX = x.coerceIn(0f, maxOffsetX)
+    }
+
     /** Lleva la línea [line] cerca del borde superior (deja una línea de contexto encima). */
     fun scrollToLine(line: Int) {
-        offset = ((line - 1).coerceAtLeast(0) * lineHeight).coerceIn(0f, maxOffset)
+        offset = ((line - 1).coerceAtLeast(0) * lineHeight * zoom).coerceIn(0f, maxOffset)
+    }
+
+    /**
+     * Al cambiar el zoom de [oldZoom] a [newZoom], mantiene fija la línea bajo [anchorY]
+     * (en px de pantalla del lienzo; por defecto, el centro vertical) para no perder el lugar.
+     */
+    fun keepAnchorOnZoom(oldZoom: Float, newZoom: Float, anchorY: Float = viewportHeight / 2f) {
+        if (oldZoom <= 0f || newZoom <= 0f || oldZoom == newZoom) return
+        val canonicalY = (offset + anchorY) / oldZoom
+        offset = (canonicalY * newZoom - anchorY).coerceAtLeast(0f)
+        if (viewportWidth > 0f) {
+            val anchorX = viewportWidth / 2f
+            val canonicalX = (offsetX + anchorX) / oldZoom
+            offsetX = (canonicalX * newZoom - anchorX).coerceAtLeast(0f)
+        }
     }
 }
 
 @Composable
 fun rememberInkScrollState() = remember { InkScrollState() }
 
-/** Alto de la página según lo escrito, la zona revisada y el alto visible. */
-fun inkContentHeight(strokes: List<InkStroke>, lineHeight: Float, reviewedLines: Int, viewport: Float): Float {
+/**
+ * Alto de la página (en coordenadas lógicas de la hoja) según lo escrito, la zona revisada y el alto visible.
+ * Con [scrollBeyondContent] (PC), deja margen suficiente debajo de lo último escrito/revisado para poder
+ * desplazar la hoja hacia abajo con el scroll y escribir a media altura en monitores altos.
+ */
+fun inkContentHeight(
+    strokes: List<InkStroke>,
+    lineHeight: Float,
+    reviewedLines: Int,
+    viewport: Float,
+    scrollBeyondContent: Boolean = false,
+): Float {
     val lastInkLine = strokes.maxOfOrNull { it.lineIndex(lineHeight) } ?: -1
-    val lines = maxOf(lastInkLine + 1, reviewedLines) + EXTRA_LINES
+    val usedLines = maxOf(lastInkLine + 1, reviewedLines)
+    val extra = if (scrollBeyondContent && lineHeight > 1f) {
+        maxOf(EXTRA_LINES, ceil((viewport * 0.85f) / lineHeight).toInt())
+    } else {
+        EXTRA_LINES
+    }
+    val lines = usedLines + extra
     return maxOf(viewport, lines * lineHeight)
 }
 
@@ -112,6 +166,14 @@ fun InkCanvas(
      * desplaza. Sin esto, la rueda del ratón sobre el recuadro se llevaba lo escrito fuera de la vista.
      */
     fixed: Boolean = false,
+    /** Factor de zoom visual (1f = 100%). No altera las coordenadas guardadas de la tinta. */
+    zoom: Float = 1f,
+    /** Ancho lógico de la hoja en px sin zoom (<= 0 usa el ancho del lienzo dividido entre [zoom]). */
+    pageWidthPx: Float = 0f,
+    /** Dejar espacio libre debajo de lo escrito para poder bajar la hoja con scroll en PC. */
+    scrollBeyondContent: Boolean = false,
+    /** Si es false, el contenedor padre maneja la rueda del ratón y la barra de desplazamiento. */
+    handleScrollWheel: Boolean = true,
 ) {
     // El trazo en curso: una lista simple y un contador que avisa al dibujo. El lápiz manda cientos
     // de puntos por segundo; una lista de estado haría una copia por cada uno.
@@ -120,6 +182,8 @@ fun InkCanvas(
     val currentOnStroke by rememberUpdatedState(onStrokeFinished)
     val currentOnErase by rememberUpdatedState(onErase)
     val currentOnInsertLine by rememberUpdatedState(onInsertLine)
+    val safeZoom = zoom.coerceIn(0.5f, 4f)
+    val currentZoom by rememberUpdatedState(safeZoom)
     // La forma de cada trazo se calcula una sola vez: al agregar o borrar uno, solo se arma el nuevo.
     val shaper = remember { StrokeShaper() }
     val shapeCache = remember { ShapeCache(shaper) }
@@ -128,29 +192,55 @@ fun InkCanvas(
     }
     val liveShape = remember { StrokeShape(Path()) }
     val uniformStyle = remember(strokeWidthPx) { Stroke(width = strokeWidthPx, cap = StrokeCap.Round, join = StrokeJoin.Round) }
-    var viewport by remember { mutableFloatStateOf(0f) }
-    val contentHeight = if (fixed) viewport else inkContentHeight(strokes, lineHeightPx, reviewedLines, viewport)
+    var viewportW by remember { mutableFloatStateOf(0f) }
+    var viewportH by remember { mutableFloatStateOf(0f) }
+    val canonicalW = if (pageWidthPx > 0f) pageWidthPx else (viewportW / safeZoom).coerceAtLeast(1f)
+    val currentCanonicalW by rememberUpdatedState(canonicalW)
+    val viewportCanonicalH = viewportH / safeZoom
+    val contentHeightCanonical = if (fixed) viewportCanonicalH else inkContentHeight(
+        strokes = strokes,
+        lineHeight = lineHeightPx,
+        reviewedLines = reviewedLines,
+        viewport = viewportCanonicalH,
+        scrollBeyondContent = scrollBeyondContent,
+    )
+    val contentHeightScreen = contentHeightCanonical * safeZoom
+    val contentWidthScreen = canonicalW * safeZoom
 
     SideEffect {
         scroll.lineHeight = lineHeightPx
-        scroll.maxOffset = (contentHeight - viewport).coerceAtLeast(0f)
+        scroll.zoom = safeZoom
+        scroll.viewportWidth = viewportW
+        scroll.viewportHeight = viewportH
+        scroll.maxOffset = (contentHeightScreen - viewportH).coerceAtLeast(0f)
+        scroll.maxOffsetX = (contentWidthScreen - viewportW).coerceAtLeast(0f)
         if (scroll.offset > scroll.maxOffset) scroll.offset = scroll.maxOffset
+        if (scroll.offsetX > scroll.maxOffsetX) scroll.offsetX = scroll.maxOffsetX
+    }
+
+    val wheelModifier = if (handleScrollWheel) {
+        Modifier.pointerInput(scroll, lineHeightPx) {
+            awaitPointerEventScope {
+                while (true) {
+                    val change = awaitPointerEvent().changes.firstOrNull() ?: continue
+                    if (change.scrollDelta.y != 0f) {
+                        scroll.scrollBy(change.scrollDelta.y * lineHeightPx * currentZoom)
+                        change.consume()
+                    }
+                }
+            }
+        }
+    } else {
+        Modifier
     }
 
     Box(
         modifier = modifier
-            .onSizeChanged { viewport = it.height.toFloat() }
-            .pointerInput(scroll, lineHeightPx) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val change = awaitPointerEvent().changes.firstOrNull() ?: continue
-                        if (change.scrollDelta.y != 0f) {
-                            scroll.scrollBy(change.scrollDelta.y * lineHeightPx)
-                            change.consume()
-                        }
-                    }
-                }
+            .onSizeChanged {
+                viewportW = it.width.toFloat()
+                viewportH = it.height.toFloat()
             }
+            .then(wheelModifier)
             .pointerInput(tool, stylusOnly, lineHeightPx, fixed) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -159,7 +249,8 @@ fun InkCanvas(
 
                     // Insertar línea: un toque (con lápiz o dedo) sobre la línea elegida.
                     if (tool == InkTool.INSERT_LINE) {
-                        val line = if (lineHeightPx > 1f) floor((down.position.y + scroll.offset) / lineHeightPx).toInt() else 0
+                        val z = currentZoom
+                        val line = if (lineHeightPx > 1f) floor(((down.position.y + scroll.offset) / z) / lineHeightPx).toInt().coerceAtLeast(0) else 0
                         down.consume()
                         while (true) {
                             val event = awaitPointerEvent()
@@ -176,7 +267,9 @@ fun InkCanvas(
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) break
-                            scroll.scrollBy(-change.positionChange().y)
+                            val d = change.positionChange()
+                            scroll.scrollBy(-d.y)
+                            scroll.scrollByX(-d.x)
                             change.consume()
                         }
                         return@awaitEachGesture
@@ -184,10 +277,13 @@ fun InkCanvas(
 
                     // Dentro de la hoja: el gesto sigue llegando aunque el lápiz salga del lienzo, y un
                     // trazo que terminaba fuera del borde quedaba guardado con puntos fuera de la página.
-                    fun page(p: Offset) = Offset(
-                        p.x.coerceIn(0f, size.width.toFloat()),
-                        (p.y + scroll.offset).coerceIn(0f, if (fixed) size.height.toFloat() else Float.MAX_VALUE),
-                    )
+                    fun page(p: Offset): Offset {
+                        val z = currentZoom
+                        return Offset(
+                            ((p.x + scroll.offsetX) / z).coerceIn(0f, currentCanonicalW),
+                            ((p.y + scroll.offset) / z).coerceIn(0f, if (fixed) size.height / z else Float.MAX_VALUE),
+                        )
+                    }
                     var erasing = tool == InkTool.ERASER || down.type == PointerType.Eraser || (downSample >= 0 && downSample and 2048 != 0)
                     var scrolling = false
                     try {
@@ -213,6 +309,7 @@ fun InkCanvas(
                             if (scrolling) {
                                 if (pressed.isEmpty()) break
                                 scroll.scrollBy(-pressed.map { it.positionChange().y }.average().toFloat())
+                                scroll.scrollByX(-pressed.map { it.positionChange().x }.average().toFloat())
                                 event.changes.forEach { it.consume() }
                                 continue
                             }
@@ -252,33 +349,37 @@ fun InkCanvas(
             },
     ) {
         // Lo ya escrito. Capa guardada como imagen: se vuelve a pintar solo si cambian los trazos,
-        // el desplazamiento o los colores, no con cada punto del lápiz.
+        // el desplazamiento, el zoom o los colores, no con cada punto del lápiz.
         Canvas(Modifier.matchParentSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
-            val offset = scroll.offset.coerceIn(0f, (contentHeight - size.height).coerceAtLeast(0f))
-            translate(top = -offset) {
-                if (reviewedLines > 0 && lineHeightPx > 1f) {
-                    drawRect(reviewedTint, size = size.copy(height = reviewedLines * lineHeightPx))
-                }
-                // Solo las líneas visibles.
-                if (lineHeightPx > 1f) {
-                    var y = (floor(offset / lineHeightPx) + 1) * lineHeightPx
-                    while (y < offset + size.height) {
-                        drawLine(lineColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.5f)
-                        y += lineHeightPx
+            val offsetY = scroll.offset.coerceIn(0f, (contentHeightScreen - size.height).coerceAtLeast(0f))
+            val offsetX = scroll.offsetX.coerceIn(0f, (contentWidthScreen - size.width).coerceAtLeast(0f))
+            val top = offsetY / safeZoom
+            val bottom = (offsetY + size.height) / safeZoom
+            translate(left = -offsetX, top = -offsetY) {
+                scale(scale = safeZoom, pivot = Offset.Zero) {
+                    if (reviewedLines > 0 && lineHeightPx > 1f) {
+                        drawRect(reviewedTint, size = Size(canonicalW, reviewedLines * lineHeightPx))
+                    }
+                    // Solo las líneas visibles.
+                    if (lineHeightPx > 1f) {
+                        var y = (floor(top / lineHeightPx) + 1) * lineHeightPx
+                        val lineStroke = 1.5f / safeZoom
+                        while (y < bottom) {
+                            drawLine(lineColor, Offset(0f, y), Offset(canonicalW, y), strokeWidth = lineStroke)
+                            y += lineHeightPx
+                        }
+                    }
+                    // Solo los trazos que tocan la parte visible.
+                    for (i in shapes.indices) {
+                        val shape = shapes[i]
+                        if (shape.bottom >= top && shape.top <= bottom) drawShape(shape, inkColor, uniformStyle)
                     }
                 }
-                // Solo los trazos que tocan la parte visible.
-                val top = offset
-                val bottom = offset + size.height
-                for (i in shapes.indices) {
-                    val shape = shapes[i]
-                    if (shape.bottom >= top && shape.top <= bottom) drawShape(shape, inkColor, uniformStyle)
-                }
             }
-            // Barra de desplazamiento fina a la derecha, solo si la página no cabe.
-            if (contentHeight > size.height + 1f) {
-                val barHeight = (size.height * size.height / contentHeight).coerceAtLeast(24f)
-                val barTop = (size.height - barHeight) * (offset / (contentHeight - size.height))
+            // En celular (sin barra arrastrable externa), barra fina a la derecha si la página no cabe.
+            if (handleScrollWheel && contentHeightScreen > size.height + 1f) {
+                val barHeight = (size.height * size.height / contentHeightScreen).coerceAtLeast(24f)
+                val barTop = (size.height - barHeight) * (offsetY / (contentHeightScreen - size.height))
                 drawRect(lineColor, topLeft = Offset(size.width - 4f, barTop), size = Size(4f, barHeight))
             }
         }
@@ -286,9 +387,14 @@ fun InkCanvas(
         // se reutiliza (leer `liveVersion` es lo que lo redibuja cuando llegan puntos).
         Canvas(Modifier.matchParentSize()) {
             if (liveVersion >= 0 && live.size >= 2) {
-                val offset = scroll.offset.coerceIn(0f, (contentHeight - size.height).coerceAtLeast(0f))
+                val offsetY = scroll.offset.coerceIn(0f, (contentHeightScreen - size.height).coerceAtLeast(0f))
+                val offsetX = scroll.offsetX.coerceIn(0f, (contentWidthScreen - size.width).coerceAtLeast(0f))
                 shaper.build(live, strokeWidthPx, pressureEnabled, liveShape)
-                translate(top = -offset) { drawShape(liveShape, inkColor, uniformStyle) }
+                translate(left = -offsetX, top = -offsetY) {
+                    scale(scale = safeZoom, pivot = Offset.Zero) {
+                        drawShape(liveShape, inkColor, uniformStyle)
+                    }
+                }
             }
         }
     }

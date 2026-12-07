@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
 internal const val keyboardEntryAvailable = false
+internal const val pageZoomEnabled = false
 @Composable internal fun KeyboardEntry(vm: PageViewModel, text: String, enabled: Boolean) {}
 internal val pageTestTextEnabled get() = BuildConfig.PRUEBA
 internal fun AppContainer.pageSpeech() = KoreanSpeech(app)

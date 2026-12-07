@@ -31,6 +31,7 @@ import javax.imageio.ImageIO
 
 internal const val pageTestTextEnabled = false
 internal const val keyboardEntryAvailable = true
+internal const val pageZoomEnabled = true
 internal fun AppContainer.pageSpeech() = KoreanSpeech()
 
 @Composable internal fun KeyboardEntry(vm: PageViewModel, text: String, enabled: Boolean) {

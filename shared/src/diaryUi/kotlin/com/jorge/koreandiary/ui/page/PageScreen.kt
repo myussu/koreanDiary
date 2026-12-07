@@ -1,8 +1,11 @@
 package com.jorge.koreandiary.ui.page
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -42,6 +46,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -51,10 +56,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -77,6 +88,7 @@ import com.jorge.koreandiary.data.db.CorrectionStatus
 import com.jorge.koreandiary.data.db.PageKind
 import com.jorge.koreandiary.data.db.PageStatus
 import com.jorge.koreandiary.ink.InkCanvas
+import com.jorge.koreandiary.ink.InkScrollState
 import com.jorge.koreandiary.ink.InkTool
 import com.jorge.koreandiary.ink.rememberInkScrollState
 import com.jorge.koreandiary.mascot.MascotMood
@@ -104,6 +116,8 @@ import com.jorge.koreandiary.ui.formatDate
 import com.jorge.koreandiary.ui.pageStatusLabel
 import com.jorge.koreandiary.ui.paperBackground
 import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
@@ -156,6 +170,21 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
     // Al salir de la app (o apagar la pantalla) lo escrito se guarda en el momento, sin esperar la pausa.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.saveNow() }
     val inkScroll = rememberInkScrollState()
+    var zoom by remember { mutableFloatStateOf(if (pageZoomEnabled) settings.pageZoom.coerceIn(MIN_ZOOM, MAX_ZOOM) else 1f) }
+    LaunchedEffect(zoom) {
+        if (!pageZoomEnabled) return@LaunchedEffect
+        delay(300)
+        if (abs(container.settings.state.value.pageZoom - zoom) > 0.005f) {
+            container.settings.update { it.copy(pageZoom = zoom) }
+        }
+    }
+    fun applyZoom(target: Float, anchorY: Float? = null) {
+        if (!pageZoomEnabled) return
+        val next = target.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        if (abs(next - zoom) < 0.001f) return
+        inkScroll.keepAnchorOnZoom(zoom, next, anchorY ?: (inkScroll.viewportHeight / 2f))
+        zoom = next
+    }
 
     val sharing = HandlePageShare(vm)
     val haptics = LocalHapticFeedback.current
@@ -291,10 +320,27 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
         }
     }
 
-    val paperAndTools: @Composable ColumnScope.(paperWidth: Dp, centeredSheet: Boolean) -> Unit = { paperWidth, centeredSheet ->
-        // Con la hoja a su ancho de siempre, lo mismo que 64 dp; si la hoja se achica (pantalla
-        // dividida), el renglón se achica con ella, como la tinta.
-        val lineHeightPx = with(density) { if (lineRatio > 0f) paperWidth.toPx() * lineRatio else 64.dp.toPx() }
+    val paperAndTools: @Composable ColumnScope.(basePaperWidth: Dp, availableWidth: Dp) -> Unit = { basePaperWidth, availableWidth ->
+        // Con la hoja a su ancho base, lo mismo que 64 dp; si la hoja base se achica (pantalla
+        // dividida), el renglón se achica con ella, como la tinta. El zoom en PC solo escala la vista
+        // sin alterar ni el renglón ni las coordenadas guardadas.
+        val basePaperWidthPx = with(density) { basePaperWidth.toPx() }
+        val lineHeightPx = if (lineRatio > 0f) basePaperWidthPx * lineRatio else with(density) { 64.dp.toPx() }
+        val fitZoom = if (pageZoomEnabled && basePaperWidth.value > 0f) {
+            (availableWidth.value / basePaperWidth.value).coerceIn(MIN_ZOOM, MAX_ZOOM)
+        } else 1f
+        val activeZoom = if (pageZoomEnabled) zoom.coerceIn(MIN_ZOOM, MAX_ZOOM) else 1f
+        val visibleSheetWidth = minOf(basePaperWidth * activeZoom, availableWidth)
+        val centeredSheet = availableWidth - visibleSheetWidth >= 24.dp
+        var viewportHeightPx by remember { mutableFloatStateOf(0f) }
+        LaunchedEffect(basePaperWidthPx, lineHeightPx, viewportHeightPx) {
+            if (basePaperWidthPx > 0f && viewportHeightPx > 0f) {
+                vm.onCanvasSized(basePaperWidthPx, (viewportHeightPx / activeZoom).coerceAtLeast(1f), lineHeightPx)
+            }
+        }
+        val latestZoom by rememberUpdatedState(activeZoom)
+        val latestLineHeightPx by rememberUpdatedState(lineHeightPx)
+        val latestApplyZoom by rememberUpdatedState<(Float, Float?) -> Unit> { t, ay -> applyZoom(t, ay) }
         val watchTouches = Modifier.pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
@@ -306,14 +352,44 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
                 }
             }
         }
+        // En PC la rueda del ratón funciona tanto sobre la hoja como sobre los márgenes vacíos a los lados:
+        // rueda = desplazar arriba/abajo, Shift + rueda = izquierda/derecha, Ctrl + rueda = zoom.
+        val wheelScroll = if (pageZoomEnabled) {
+            Modifier.pointerInput(inkScroll) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull() ?: continue
+                        if (change.isConsumed) continue
+                        val delta = change.scrollDelta
+                        if (delta == Offset.Zero) continue
+                        if (event.keyboardModifiers.isCtrlPressed && delta.y != 0f) {
+                            val factor = if (delta.y < 0f) ZOOM_WHEEL_FACTOR else 1f / ZOOM_WHEEL_FACTOR
+                            latestApplyZoom(latestZoom * factor, change.position.y)
+                            change.consume()
+                        } else {
+                            val step = latestLineHeightPx * latestZoom
+                            val dx = if (event.keyboardModifiers.isShiftPressed && delta.x == 0f) delta.y else delta.x
+                            val dy = if (event.keyboardModifiers.isShiftPressed && delta.x == 0f) 0f else delta.y
+                            if (dy != 0f) inkScroll.scrollBy(dy * step)
+                            if (dx != 0f) inkScroll.scrollByX(dx * step)
+                            change.consume()
+                        }
+                    }
+                }
+            }
+        } else {
+            Modifier
+        }
         Box(
             Modifier.weight(1f).fillMaxWidth()
                 .background(if (centeredSheet) scheme.surfaceContainerLowest else paper.background)
-                .then(watchTouches),
+                .then(watchTouches)
+                .then(wheelScroll),
             contentAlignment = Alignment.TopCenter,
         ) {
             Box(
-                if (centeredSheet) Modifier.width(paperWidth).fillMaxHeight().paperBackground(paper)
+                if (centeredSheet) Modifier.width(visibleSheetWidth).fillMaxHeight().paperBackground(paper)
                 else Modifier.fillMaxSize().paperBackground(paper),
             ) {
                 if (centeredSheet) {
@@ -364,11 +440,30 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
                         tool = InkTool.PEN
                     },
                     scroll = inkScroll,
-                    // Ancho fijo de hoja (centrada si sobra espacio). clipToBounds: si el lienzo se achica
+                    zoom = activeZoom,
+                    pageWidthPx = basePaperWidthPx,
+                    scrollBeyondContent = pageZoomEnabled,
+                    handleScrollWheel = !pageZoomEnabled,
+                    // Ancho visual escalado por zoom (centrado si sobra espacio). clipToBounds: si el lienzo se achica
                     // (panel abierto), los trazos no se dibujan encima de los botones.
-                    modifier = Modifier.align(Alignment.TopCenter).width(paperWidth).fillMaxHeight().clipToBounds().testTag("hoja").onSizeChanged {
-                        vm.onCanvasSized(it.width.toFloat(), it.height.toFloat(), lineHeightPx)
+                    modifier = Modifier.align(Alignment.TopCenter).width(visibleSheetWidth).fillMaxHeight().clipToBounds().testTag("hoja").onSizeChanged {
+                        viewportHeightPx = it.height.toFloat()
+                        vm.onCanvasSized(basePaperWidthPx, (it.height / activeZoom).coerceAtLeast(1f), lineHeightPx)
                     },
+                )
+            }
+            if (pageZoomEnabled && inkScroll.maxOffset > 1f) {
+                InkVerticalScrollbar(
+                    scroll = inkScroll,
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+                        .padding(bottom = if (inkScroll.maxOffsetX > 1f) 14.dp else 0.dp),
+                )
+            }
+            if (pageZoomEnabled && inkScroll.maxOffsetX > 1f) {
+                InkHorizontalScrollbar(
+                    scroll = inkScroll,
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .padding(end = if (inkScroll.maxOffset > 1f) 14.dp else 0.dp),
                 )
             }
             (state.phase as? Phase.Busy)?.let { busy ->
@@ -408,7 +503,7 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
         HorizontalDivider(color = scheme.outlineVariant)
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Row(
-                Modifier.widthIn(max = if (centeredSheet) paperWidth else Dp.Unspecified)
+                Modifier.widthIn(max = if (centeredSheet) maxOf(visibleSheetWidth, basePaperWidth) else Dp.Unspecified)
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -424,6 +519,26 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
                     }
                     AppTextButton(onClick = vm::undo, enabled = state.canUndo) { Text("Deshacer") }
                     AppTextButton(onClick = vm::redo, enabled = state.canRedo) { Text("Rehacer") }
+                    if (pageZoomEnabled) {
+                        AppTextButton(
+                            onClick = { applyZoom(activeZoom - ZOOM_STEP) },
+                            enabled = activeZoom > MIN_ZOOM + 0.005f,
+                            modifier = Modifier.testTag("zoom_menos"),
+                        ) { Text("−") }
+                        AppTextButton(
+                            onClick = { applyZoom(if (abs(activeZoom - 1f) < 0.02f) fitZoom else 1f) },
+                            modifier = Modifier.testTag("zoom_valor"),
+                        ) { Text("${(activeZoom * 100).roundToInt()}%") }
+                        AppTextButton(
+                            onClick = { applyZoom(activeZoom + ZOOM_STEP) },
+                            enabled = activeZoom < MAX_ZOOM - 0.005f,
+                            modifier = Modifier.testTag("zoom_mas"),
+                        ) { Text("+") }
+                        if (fitZoom > 1.03f) {
+                            val atFit = abs(activeZoom - fitZoom) < 0.03f
+                            AppToggle("Ancho", atFit) { applyZoom(if (atFit) 1f else fitZoom) }
+                        }
+                    }
                 }
                 val busy = state.phase is Phase.Busy
                 if (keyboardEntryAvailable && page != null) KeyboardEntry(vm, page.confirmedText.orEmpty(), !busy && state.phase == Phase.Writing)
@@ -442,13 +557,13 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
 
     val latestHeader by rememberUpdatedState<@Composable () -> Unit> { header() }
     val latestPanels by rememberUpdatedState<@Composable (Boolean) -> Unit> { side -> panels(side) }
-    val latestPaperAndTools by rememberUpdatedState<@Composable ColumnScope.(Dp, Boolean) -> Unit> { w, centered -> paperAndTools(w, centered) }
+    val latestPaperAndTools by rememberUpdatedState<@Composable ColumnScope.(Dp, Dp) -> Unit> { base, avail -> paperAndTools(base, avail) }
     // movableContentOf conserva el estado interno (borradores de «¿Cómo digo?», paneles, escena) al cambiar de orientación.
     val movableHeader = remember { movableContentOf { latestHeader() } }
     val movablePanels = remember { movableContentOf<Boolean> { side -> latestPanels(side) } }
     val movablePaperAndTools = remember {
-        movableContentOf<Dp, Boolean> { w, centered ->
-            Column(Modifier.fillMaxSize()) { latestPaperAndTools(this, w, centered) }
+        movableContentOf<Dp, Dp> { base, avail ->
+            Column(Modifier.fillMaxSize()) { latestPaperAndTools(this, base, avail) }
         }
     }
 
@@ -461,12 +576,11 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
         val sideBySide = maxWidth > maxHeight && maxWidth - minPaperForSide >= 240.dp
         if (sideBySide) {
             // En monitores anchos de PC se acota la barra lateral para no dejar un vacío negro enorme:
-            // la hoja queda centrada con bordes suaves en el espacio principal a la derecha.
+            // la hoja queda centrada con bordes suaves y el zoom permite aprovechar el espacio a los lados.
             val minSide = minOf(320.dp, maxWidth - minPaperForSide)
             val sidebarWidth = (maxWidth - preferredPaper).coerceIn(minSide, 460.dp)
             val rightPaneWidth = maxWidth - sidebarWidth
-            val paperWidth = minOf(preferredPaper, rightPaneWidth)
-            val centeredSheet = rightPaneWidth - paperWidth >= 24.dp
+            val basePaperWidth = minOf(preferredPaper, rightPaneWidth)
             Row(Modifier.fillMaxSize()) {
                 Column(Modifier.width(sidebarWidth).fillMaxHeight().verticalScroll(rememberScrollState())) {
                     movableHeader()
@@ -474,18 +588,18 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
                 }
                 VerticalDivider(color = scheme.outlineVariant)
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    movablePaperAndTools(paperWidth, centeredSheet)
+                    movablePaperAndTools(basePaperWidth, rightPaneWidth)
                 }
             }
         } else {
-            val paperWidth = minOf(preferredPaper, maxWidth)
-            val centeredSheet = maxWidth - paperWidth >= 24.dp
+            val totalWidth = maxWidth
+            val basePaperWidth = minOf(preferredPaper, totalWidth)
             Column(Modifier.fillMaxSize()) {
                 movableHeader()
                 movablePanels(false)
                 HorizontalDivider(color = scheme.outlineVariant)
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    movablePaperAndTools(paperWidth, centeredSheet)
+                    movablePaperAndTools(basePaperWidth, totalWidth)
                 }
             }
         }
@@ -529,6 +643,135 @@ private const val SCENE_IDLE_MS = 30_000L
 
 /** Cuánto se mantiene la pantalla encendida sin que toques la hoja. */
 private const val KEEP_SCREEN_ON_MS = 5 * 60_000L
+
+private const val MIN_ZOOM = 0.75f
+private const val MAX_ZOOM = 2.5f
+private const val ZOOM_STEP = 0.15f
+private const val ZOOM_WHEEL_FACTOR = 1.12f
+
+/** Barra de desplazamiento vertical arrastrable para la hoja en PC. */
+@Composable
+private fun InkVerticalScrollbar(scroll: InkScrollState, modifier: Modifier = Modifier) {
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    var dragging by remember { mutableStateOf(false) }
+    var trackHeight by remember { mutableFloatStateOf(0f) }
+    Canvas(
+        modifier
+            .width(14.dp)
+            .onSizeChanged { trackHeight = it.height.toFloat() }
+            .pointerInput(scroll) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = true)
+                    val maxOff = scroll.maxOffset
+                    val h = trackHeight
+                    if (maxOff <= 1f || h <= 1f) return@awaitEachGesture
+                    val total = scroll.viewportHeight + maxOff
+                    val thumbH = (h * (scroll.viewportHeight / total)).coerceIn(36f, h)
+                    val scrollable = (h - thumbH).coerceAtLeast(1f)
+                    val thumbTop = scrollable * (scroll.offset / maxOff)
+                    if (down.position.y < thumbTop || down.position.y > thumbTop + thumbH) {
+                        scroll.scrollTo(((down.position.y - thumbH / 2f) / scrollable) * maxOff)
+                    }
+                    dragging = true
+                    down.consume()
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            val dy = change.positionChange().y
+                            if (dy != 0f) {
+                                val curMax = scroll.maxOffset
+                                val curTotal = scroll.viewportHeight + curMax
+                                val curThumbH = (trackHeight * (scroll.viewportHeight / curTotal)).coerceIn(36f, trackHeight)
+                                val curScrollable = (trackHeight - curThumbH).coerceAtLeast(1f)
+                                scroll.scrollBy((dy / curScrollable) * curMax)
+                                change.consume()
+                            }
+                        }
+                    } finally {
+                        dragging = false
+                    }
+                }
+            },
+    ) {
+        val maxOff = scroll.maxOffset
+        if (maxOff <= 1f || size.height <= 1f) return@Canvas
+        val total = scroll.viewportHeight + maxOff
+        val thumbH = (size.height * (scroll.viewportHeight / total)).coerceIn(36f, size.height)
+        val scrollable = (size.height - thumbH).coerceAtLeast(1f)
+        val thumbTop = scrollable * (scroll.offset / maxOff).coerceIn(0f, 1f)
+        val barW = if (dragging) 7.dp.toPx() else 5.dp.toPx()
+        drawRoundRect(
+            color = color.copy(alpha = if (dragging) 0.72f else 0.42f),
+            topLeft = Offset(size.width - barW - 3.dp.toPx(), thumbTop),
+            size = Size(barW, thumbH),
+            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+        )
+    }
+}
+
+/** Barra de desplazamiento horizontal arrastrable cuando el zoom supera el ancho disponible en PC. */
+@Composable
+private fun InkHorizontalScrollbar(scroll: InkScrollState, modifier: Modifier = Modifier) {
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    var dragging by remember { mutableStateOf(false) }
+    var trackWidth by remember { mutableFloatStateOf(0f) }
+    Canvas(
+        modifier
+            .height(14.dp)
+            .onSizeChanged { trackWidth = it.width.toFloat() }
+            .pointerInput(scroll) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = true)
+                    val maxOff = scroll.maxOffsetX
+                    val w = trackWidth
+                    if (maxOff <= 1f || w <= 1f) return@awaitEachGesture
+                    val total = scroll.viewportWidth + maxOff
+                    val thumbW = (w * (scroll.viewportWidth / total)).coerceIn(36f, w)
+                    val scrollable = (w - thumbW).coerceAtLeast(1f)
+                    val thumbLeft = scrollable * (scroll.offsetX / maxOff)
+                    if (down.position.x < thumbLeft || down.position.x > thumbLeft + thumbW) {
+                        scroll.scrollToX(((down.position.x - thumbW / 2f) / scrollable) * maxOff)
+                    }
+                    dragging = true
+                    down.consume()
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            val dx = change.positionChange().x
+                            if (dx != 0f) {
+                                val curMax = scroll.maxOffsetX
+                                val curTotal = scroll.viewportWidth + curMax
+                                val curThumbW = (trackWidth * (scroll.viewportWidth / curTotal)).coerceIn(36f, trackWidth)
+                                val curScrollable = (trackWidth - curThumbW).coerceAtLeast(1f)
+                                scroll.scrollByX((dx / curScrollable) * curMax)
+                                change.consume()
+                            }
+                        }
+                    } finally {
+                        dragging = false
+                    }
+                }
+            },
+    ) {
+        val maxOff = scroll.maxOffsetX
+        if (maxOff <= 1f || size.width <= 1f) return@Canvas
+        val total = scroll.viewportWidth + maxOff
+        val thumbW = (size.width * (scroll.viewportWidth / total)).coerceIn(36f, size.width)
+        val scrollable = (size.width - thumbW).coerceAtLeast(1f)
+        val thumbLeft = scrollable * (scroll.offsetX / maxOff).coerceIn(0f, 1f)
+        val barH = if (dragging) 7.dp.toPx() else 5.dp.toPx()
+        drawRoundRect(
+            color = color.copy(alpha = if (dragging) 0.72f else 0.42f),
+            topLeft = Offset(thumbLeft, size.height - barH - 3.dp.toPx()),
+            size = Size(thumbW, barH),
+            cornerRadius = CornerRadius(barH / 2f, barH / 2f),
+        )
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

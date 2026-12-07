@@ -37,6 +37,7 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
     private val _state = MutableStateFlow(defaults.copy(
         profile = json.optString("profile", defaults.profile), level = json.optString("level", defaults.level),
         grammarLevels = json.optString("grammarLevels", defaults.grammarLevels), lineRatio = json.optDouble("lineRatio", 0.0).toFloat(),
+        pageZoom = json.optDouble("pageZoom", 1.0).toFloat().coerceIn(0.75f, 2.5f),
         defaultProvider = json.optString("defaultProvider", defaults.defaultProvider), fixedAi = json.optBoolean("fixedAi", false),
         explainProvider = json.optString("explainProvider", defaults.explainProvider), azureEffort = json.optString("azureEffort", defaults.azureEffort),
         geminiDailyLimit = json.optInt("geminiDailyLimit", defaults.geminiDailyLimit), azureDailyLimit = json.optInt("azureDailyLimit", defaults.azureDailyLimit),
@@ -58,6 +59,7 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
         // Escribir una copia antes de mutar en memoria: si el disco falla, el estado sigue consistente.
         val next = JSONObject(json.toString())
             .put("profile", s.profile).put("level", s.level).put("grammarLevels", s.grammarLevels).put("lineRatio", s.lineRatio.toDouble())
+            .put("pageZoom", s.pageZoom.toDouble())
             .put("defaultProvider", s.defaultProvider).put("fixedAi", s.fixedAi).put("geminiModel", s.geminiModel)
             .put("explainModel", s.explainModel).put("azureEndpoint", s.azureEndpoint).put("azureDeployment", s.azureDeployment)
             .put("explainProvider", s.explainProvider).put("azureEffort", s.azureEffort)

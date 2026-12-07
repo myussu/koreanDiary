@@ -3,7 +3,9 @@ package com.jorge.koreandiary.desktop
 import com.jorge.koreandiary.ImportedLessons
 import com.jorge.koreandiary.desktop.ui.awaitSwingDialog
 import com.jorge.koreandiary.ink.InkPoint
+import com.jorge.koreandiary.ink.InkScrollState
 import com.jorge.koreandiary.ink.InkStroke
+import com.jorge.koreandiary.ink.inkContentHeight
 import com.jorge.koreandiary.settings.SecretStore
 import com.jorge.koreandiary.settings.SettingsStore
 import com.jorge.koreandiary.ui.page.renderSheetPng
@@ -51,10 +53,12 @@ class DesktopHardeningTest {
             val settings = SettingsStore(dir)
             assertEquals("3A", settings.state.value.level)
             assertFalse(settings.state.value.aiHandwritingRead)
-            settings.update { it.copy(level = "4B", aiHandwritingRead = true) }
+            assertEquals(1f, settings.state.value.pageZoom, 0.001f)
+            settings.update { it.copy(level = "4B", aiHandwritingRead = true, pageZoom = 1.6f) }
             val reloaded = SettingsStore(dir).state.value
             assertEquals("4B", reloaded.level)
             assertTrue(reloaded.aiHandwritingRead)
+            assertEquals(1.6f, reloaded.pageZoom, 0.001f)
 
             val secrets = SecretStore(dir)
             assertNull("Un secreto corrupto no debe crashear con Win32Exception", secrets.get(SecretStore.GEMINI_KEY))
@@ -217,5 +221,27 @@ class DesktopHardeningTest {
         val img = javax.imageio.ImageIO.read(bytes.inputStream())
         assertTrue("Debe incluir margen y ancho de hoja", img.width >= 820)
         assertTrue("Debe recortar renglones vacíos debajo de la tinta (altura=${img.height})", img.height < 400)
+    }
+
+    @Test
+    fun scrollBeyondContentYAnclaDeZoomFuncionanEnMonitorAlto() {
+        val strokes = listOf(InkStroke(listOf(InkPoint(20f, 700f, 1L), InkPoint(120f, 700f, 2L))))
+        val lineHeight = 90f
+        val viewport = 1300f
+        // Con 8 líneas escritas en un monitor alto (1300 px): sin margen extra apenas no hay scroll;
+        // con scrollBeyondContent (PC) sí hay recorrido cómodo para subir la línea activa.
+        val compact = inkContentHeight(strokes, lineHeight, reviewedLines = 8, viewport = viewport, scrollBeyondContent = false)
+        val desktop = inkContentHeight(strokes, lineHeight, reviewedLines = 8, viewport = viewport, scrollBeyondContent = true)
+        assertEquals(viewport, compact, 0.01f)
+        assertTrue("En PC debe sobrar altura para bajar la hoja (altura=$desktop)", desktop > viewport + lineHeight * 4)
+
+        // Al cambiar de zoom 1.0 -> 1.5 con ancla en y=400, la línea lógica bajo el cursor queda fija.
+        val scroll = InkScrollState()
+        scroll.maxOffset = 2000f
+        scroll.scrollTo(200f)
+        val canonicalBefore = (scroll.offset + 400f) / 1.0f
+        scroll.keepAnchorOnZoom(oldZoom = 1.0f, newZoom = 1.5f, anchorY = 400f)
+        val canonicalAfter = (scroll.offset + 400f) / 1.5f
+        assertEquals(canonicalBefore, canonicalAfter, 0.01f)
     }
 }

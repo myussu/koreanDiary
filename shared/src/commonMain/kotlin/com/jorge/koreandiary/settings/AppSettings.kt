@@ -67,6 +67,8 @@ data class AppSettings(
      * vez que abres una página con el renglón de siempre (64 dp) y viaja con la copia de los ajustes.
      */
     val lineRatio: Float = 0f,
+    /** Zoom visual de la hoja en PC (0,75–2,5; solo presentación, no cambia las coordenadas de la tinta). */
+    val pageZoom: Float = 1f,
     /** Escenas: los bordes de la página reaccionan a lo que escribes (mar, pasto, viento…). */
     val liveScene: Boolean = true,
     /** Escenas: tu servidor de ComfyUI por Tailscale, p. ej. http://truenas:8188 ("" = sin servidor). */

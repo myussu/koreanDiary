@@ -177,3 +177,23 @@ Este documento guarda **qué** se decidió con Jorge, **por qué** se eligió es
   - Flujo híbrido y respaldo local: `PageViewModel.kt` (`review`, `rereadWithAi`, `readHandwritingWithAi`) y `ConfirmDialog` en `PageScreen.kt`.
   - Renderizado PNG de hoja: `renderSheetPng` en `DesktopPage.kt` y `AndroidPage.kt`.
   - Ajuste y persistencia: `AppSettings.aiHandwritingRead`, `DesktopSettings.kt`, `DiarySettings.kt`, `Settings.kt` y `SettingsScreen.kt`.
+
+---
+
+## D-11 · Zoom vectorial y desplazamiento cómodo de la hoja en PC
+- **Fecha:** 2026-12-06
+- **Contexto:** Tras centrar la hoja de 820 dp en monitores anchos de PC (D-09), quedaba espacio vacío aprovechable a izquierda y derecha y, en pantallas altas (p. ej. 1440p), con 8 líneas escritas + 6 líneas extra no se superaba el alto visible (`maxOffset = 0`), impidiendo bajar la hoja con la rueda del ratón para escribir a media altura; además la rueda solo respondía dentro de la hoja y no en los márgenes laterales.
+- **Decisión:**
+  - **Zoom puramente visual y vectorial en PC (`pageZoomEnabled = true`, rango 75 %–250 %, recordado en `AppSettings.pageZoom` / `preferencias-pc.json`):** `InkCanvas` escala la vista en GPU (`translate` + `scale(zoom, Offset.Zero)`) y proyecta las coordenadas del lápiz/borrador/`+ Línea` de vuelta al espacio lógico de la hoja (`(p + offset) / zoom`). Así la hoja crece hacia el espacio libre de los lados sin mutar los trazos, sin tocar `lineRatio`, sin reescribir la base ni perder precisión al sincronizar/abrir en el celular.
+  - **Controles en la barra inferior de PC:** `−`, porcentaje actual (tocar alterna entre 100 % y ajustar al ancho), `+` y **«Ancho»** (llena todo el ancho del panel derecho en un clic), además de **`Ctrl + rueda`** anclado a la posición vertical del cursor (`InkScrollState.keepAnchorOnZoom`).
+  - **Scroll completo y cómodo en PC:**
+    - La rueda del ratón responde sobre **todo el panel derecho** (hoja y márgenes vacíos a los lados), con `Shift + rueda` (o desplazamiento horizontal) cuando el zoom supera el ancho disponible.
+    - `inkContentHeight(..., scrollBeyondContent = true)` deja al menos ~85 % de la altura visible libre debajo de lo último escrito/revisado para poder subir siempre el renglón activo a la zona cómoda del monitor.
+    - Barras de desplazamiento arrastrables (`InkVerticalScrollbar` y `InkHorizontalScrollbar`) en los bordes del área de escritura cuando el contenido excede la vista.
+  - **Cero impacto en Android:** `pageZoomEnabled = false` en `AndroidPage.kt` mantiene intacto el lienzo y la barra del celular.
+- **Opciones descartadas:**
+  - *Agrandar `paperWidth` lógico al hacer zoom (vía `onCanvasSized`):* descartado porque escalaría los trazos en cada paso del zoom, acumularía error de redondeo, reescribiría la base y rompería las proporciones con el celular.
+- **Cómo cambiarlo en el futuro:**
+  - Rango/pasos de zoom, barras arrastrables y gestos de rueda: `PageScreen.kt` (`MIN_ZOOM`, `MAX_ZOOM`, `ZOOM_STEP`, `wheelScroll`, `InkVerticalScrollbar`, `InkHorizontalScrollbar`).
+  - Transformación vectorial y altura de scroll: `InkCanvas.kt` (`InkScrollState`, `inkContentHeight`, `InkCanvas`).
+  - Persistencia PC: `AppSettings.pageZoom` y `DesktopSettings.kt`.

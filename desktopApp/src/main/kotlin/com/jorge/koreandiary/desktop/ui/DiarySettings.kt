@@ -79,6 +79,7 @@ internal fun DiarySettings(
                                 normalized.copy(
                                     vocabTest = now.vocabTest,
                                     lineRatio = now.lineRatio,
+                                    pageZoom = now.pageZoom,
                                     ankiWordDeck = now.ankiWordDeck,
                                     ankiSentenceDeck = now.ankiSentenceDeck,
                                 )

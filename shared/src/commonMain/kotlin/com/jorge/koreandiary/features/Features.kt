@@ -87,6 +87,7 @@ object Features {
                 both("La hoja conserva sus proporciones al girar la pantalla o cambiar el tamaño de la ventana. En horizontal los paneles van al costado."),
                 both("La pantalla se queda encendida mientras escribes; si pasan 5 minutos sin tocar la hoja, vuelve a apagarse sola."),
                 desktop("Abrir las páginas importadas con su tinta y texto, escribir con lápiz o ratón, y usar «Teclado» para guardar y revisar un texto escrito."),
+                desktop("Zoom vectorial en la hoja («−», «+», «Ancho» o Ctrl + rueda, de 75 % a 250 %) para aprovechar el espacio lateral sin deformar los trazos, y desplazamiento con la rueda del ratón (incluso sobre los márgenes), Shift + rueda en horizontal y barras arrastrables."),
             ),
         ),
         FeatureGroup(
