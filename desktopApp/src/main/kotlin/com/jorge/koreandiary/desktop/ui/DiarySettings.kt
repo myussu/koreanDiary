@@ -145,6 +145,11 @@ internal fun DiarySettings(
             Text(voicePack)
             Choices("Grosor del lápiz", listOf("fino" to "Fino", "medio" to "Medio", "grueso" to "Grueso"), draft.penWidth) { draft = draft.copy(penWidth = it) }
             Check("Usar la presión del lápiz", draft.penPressure) { draft = draft.copy(penPressure = it) }
+            Check("Leer tu letra con IA al pulsar «Revisar» (imagen)", draft.aiHandwritingRead) { draft = draft.copy(aiHandwritingRead = it) }
+            Text(
+                "Envía la hoja como imagen a tu IA (Gemini, Azure o Claude) para transcribirla literalmente sin corregir tus faltas. Si falla o no hay red, vuelve a Windows Ink. «Verificar», «Actualizar» y la escena viva siguen locales y sin cuota.",
+                style = MaterialTheme.typography.bodySmall,
+            )
             val install by c.kiwi.install.collectAsState()
             // Mismos nombres que en el celular (Ajustes › Escritura): la lista de funciones vale para los dos.
             Text("Analizador de oraciones", style = MaterialTheme.typography.labelLarge)

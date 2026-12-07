@@ -55,6 +55,12 @@ data class AppSettings(
     /** El trazo cambia de grosor según la presión del S Pen, como un pincel. */
     val penPressure: Boolean = true,
     /**
+     * Leer la letra manuscrita con la IA (desde una imagen PNG de la hoja) al pulsar «Revisar»,
+     * en lugar de usar primero el reconocedor local (Windows Ink en PC / ML Kit en celular).
+     * Si no hay API o falla, vuelve al reconocedor local. «Verificar» y la escena viva siguen locales.
+     */
+    val aiHandwritingRead: Boolean = false,
+    /**
      * Alto del renglón como parte del ancho de la hoja; 0 = todavía sin fijar. La tinta se guarda
      * relativa al ancho, así que el renglón también: si fuera fijo en dp, en otro celular (o con otro
      * «zoom de pantalla») la letra ya escrita dejaría de caer sobre los renglones. Se fija la primera

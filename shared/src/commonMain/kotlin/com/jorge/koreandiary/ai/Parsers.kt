@@ -320,6 +320,42 @@ object SceneSuggestionsParser {
     }
 }
 
+/**
+ * Respuesta de [Prompts.transcribeHandwriting]: líneas manuscritas transcritas literalmente.
+ * Acepta `{"lineas": [...]}` (formato pedido), `{"texto": "..."}` o, si el modelo omitió el JSON
+ * y respondió directamente con el texto coreano, las líneas tal cual (sin bloques de código).
+ */
+object HandwritingTranscriptionParser {
+    fun parse(raw: String): String {
+        val clean = withoutMarkdownEscapes(raw).trim()
+        if (clean.isEmpty()) throw ParseException("La IA no devolvió texto.")
+        if ('{' in clean) {
+            val json = try {
+                JSONObject(extractJsonObject(raw))
+            } catch (e: org.json.JSONException) {
+                throw invalidJson(e)
+            }
+            val lines = json.optJSONArray("lineas")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    arr.optText(i)?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
+                }
+            }.orEmpty()
+            if (lines.isNotEmpty()) return lines.joinToString("\n")
+            val text = json.str("texto")?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() }?.joinToString("\n")
+            if (!text.isNullOrEmpty()) return text
+            throw ParseException("No se encontró texto manuscrito en la imagen.")
+        }
+        val plain = clean
+            .lines()
+            .map { it.trim() }
+            .filterNot { it.startsWith("```") }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+        if (plain.isEmpty()) throw ParseException("No se encontró texto manuscrito en la imagen.")
+        return plain
+    }
+}
+
 object WorkbookParser {
     fun parseHints(raw: String): WorkbookHints {
         val json = parseObject(raw)

@@ -46,7 +46,8 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
         claudeTextModel = json.optString("claudeTextModel", defaults.claudeTextModel), claudeEffort = json.optString("claudeEffort", defaults.claudeEffort),
         claudeDailyLimit = json.optInt("claudeDailyLimit", defaults.claudeDailyLimit),
         liveScene = json.optBoolean("liveScene", true), penWidth = json.optString("penWidth", defaults.penWidth),
-        penPressure = json.optBoolean("penPressure", true), showMascot = json.optBoolean("showMascot", true),
+        penPressure = json.optBoolean("penPressure", true), aiHandwritingRead = json.optBoolean("aiHandwritingRead", false),
+        showMascot = json.optBoolean("showMascot", true),
         vocabTest = json.optString("vocabTest"),
         ankiWordDeck = json.optString("ankiWordDeck"), ankiSentenceDeck = json.optString("ankiSentenceDeck"),
     ))
@@ -63,7 +64,8 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
             .put("geminiDailyLimit", s.geminiDailyLimit).put("azureDailyLimit", s.azureDailyLimit)
             .put("claudeModel", s.claudeModel).put("sceneDrawAuto", s.sceneDrawAuto).put("liveScene", s.liveScene)
             .put("claudeTextModel", s.claudeTextModel).put("claudeEffort", s.claudeEffort).put("claudeDailyLimit", s.claudeDailyLimit)
-            .put("penWidth", s.penWidth).put("penPressure", s.penPressure).put("showMascot", s.showMascot)
+            .put("penWidth", s.penWidth).put("penPressure", s.penPressure).put("aiHandwritingRead", s.aiHandwritingRead)
+            .put("showMascot", s.showMascot)
             .put("vocabTest", s.vocabTest)
             .put("ankiWordDeck", s.ankiWordDeck).put("ankiSentenceDeck", s.ankiSentenceDeck)
         saveJson(file, next)

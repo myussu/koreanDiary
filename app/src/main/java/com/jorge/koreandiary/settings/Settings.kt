@@ -46,6 +46,7 @@ class SettingsStore(context: Context) {
         showMascot = prefs.getBoolean("showMascot", true),
         penWidth = prefs.getString("penWidth", "medio") ?: "medio",
         penPressure = prefs.getBoolean("penPressure", true),
+        aiHandwritingRead = prefs.getBoolean("aiHandwritingRead", false),
         lineRatio = prefs.getFloat("lineRatio", 0f),
         liveScene = prefs.getBoolean("liveScene", true),
         imageServer = prefs.getString("imageServer", "") ?: "",
@@ -108,6 +109,7 @@ class SettingsStore(context: Context) {
             .putBoolean("showMascot", s.showMascot)
             .putString("penWidth", s.penWidth)
             .putBoolean("penPressure", s.penPressure)
+            .putBoolean("aiHandwritingRead", s.aiHandwritingRead)
             .putFloat("lineRatio", s.lineRatio)
             .putBoolean("liveScene", s.liveScene)
             .putString("imageServer", s.imageServer)

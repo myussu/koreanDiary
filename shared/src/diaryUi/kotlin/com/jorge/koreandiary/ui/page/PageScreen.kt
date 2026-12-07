@@ -512,8 +512,9 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
             ).filter { container.isConfigured(it.first) }
                 .sortedByDescending { it.first == settings.defaultProvider }
             ConfirmDialog(
-                initial = phase.text,
+                phase = phase,
                 options = options,
+                onRereadWithAi = vm::rereadWithAi,
                 onConfirm = vm::confirm,
                 onDismiss = vm::cancelConfirm,
             )
@@ -1004,27 +1005,59 @@ private fun CorrectionsPanel(
 
 @Composable
 private fun ConfirmDialog(
-    initial: String,
+    phase: Phase.Confirm,
     options: List<Pair<String, String>>,
+    onRereadWithAi: () -> Unit,
     onConfirm: (String, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var text by remember(initial) { mutableStateOf(initial) }
+    var text by remember(phase.text, phase.textVersion) { mutableStateOf(phase.text) }
+    val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("¿Esto es lo que escribiste?") },
         text = {
             Column(Modifier.testIds().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Corrige lo que se haya leído mal antes de enviarlo.", style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(value = text, onValueChange = { text = it }, modifier = Modifier.fillMaxWidth().testTag("confirmar_texto"), minLines = 3)
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    enabled = !phase.rereading,
+                    modifier = Modifier.fillMaxWidth().testTag("confirmar_texto"),
+                    minLines = 3,
+                )
+                if (phase.canRereadWithAi) {
+                    AppOutlinedButton(
+                        onClick = onRereadWithAi,
+                        enabled = !phase.rereading,
+                        modifier = Modifier.fillMaxWidth().testTag("releer_con_ia"),
+                    ) {
+                        Text(if (phase.rereading) "Leyendo tu hoja con IA…" else "Releer con IA (imagen)")
+                    }
+                    if (phase.rereading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                phase.aiReadLabel?.let { label ->
+                    Text(
+                        "Leído de la imagen con $label. Revisa que conserve tus trazos tal cual.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.secondary,
+                    )
+                }
+                phase.rereadNotice?.let { notice ->
+                    Text(notice, style = MaterialTheme.typography.bodySmall, color = scheme.error)
+                }
                 // Versión de prueba: un texto con los errores fijos (docs/PRUEBAS.md), sin escribir coreano.
                 if (pageTestTextEnabled) {
-                    AppTextButton(onClick = { text = TEST_TEXT }, modifier = Modifier.testTag("texto_de_prueba")) { Text("Usar texto de prueba") }
+                    AppTextButton(
+                        onClick = { text = TEST_TEXT },
+                        enabled = !phase.rereading,
+                        modifier = Modifier.testTag("texto_de_prueba"),
+                    ) { Text("Usar texto de prueba") }
                 }
                 Text("REVISAR CON", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 6.dp))
                 options.forEachIndexed { i, (id, label) ->
-                    if (i == 0) AppButton(onClick = { onConfirm(text, id) }, modifier = Modifier.fillMaxWidth()) { Text(label) }
-                    else AppOutlinedButton(onClick = { onConfirm(text, id) }, modifier = Modifier.fillMaxWidth()) { Text(label) }
+                    if (i == 0) AppButton(onClick = { onConfirm(text, id) }, enabled = !phase.rereading, modifier = Modifier.fillMaxWidth()) { Text(label) }
+                    else AppOutlinedButton(onClick = { onConfirm(text, id) }, enabled = !phase.rereading, modifier = Modifier.fillMaxWidth()) { Text(label) }
                 }
             }
         },

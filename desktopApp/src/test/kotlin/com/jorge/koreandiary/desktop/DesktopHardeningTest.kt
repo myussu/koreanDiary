@@ -2,8 +2,11 @@ package com.jorge.koreandiary.desktop
 
 import com.jorge.koreandiary.ImportedLessons
 import com.jorge.koreandiary.desktop.ui.awaitSwingDialog
+import com.jorge.koreandiary.ink.InkPoint
+import com.jorge.koreandiary.ink.InkStroke
 import com.jorge.koreandiary.settings.SecretStore
 import com.jorge.koreandiary.settings.SettingsStore
+import com.jorge.koreandiary.ui.page.renderSheetPng
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -47,8 +50,11 @@ class DesktopHardeningTest {
 
             val settings = SettingsStore(dir)
             assertEquals("3A", settings.state.value.level)
-            settings.update { it.copy(level = "4B") }
-            assertEquals("4B", SettingsStore(dir).state.value.level)
+            assertFalse(settings.state.value.aiHandwritingRead)
+            settings.update { it.copy(level = "4B", aiHandwritingRead = true) }
+            val reloaded = SettingsStore(dir).state.value
+            assertEquals("4B", reloaded.level)
+            assertTrue(reloaded.aiHandwritingRead)
 
             val secrets = SecretStore(dir)
             assertNull("Un secreto corrupto no debe crashear con Win32Exception", secrets.get(SecretStore.GEMINI_KEY))
@@ -193,5 +199,23 @@ class DesktopHardeningTest {
             scope.cancel()
             swingScope.cancel()
         }
+    }
+
+    @Test
+    fun renderSheetPngGeneraImagenRecortadaConFirmaPng() = runBlocking {
+        val strokes = listOf(
+            InkStroke(listOf(InkPoint(12f, 24f, 1L), InkPoint(120f, 52f, 2L))),
+            InkStroke(listOf(InkPoint(40f, 110f, 3L))),
+        )
+        val bytes = renderSheetPng(strokes, width = 820, height = 1600, lineHeight = 64f)
+        // Cabecera estándar PNG (89 50 4E 47 0D 0A 1A 0A).
+        assertTrue("PNG vacío", bytes.size > 64)
+        assertEquals(0x89.toByte(), bytes[0])
+        assertEquals(0x50.toByte(), bytes[1])
+        assertEquals(0x4E.toByte(), bytes[2])
+        assertEquals(0x47.toByte(), bytes[3])
+        val img = javax.imageio.ImageIO.read(bytes.inputStream())
+        assertTrue("Debe incluir margen y ancho de hoja", img.width >= 820)
+        assertTrue("Debe recortar renglones vacíos debajo de la tinta (altura=${img.height})", img.height < 400)
     }
 }

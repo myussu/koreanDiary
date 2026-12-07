@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.BuildConfig
 import com.jorge.koreandiary.ai.ShareFlow
+import com.jorge.koreandiary.ink.InkStroke
 import com.jorge.koreandiary.ink.renderPage
 import com.jorge.koreandiary.mascot.MascotMood
 import com.jorge.koreandiary.scene.SceneImageJob
@@ -29,11 +30,30 @@ import com.jorge.koreandiary.voice.KoreanSpeech
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 internal const val keyboardEntryAvailable = false
 @Composable internal fun KeyboardEntry(vm: PageViewModel, text: String, enabled: Boolean) {}
 internal val pageTestTextEnabled get() = BuildConfig.PRUEBA
 internal fun AppContainer.pageSpeech() = KoreanSpeech(app)
+
+/** Convierte la tinta de la hoja en un PNG blanco/tinta oscura para leer la letra con la IA. */
+internal suspend fun renderSheetPng(
+    strokes: List<InkStroke>,
+    width: Int,
+    height: Int,
+    lineHeight: Float,
+): ByteArray = withContext(Dispatchers.Default) {
+    val bmp = renderPage(strokes, width, minHeight = 1, lineHeight = lineHeight)
+    try {
+        ByteArrayOutputStream().use { out ->
+            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            out.toByteArray()
+        }
+    } finally {
+        bmp.recycle()
+    }
+}
 
 @Composable
 internal fun KeepPageAwake(awake: Boolean) {

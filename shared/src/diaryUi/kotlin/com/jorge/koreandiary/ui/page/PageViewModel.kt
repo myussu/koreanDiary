@@ -7,6 +7,7 @@ import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.ai.CorrectionParser
 import com.jorge.koreandiary.ai.CorrectionRequest
 import com.jorge.koreandiary.ai.ExplainParser
+import com.jorge.koreandiary.ai.HandwritingTranscriptionParser
 import com.jorge.koreandiary.ai.HowToSayParser
 import com.jorge.koreandiary.ai.HowToSayResponse
 import com.jorge.koreandiary.ai.ItemExplanation
@@ -67,7 +68,19 @@ data class PageShare(val prompt: String, val strokes: List<InkStroke> = emptyLis
 sealed interface Phase {
     data object Writing : Phase
     data class Busy(val message: String) : Phase
-    data class Confirm(val text: String) : Phase
+    data class Confirm(
+        val text: String,
+        /** Sube cuando «Releer con IA» reemplaza el texto, para refrescar el cuadro aunque el usuario haya editado algo. */
+        val textVersion: Int = 0,
+        /** Hay tinta manuscrita y al menos una API configurada para leer la hoja como imagen. */
+        val canRereadWithAi: Boolean = false,
+        /** Lectura de la hoja con la IA en curso dentro del diálogo. */
+        val rereading: Boolean = false,
+        /** Aviso breve si falló la lectura por imagen o si se volvió al reconocedor local. */
+        val rereadNotice: String? = null,
+        /** Nombre del modelo que transcribió la imagen, si el texto actual vino de la IA. */
+        val aiReadLabel: String? = null,
+    ) : Phase
     data object AwaitingPaste : Phase
 }
 
@@ -218,6 +231,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     /** Lo deshecho, para rehacerlo. Se vacía con cualquier cambio nuevo. */
     private val redoStack = ArrayDeque<Snapshot>()
     private var saveJob: Job? = null
+    private var rereadJob: Job? = null
 
     /**
      * «Guarda ya» para quien no puede esperar la pausa: el actualizador lo pide justo antes de
@@ -490,22 +504,102 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
 
     // ---------- Revisión ----------
 
+    private sealed interface AiReadResult {
+        data class Ok(val text: String, val label: String) : AiReadResult
+        data class Failed(val message: String) : AiReadResult
+    }
+
+    private suspend fun readHandwritingWithAi(strokes: List<InkStroke>): AiReadResult {
+        val picked = c.handwritingReadProvider()
+            ?: return AiReadResult.Failed("Configura Gemini, Azure o Claude en Ajustes › IA para leer tu letra con IA.")
+        val (option, api) = picked
+        val settings = c.settings.state.value
+        val limit = settings.dailyLimit(option.providerId)
+        if (c.settings.usageToday(option.providerId) >= limit) {
+            return AiReadResult.Failed("Llegaste al límite diario de ${providerName(option.providerId)} ($limit).")
+        }
+        return try {
+            val png = renderSheetPng(strokes, width.toInt(), height.toInt(), lineHeight)
+            val raw = api.complete(CorrectionRequest(Prompts.transcribeHandwriting(), image = png, imageMime = "image/png"))
+            c.settings.registerUse(option.providerId)
+            val text = HandwritingTranscriptionParser.parse(raw)
+            AiReadResult.Ok(text, option.label)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: ProviderException) {
+            AiReadResult.Failed(c.explainError(e, option.providerId, option.label))
+        } catch (e: ParseException) {
+            AiReadResult.Failed(e.message ?: "No se pudo leer la transcripción de la IA.")
+        } catch (e: Exception) {
+            AiReadResult.Failed("No se pudo leer con IA: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private suspend fun recognizeLocalLines(strokes: List<InkStroke>) = run {
+        if (!c.recognizer.isModelDownloaded()) {
+            setPhase(Phase.Busy("Descargando el modelo de escritura coreana (solo la primera vez)…"))
+            c.recognizer.downloadModel()
+            setPhase(Phase.Busy("Leyendo tu letra…"))
+        }
+        c.recognizer.recognizeLines(strokes, lineHeight, width)
+    }
+
     fun review() {
         if (_state.value.phase is Phase.Busy || _state.value.phase is Phase.Confirm) return
-        if (_state.value.strokes.isEmpty()) {
+        val strokes = _state.value.strokes
+        if (strokes.isEmpty()) {
             val text = _state.value.page?.confirmedText
             if (!text.isNullOrBlank()) reviewTyped(text) else _state.update { it.copy(message = "La página está vacía.") }
             return
         }
-        setPhase(Phase.Busy("Leyendo tu letra…"))
+        rereadJob?.cancel()
+        val canAiRead = c.handwritingReadOption() != null
+        val preferAi = c.settings.state.value.aiHandwritingRead && canAiRead
+        setPhase(Phase.Busy(if (preferAi) "Leyendo tu letra con IA…" else "Leyendo tu letra…"))
         viewModelScope.launch {
-            try {
-                if (!c.recognizer.isModelDownloaded()) {
-                    setPhase(Phase.Busy("Descargando el modelo de escritura coreana (solo la primera vez)…"))
-                    c.recognizer.downloadModel()
-                    setPhase(Phase.Busy("Leyendo tu letra…"))
+            if (preferAi) {
+                when (val ai = readHandwritingWithAi(strokes)) {
+                    is AiReadResult.Ok -> {
+                        recognizedForReview = ai.text
+                        // No persistir reviewedLineCount hasta confirmar: cancelar el diálogo no debe marcar líneas revisadas.
+                        pendingReviewedLineCount = if (lineHeight > 0f) strokes.maxOf { it.lineIndex(lineHeight) } + 1 else null
+                        setPhase(Phase.Confirm(ai.text, canRereadWithAi = true, aiReadLabel = ai.label))
+                        return@launch
+                    }
+                    is AiReadResult.Failed -> {
+                        // Sin red, límite diario o error de API: respaldo limpio al reconocedor local si está disponible.
+                        val fallback = try {
+                            if (c.recognizer.isModelDownloaded()) {
+                                setPhase(Phase.Busy("Sin lectura por IA; leyendo con el reconocedor local…"))
+                                c.recognizer.recognizeLines(strokes, lineHeight, width)
+                            } else {
+                                emptyList()
+                            }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                        if (fallback.isNotEmpty()) {
+                            val localText = fallback.joinToString("\n") { it.text }
+                            recognizedForReview = localText
+                            pendingReviewedLineCount = fallback.maxOf { l -> l.line } + 1
+                            setPhase(
+                                Phase.Confirm(
+                                    text = localText,
+                                    canRereadWithAi = true,
+                                    rereadNotice = "No se pudo leer con IA (${ai.message}). Se usó el reconocedor local.",
+                                )
+                            )
+                        } else {
+                            setPhase(Phase.Writing, ai.message)
+                        }
+                        return@launch
+                    }
                 }
-                val lines = c.recognizer.recognizeLines(_state.value.strokes, lineHeight, width)
+            }
+            try {
+                val lines = recognizeLocalLines(strokes)
                 if (lines.isEmpty()) {
                     setPhase(Phase.Writing, "No se reconoció texto.")
                     return@launch
@@ -514,7 +608,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
                 recognizedForReview = text
                 // No persistir reviewedLineCount hasta confirmar: cancelar el diálogo no debe marcar líneas revisadas.
                 pendingReviewedLineCount = lines.maxOf { l -> l.line } + 1
-                setPhase(Phase.Confirm(text))
+                setPhase(Phase.Confirm(text, canRereadWithAi = canAiRead))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -523,11 +617,47 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         }
     }
 
+    /** Vuelve a leer la hoja manuscrita enviándola como imagen PNG a la IA configurada. */
+    fun rereadWithAi() {
+        val current = _state.value.phase as? Phase.Confirm ?: return
+        if (current.rereading) return
+        val strokes = _state.value.strokes
+        if (strokes.isEmpty()) return
+        rereadJob?.cancel()
+        setPhase(current.copy(rereading = true, rereadNotice = null))
+        rereadJob = viewModelScope.launch {
+            val result = readHandwritingWithAi(strokes)
+            val latest = _state.value.phase as? Phase.Confirm ?: return@launch
+            when (result) {
+                is AiReadResult.Ok -> {
+                    // Si ya tenemos la lectura local en `recognizedForReview`, la conservamos para «Verificar».
+                    if (recognizedForReview == null) recognizedForReview = result.text
+                    if (pendingReviewedLineCount == null && lineHeight > 0f) {
+                        pendingReviewedLineCount = strokes.maxOf { it.lineIndex(lineHeight) } + 1
+                    }
+                    setPhase(
+                        latest.copy(
+                            text = result.text,
+                            textVersion = latest.textVersion + 1,
+                            rereading = false,
+                            rereadNotice = null,
+                            aiReadLabel = result.label,
+                        )
+                    )
+                }
+                is AiReadResult.Failed -> {
+                    setPhase(latest.copy(rereading = false, rereadNotice = result.message))
+                }
+            }
+        }
+    }
+
     fun reviewTyped(text: String) {
         if (_state.value.phase is Phase.Busy) return
+        rereadJob?.cancel()
         recognizedForReview = null
         pendingReviewedLineCount = null
-        setPhase(Phase.Confirm(text))
+        setPhase(Phase.Confirm(text, canRereadWithAi = false))
     }
 
     fun saveTypedDraft(text: String) = c.appScope.async(start = CoroutineStart.UNDISPATCHED) {
@@ -538,6 +668,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
     }
 
     fun cancelConfirm() {
+        rereadJob?.cancel()
         recognizedForReview = null
         pendingReviewedLineCount = null
         setPhase(Phase.Writing)
@@ -1045,6 +1176,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
 
     fun confirm(text: String, provider: String) {
         if (_state.value.phase is Phase.Busy) return
+        rereadJob?.cancel()
         setPhase(Phase.Busy("Preparando la revisión…"))
         val reviewedLines = pendingReviewedLineCount
         pendingReviewedLineCount = null

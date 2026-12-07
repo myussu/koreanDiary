@@ -156,3 +156,24 @@ Este documento guarda **qué** se decidió con Jorge, **por qué** se eligió es
 - **Cómo cambiarlo en el futuro:**
   - Ancho preferido de escritorio: `rememberPaperWidth()` en `desktopApp/src/main/kotlin/com/jorge/koreandiary/ui/page/DesktopPage.kt`.
   - Tope del panel lateral y centrado de la hoja: `PageScreen.kt` (`BoxWithConstraints` y `paperAndTools`).
+
+---
+
+## D-10 · Lectura híbrida y configurable de letra manuscrita con IA (imagen)
+- **Fecha:** 2026-12-06
+- **Contexto:** En Android la app reconoce trazos con **ML Kit Digital Ink** (`ko`), pero Google no publica ML Kit para Windows/PC. En escritorio la app usa **Windows Ink (`Microsoft 한글 필기 인식기`)** vía un puente en Rust (`desktop/prueba-reconocedor`), cuya precisión en coreano manuscrito es inferior (p. ej. leía `일요일을` como `이요있음`, `보내고 있었어요` como `보내고있 있어요`, `먼저` como `먼지`, `싼것` como `선것` e `일요일이었는데` como `일운일이었는데`).
+- **Decisión (híbrida + configurable):**
+  - **Botón bajo demanda «Releer con IA (imagen)»** dentro del diálogo «¿Esto es lo que escribiste?» (`ConfirmDialog` en `PageScreen.kt`), visible siempre que la página tenga tinta manuscrita y haya al menos una API configurada (Gemini, Azure o Claude). Convierte la hoja en un PNG de alto contraste (tinta oscura sobre papel blanco, recortado al contenido escrito y con margen: `renderSheetPng` en `DesktopPage.kt` y `AndroidPage.kt`) y pide a la IA una transcripción literal que reemplaza el texto del cuadro.
+  - **Ajuste opcional en Ajustes › Escritura (`AppSettings.aiHandwritingRead = false`):** *«Leer tu letra con IA al pulsar «Revisar» (imagen)»*. Activado, «Revisar» lee directamente la imagen con la IA y, si falla o no hay red, respalda automáticamente al reconocedor local (Windows Ink / ML Kit) informando el motivo.
+  - **Transcripción estrictamente literal (`Prompts.transcribeHandwriting` + `HandwritingTranscriptionParser`):** el prompt prohíbe corregir faltas de ortografía, vocales, 받침 o sílabas repetidas (`충국`, `식딩`, `점점심에`, `어버지만`, `주물해야`), para que el paso posterior de corrección vea y enseñe los errores reales del estudiante.
+  - **Selección de modelo (`DiaryAi.handwritingReadOption`):** reutiliza `WorkbookPractice.models(...)` — el proveedor elegido por defecto si es una API (con `explainModel` en Gemini, más capaz para leer trazos que el modelo liviano) y, si el proveedor por defecto es «Compartir con un chat», la primera API configurada. Cuenta en el límite diario del proveedor.
+  - **Límite de alcance:** **«Verificar»**, **«Actualizar»** y la **escena viva** siguen usando el reconocedor local (Windows Ink / ML Kit), sin red ni tokens. Cuando «Releer con IA» se usa después del reconocedor local, `recognizedForReview` conserva la lectura local original para que «Verificar» compare correctamente las reescrituras.
+- **Opciones descartadas:**
+  - *Reemplazar Windows Ink por PaddleOCR / EasyOCR local:* orientados a texto impreso, no a trazo manuscrito suelto.
+  - *Correr un VLM o TrOCR local (Ollama/ONNX):* demasiado pesado en disco/RAM y lento sin GPU dedicada para el uso diario.
+  - *Enviar siempre la imagen a la IA sin opción local:* descartado para no depender de internet ni gastar cuota cuando la lectura local basta (o en Android donde ML Kit ya es muy preciso).
+- **Cómo cambiarlo en el futuro:**
+  - Prompt y parser literal: `Prompts.transcribeHandwriting()` en `shared/src/commonMain/kotlin/com/jorge/koreandiary/ai/Prompts.kt`, `HandwritingTranscriptionParser` en `Parsers.kt` y pruebas en `HandwritingTranscriptionTest.kt`.
+  - Flujo híbrido y respaldo local: `PageViewModel.kt` (`review`, `rereadWithAi`, `readHandwritingWithAi`) y `ConfirmDialog` en `PageScreen.kt`.
+  - Renderizado PNG de hoja: `renderSheetPng` en `DesktopPage.kt` y `AndroidPage.kt`.
+  - Ajuste y persistencia: `AppSettings.aiHandwritingRead`, `DesktopSettings.kt`, `DiarySettings.kt`, `Settings.kt` y `SettingsScreen.kt`.

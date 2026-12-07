@@ -381,6 +381,23 @@ object Prompts {
         appendLine("Responde SOLO con un objeto JSON, sin texto extra ni bloques de código: {\"en\": \"...\"}")
     }
 
+    /**
+     * Transcripción literal de una página manuscrita del diario (imagen PNG con tinta oscura sobre papel
+     * blanco). No corrige faltas: el paso siguiente es la corrección y necesita ver los errores reales.
+     */
+    fun transcribeHandwriting(): String = """
+        Transcribe literalmente, carácter por carácter y línea por línea, todo el texto manuscrito en coreano que aparece en la imagen.
+        REGLAS ESTRICTAS:
+        - Copia EXACTAMENTE las sílabas, vocales, consonantes finales (받침), partículas y errores que el estudiante dibujó.
+        - NO corrijas faltas de ortografía, sílabas repetidas, errores de conjugación ni de gramática: si escribió «충국», «식딩», «점점심에», «어버지만» o «주물해야», transcribe esas mismas sílabas tal cual.
+        - Mantén el orden de arriba hacia abajo (un elemento en "lineas" por cada renglón manuscrito) y la puntuación escrita (., ?, !, ,). Ignora manchas o puntos sueltos accidentales.
+        - Si no hay texto legible, devuelve {"lineas": []}.
+        - Responde SOLO con un objeto JSON válido, sin texto extra ni bloques de código.
+
+        FORMATO:
+        {"lineas": ["primera línea", "segunda línea"]}
+    """.trimIndent()
+
     fun workbookReview(
         level: String,
         standardLevel: Int,

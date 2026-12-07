@@ -254,6 +254,16 @@ fun SettingsScreen(
                         }
                         Switch(checked = s.stylusOnly, onCheckedChange = { v -> container.settings.update { it.copy(stylusOnly = v) } })
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Leer tu letra con IA al pulsar «Revisar»")
+                            Text(
+                                "Envía la hoja como imagen a tu IA para transcribirla literalmente sin corregir faltas. Si falla o no hay red, vuelve a ML Kit.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Switch(checked = s.aiHandwritingRead, onCheckedChange = { v -> container.settings.update { it.copy(aiHandwritingRead = v) } })
+                    }
                     AppOutlinedButton(onClick = {
                         modelStatus = "Descargando…"
                         scope.launch {

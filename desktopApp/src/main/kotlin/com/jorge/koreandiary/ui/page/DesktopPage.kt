@@ -11,6 +11,7 @@ import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.desktop.DesktopPaths
 import com.jorge.koreandiary.desktop.ui.awaitSwingDialog
 import com.jorge.koreandiary.data.db.PageStatus
+import com.jorge.koreandiary.ink.InkStroke
 import com.jorge.koreandiary.mascot.*
 import com.jorge.koreandiary.ui.*
 import com.jorge.koreandiary.voice.KoreanSpeech
@@ -24,6 +25,7 @@ import java.awt.*
 import java.awt.datatransfer.*
 import java.awt.geom.Path2D
 import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.io.File
 import javax.imageio.ImageIO
 
@@ -165,14 +167,36 @@ internal fun AppContainer.pageSpeech() = KoreanSpeech()
     return true
 }
 
+/**
+ * Convierte los trazos de la hoja en una imagen PNG de alto contraste (tinta oscura sobre papel blanco,
+ * recortada al contenido escrito y con un pequeño margen) para enviarla a la IA cuando se lee la letra.
+ */
+internal suspend fun renderSheetPng(
+    strokes: List<InkStroke>,
+    width: Int,
+    height: Int,
+    lineHeight: Float,
+): ByteArray = withContext(Dispatchers.Default) {
+    val image = renderSheet(PageShare("", strokes, width, height, lineHeight), cropToInk = true)
+    ByteArrayOutputStream().use { out ->
+        ImageIO.write(image, "png", out)
+        out.toByteArray()
+    }
+}
+
 private const val MAX_SHEET_WIDTH = 2048
 private const val MAX_SHEET_HEIGHT = 8192
 
-private fun renderSheet(share: PageShare): BufferedImage {
+private fun renderSheet(share: PageShare, cropToInk: Boolean = false): BufferedImage {
     val step = share.lineHeight.takeIf { it.isFinite() && it > 1f } ?: 64f
     val lastY = share.strokes.maxOfOrNull { it.maxY }?.takeIf { it.isFinite() } ?: 0f
-    val rawW = share.width.coerceAtLeast(1).toFloat()
-    val rawH = maxOf(share.height.coerceAtLeast(1).toFloat(), lastY + step)
+    val maxX = share.strokes.maxOfOrNull { it.maxX }?.takeIf { it.isFinite() } ?: 0f
+    val margin = if (cropToInk) 24f else 0f
+    val contentW = maxOf(share.width.coerceAtLeast(1).toFloat(), maxX)
+    val contentH = if (cropToInk) maxOf(step * 1.5f, lastY + step * 0.8f)
+    else maxOf(share.height.coerceAtLeast(1).toFloat(), lastY + step)
+    val rawW = contentW + margin * 2f
+    val rawH = contentH + margin * 2f
     val scale = minOf(1f, MAX_SHEET_WIDTH / rawW, MAX_SHEET_HEIGHT / rawH)
     val width = (rawW * scale).toInt().coerceIn(1, MAX_SHEET_WIDTH)
     val height = (rawH * scale).toInt().coerceIn(1, MAX_SHEET_HEIGHT)
@@ -182,9 +206,10 @@ private fun renderSheet(share: PageShare): BufferedImage {
         g.color = java.awt.Color.WHITE
         g.fillRect(0, 0, width, height)
         g.scale(scale.toDouble(), scale.toDouble())
+        if (margin > 0f) g.translate(margin.toDouble(), margin.toDouble())
         g.color = java.awt.Color(0xd5dce6)
         var y = step
-        while (y < rawH) { g.drawLine(0, y.toInt(), rawW.toInt(), y.toInt()); y += step }
+        while (y < contentH) { g.drawLine(0, y.toInt(), contentW.toInt(), y.toInt()); y += step }
         g.color = java.awt.Color(0x1a1a2e)
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
         g.stroke = BasicStroke(5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)

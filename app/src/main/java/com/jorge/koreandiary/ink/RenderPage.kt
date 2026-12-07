@@ -13,7 +13,8 @@ private const val MAX_RENDER_HEIGHT = 8192
 fun renderPage(strokes: List<InkStroke>, width: Int, minHeight: Int, lineHeight: Float): Bitmap {
     val step = lineHeight.takeIf { it.isFinite() && it > 1f } ?: 64f
     val lastY = strokes.maxOfOrNull { it.maxY }?.takeIf { it.isFinite() } ?: 0f
-    val rawW = width.coerceAtLeast(1).toFloat()
+    val maxX = strokes.maxOfOrNull { it.maxX }?.takeIf { it.isFinite() } ?: 0f
+    val rawW = maxOf(width.coerceAtLeast(1).toFloat(), maxX)
     val rawH = maxOf(minHeight.coerceAtLeast(1).toFloat(), lastY + step)
     val scale = minOf(1f, MAX_RENDER_WIDTH / rawW, MAX_RENDER_HEIGHT / rawH)
     val bmpW = (rawW * scale).toInt().coerceIn(1, MAX_RENDER_WIDTH)
@@ -36,11 +37,20 @@ fun renderPage(strokes: List<InkStroke>, width: Int, minHeight: Int, lineHeight:
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
+    val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF1A1A2E.toInt()
+        style = Paint.Style.FILL
+    }
     for (s in strokes) {
-        val path = android.graphics.Path()
-        s.points.firstOrNull()?.let { path.moveTo(it.x, it.y) }
-        s.points.drop(1).forEach { path.lineTo(it.x, it.y) }
-        canvas.drawPath(path, inkPaint)
+        val head = s.points.firstOrNull() ?: continue
+        if (s.points.size == 1) {
+            canvas.drawCircle(head.x, head.y, 2.5f, dotPaint)
+        } else {
+            val path = android.graphics.Path()
+            path.moveTo(head.x, head.y)
+            s.points.drop(1).forEach { path.lineTo(it.x, it.y) }
+            canvas.drawPath(path, inkPaint)
+        }
     }
     return bmp
 }

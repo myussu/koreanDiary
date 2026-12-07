@@ -10,6 +10,7 @@ import com.jorge.koreandiary.dictionary.SentenceBreakdown
 import com.jorge.koreandiary.dictionary.SentenceLemmas
 import com.jorge.koreandiary.kiwi.KiwiService
 import com.jorge.koreandiary.settings.*
+import com.jorge.koreandiary.workbook.WorkbookPractice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
@@ -52,6 +53,33 @@ interface DiaryAi {
         val id = listOf(s.defaultProvider, ProviderId.GEMINI, ProviderId.AZURE)
             .firstOrNull { it != ProviderId.SHARE && isConfigured(it) } ?: return null
         return apiProvider(id)?.let { id to it }
+    }
+
+    /**
+     * Proveedor para leer la letra manuscrita desde la imagen de la hoja: el elegido por defecto si es
+     * una API (con el modelo de explicaciones en Gemini, porque leer trazos a mano es más difícil que
+     * corregir texto); si el proveedor por defecto es «Compartir con un chat», la primera API configurada
+     * (en el mismo orden que las explicaciones). Null si no hay ninguna API configurada.
+     */
+    fun handwritingReadOption(): ExplainOption? {
+        val s = settings.state.value
+        val chosen = if (s.defaultProvider == ProviderId.SHARE) s.explainProvider else s.defaultProvider
+        return WorkbookPractice.models(
+            chosen = chosen,
+            geminiReady = isConfigured(ProviderId.GEMINI),
+            azureReady = isConfigured(ProviderId.AZURE),
+            explainModel = explainGeminiModel(),
+            geminiModel = s.geminiModel,
+            azureDeployment = s.azureDeployment,
+            claudeReady = isConfigured(ProviderId.CLAUDE),
+            claudeModel = claudeTextModel(),
+        ).firstOrNull()
+    }
+
+    /** Proveedor listo para leer la hoja manuscrita como imagen, o null si falta configuración. */
+    fun handwritingReadProvider(): Pair<ExplainOption, CorrectionProvider>? {
+        val opt = handwritingReadOption() ?: return null
+        return providerFor(opt)?.let { opt to it }
     }
 
     /**
