@@ -50,8 +50,10 @@ class ConversationReviewCountsTest {
             setOf("w1", "w2", "g2"),
             TargetHelp.shown(targets, listOf("도서관에 가서 공부했어요"), grammar = listOf("-어서"), words = listOf("도서관", "가다")),
         )
-        // La raíz basta para un verbo (공부했어요 → 공부), pero no una sílaba suelta.
+        // La raíz basta para un verbo (공부했어요 → 공부) y también conjugaciones contraídas (긴장됐는데 → 긴장되다), pero no una sílaba suelta.
         assertTrue(TargetHelp.stemIn("공부하다", "어제 공부했어요"))
+        assertTrue(TargetHelp.stemIn("긴장되다", "너무 긴장됐는데 잘했나 봐요."))
+        assertFalse(TargetHelp.stemIn("긴장되다", "오늘 발표를 할 거예요"))
         assertFalse(TargetHelp.stemIn("가다", "가방을 샀어요"))
         assertEquals(emptySet<String>(), TargetHelp.shown(targets, listOf("커피를 마셨어요"), grammar = listOf("-었-")))
     }

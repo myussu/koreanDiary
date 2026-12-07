@@ -242,3 +242,16 @@ Este documento guarda **qué** se decidió con Jorge, **por qué** se eligió es
   - Modelo, prompts y parser: `Models.kt`, `Prompts.kt`, `Parsers.kt` y `FixedResponses.kt`.
   - Construcción de tarjetas y gramática: `WorkbookCards.kt` y `AnkiMiner.kt`.
   - Persistencia y UI: `WorkbookStore.kt`, `WorkbookViewModel.kt`, `WorkbookAnki.kt` y `WorkbookScreens.kt`.
+
+---
+
+## D-14 · Asignación estricta y corregida de «Tus oraciones» en Estudio y al mandar a Anki
+- **Fecha:** 2026-12-07
+- **Contexto:** Al abrir una palabra en *Estudio › Vocabulario* (p. ej. `긴장되다` usada como `긴장됐는데` en una página del diario) y mandarla a Anki, aparecían listadas todas las oraciones de la página —incluso oraciones sin esa palabra y sin corregir, como `오늘 발표를 것에요`— y Anki recibía esa primera oración ajena con su audio. La causa fue triple: `TargetHelp.stemIn` solo buscaba la raíz literal (`긴장되`, fallando ante contracciones/irregulares como `긴장됐는데`, `만났어요`, `마셨어요`), `StudyRepository.itemUsage` caía a `matching.ifEmpty { sentences }` sin aplicar las correcciones de la página, y `WorkbookCards.studyWordCard` adjuntaba cualquier oración recibida sin comprobar que contuviera la palabra.
+- **Decisión:**
+  - **`StudyRepository.itemUsage`:** aplica las correcciones activas de cada página (`Cloze.applyCorrections`, igual que `ownSentence`), verifica cada oración con el diccionario + analizador (`DictionaryCloze.wordBlank` / `WorkbookCards.matchesGrammar`, con respaldo `Cloze.blankIn` / `TargetHelp.stemIn` si no hay diccionario) y **nunca** devuelve oraciones ajenas de la página cuando ninguna coincide.
+  - **`TargetHelp.stemIn`:** reconoce conjugaciones contraídas/irregulares vía `Cloze.blankIn(..., ClozeKind.VERB)` manteniendo el filtro contra falsos positivos de raíces de una sílaba (`가다` vs. `가방`).
+  - **`WorkbookCards.studyWordCard` y `StudyScreen`:** doble barrera de integridad: `studyWordCard` descarta la oración si no contiene realmente la palabra (dejando `Sentence` vacío en vez de mandar una ajena), `surfaceIn` resalta también conjugaciones contraídas (`긴장됐는데`), y `StudyScreen` pasa el analizador Kiwi y espera `itemUsage` antes de mandar a Anki.
+- **Cómo cambiarlo en el futuro:**
+  - Selección y corrección de oraciones por ítem: `StudyRepository.itemUsage` (`Repositories.kt`), `Cloze.applyCorrections` (`Cloze.kt`) y `TargetHelp.stemIn` (`TargetHelp.kt`).
+  - Guardia de tarjeta y UI: `WorkbookCards.studyWordCard` (`WorkbookCards.kt`) y `WordDetailPane` (`StudyScreen.kt`).

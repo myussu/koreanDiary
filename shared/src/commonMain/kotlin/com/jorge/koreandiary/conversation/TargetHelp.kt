@@ -2,6 +2,8 @@ package com.jorge.koreandiary.conversation
 
 import com.jorge.koreandiary.ai.PromptItem
 import com.jorge.koreandiary.data.standard.GrammarKeys
+import com.jorge.koreandiary.review.Cloze
+import com.jorge.koreandiary.review.ClozeKind
 
 /**
  * ¿Qué objetivos de la sesión te mostró una ayuda? Si un objetivo salió en una pista, en «¿Cómo
@@ -27,14 +29,18 @@ object TargetHelp {
     }
 
     /**
-     * ¿Aparece la raíz de la palabra en el texto? (먹다 → 먹, 등산하다 → 등산). Raíces de una sílaba
-     * (가다 → 가) darían falsos positivos, así que solo cuentan si la palabra está entera.
+     * ¿Aparece la palabra en el texto? Reconoce conjugaciones contraídas e irregulares (긴장되다 →
+     * 긴장됐는데, 만나다 → 만났어요, 공부하다 → 공부했어요) sin falsos positivos de raíces de una
+     * sílaba (가다 no coincide con 가방).
      */
     fun stemIn(label: String, text: String): Boolean {
         val form = label.trim()
+        if (form.isEmpty()) return false
+        val isVerb = form.length > 1 && form.endsWith("다")
+        if (isVerb && Cloze.blankIn(text, form, ClozeKind.VERB) != null) return true
         val stem = when {
             form.length > 2 && form.endsWith("하다") -> form.dropLast(2)
-            form.length > 1 && form.endsWith("다") -> form.dropLast(1)
+            isVerb -> form.dropLast(1)
             else -> form
         }
         return if (stem.length >= 2) text.contains(stem) else text.contains(form)

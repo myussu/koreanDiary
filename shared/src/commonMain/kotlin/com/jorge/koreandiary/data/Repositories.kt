@@ -8,6 +8,7 @@ import com.jorge.koreandiary.ai.PromptItem
 import com.jorge.koreandiary.ai.UsedItemDto
 import com.jorge.koreandiary.ai.WorkbookGrammar
 import com.jorge.koreandiary.anki.AnkiImportWord
+import com.jorge.koreandiary.anki.WorkbookCards
 import com.jorge.koreandiary.workbook.LessonContext
 import com.jorge.koreandiary.data.db.AppDatabase
 import com.jorge.koreandiary.data.db.Correction
@@ -971,20 +972,64 @@ class StudyRepository(
     }
 
     /**
-     * Tus oraciones con un ítem, de las páginas (diario y escenas) donde lo usaste: las que lo traen
-     * (la raíz de la palabra o la gramática) y, si ninguna lo muestra tal cual, las primeras de esas
-     * páginas. Y las correcciones que tuvo («원래 → 수정»).
+     * Tus oraciones con un ítem, de las páginas (diario y escenas) donde lo usaste, ya corregidas con
+     * las correcciones de cada página y filtradas estrictamente a las que de verdad usan el ítem
+     * (nunca devuelve oraciones ajenas de la misma página). Y las correcciones que tuvo («원래 → 수정»).
      */
-    suspend fun itemUsage(ref: ItemRef, label: String, limit: Int = 3): ItemUsage {
+    suspend fun itemUsage(
+        ref: ItemRef,
+        label: String,
+        limit: Int = 3,
+        analyzer: SentenceAnalyzer? = null,
+    ): ItemUsage {
         val diary = db.diaryDao()
         val pages = memory.pagesUsing(ref.type, ref.id, 6)
-        val sentences = if (pages.isEmpty()) emptyList() else diary.sentencesOf(pages).map { it.text.trim() }.filter { it.isNotEmpty() }
-        val keys = if (ref.type == ItemType.GRAMMAR) GrammarKeys.keys(label).map { it.substringAfter(':') } else emptyList()
-        val matching = sentences.filter { s ->
-            if (ref.type == ItemType.GRAMMAR) keys.any { k -> k.length >= 2 && s.replace(" ", "").contains(k) } else TargetHelp.stemIn(label, s)
+        val form = label.trim()
+        val dict = dictionary
+        val wordKind = if (ref.type == ItemType.WORD) {
+            val type = study.wordsByIds(listOf(ref.id)).firstOrNull()?.type
+            val isVerb = type == "verbo" || type == "adjetivo" ||
+                (type == null && form.length > 1 && form.endsWith("다")) ||
+                (dict != null && dict.entries(form).any { !it.grammar && it.isVerb })
+            if (isVerb) ClozeKind.VERB else ClozeKind.WORD
+        } else ClozeKind.GRAMMAR
+        val knownInDict = dict != null && ref.type == ItemType.WORD && dict.entries(form).any { !it.grammar }
+        val grammarKeys = if (ref.type == ItemType.GRAMMAR) GrammarKeys.keys(form).map { it.substringAfter(':') } else emptyList()
+
+        fun matches(text: String): Boolean {
+            if (form.isEmpty() || text.isEmpty()) return false
+            return when (ref.type) {
+                ItemType.GRAMMAR -> when {
+                    dict != null -> WorkbookCards.matchesGrammar(text, form, dict)
+                    else -> Cloze.blankIn(text, form, ClozeKind.GRAMMAR) != null ||
+                        grammarKeys.any { k -> k.length >= 2 && text.replace(" ", "").contains(k) }
+                }
+                else -> when {
+                    dict != null && knownInDict ->
+                        runCatching { DictionaryCloze.wordBlank(dict, text, form, wordKind, analyzer) }.getOrNull() != null
+                    else -> Cloze.blankIn(text, form, wordKind) != null || TargetHelp.stemIn(form, text)
+                }
+            }
+        }
+
+        val matching = mutableListOf<String>()
+        if (pages.isNotEmpty()) {
+            val byPage = diary.sentencesOf(pages).groupBy { it.pageId }
+            for (page in pages) {
+                val fixes = diary.corrections(page).filter {
+                    it.status == CorrectionStatus.PENDING || it.status == CorrectionStatus.REWRITTEN
+                }
+                for (s in byPage[page].orEmpty()) {
+                    val corrected = Cloze.applyCorrections(
+                        s.text.trim(),
+                        fixes.filter { it.sentence == s.number }.map { it.original to it.suggestion },
+                    ).trim()
+                    if (corrected.isNotEmpty() && matches(corrected)) matching += corrected
+                }
+            }
         }
         val corrections = diary.correctionsForItem(ref.type, ref.id, limit).map { "${it.original.trim()} → ${it.suggestion.trim()}" }
-        return ItemUsage((matching.ifEmpty { sentences }).distinct().take(limit), corrections)
+        return ItemUsage(matching.distinct().take(limit), corrections)
     }
 
     /**

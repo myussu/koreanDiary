@@ -426,4 +426,35 @@ class AnkiCardsTest {
         assertEquals("오늘 날씨가 정말 좋아요.", related.card.sentence)
         assertEquals("The weather is really nice today.", related.card.translation)
     }
+
+    @Test
+    fun studyWordCardRejectsUnrelatedSentenceAndHighlightsContractedVerb() {
+        val unrelated = WorkbookCards.studyWordCard(
+            form = "긴장되다",
+            kind = "verbo",
+            meaningEs = "ponerse nervioso",
+            level = "desconocido",
+            sentence = "오늘 발표를 것에요",
+            dictionary = KiwiFixtures.dictionary,
+            catalog = null,
+            analyzer = null,
+            month = "2026-12",
+        )
+        assertEquals("No debe adjuntar a Anki una oración que no usa la palabra", "", unrelated.sentence)
+
+        val matched = WorkbookCards.studyWordCard(
+            form = "긴장되다",
+            kind = "verbo",
+            meaningEs = "ponerse nervioso",
+            level = "desconocido",
+            sentence = "너무 긴장됐는데 잘했나 봐요.",
+            dictionary = KiwiFixtures.dictionary,
+            catalog = null,
+            analyzer = null,
+            month = "2026-12",
+        )
+        assertEquals("너무 긴장됐는데 잘했나 봐요.", matched.sentence)
+        assertEquals("긴장됐는데", matched.surface)
+        assertEquals("너무 <b>긴장됐는데</b> 잘했나 봐요.", MaruCards.wordFields(matched)["Sentence"])
+    }
 }

@@ -241,7 +241,17 @@ object Cloze {
     fun applyCorrections(text: String, fixes: List<Pair<String, String>>): String =
         fixes.fold(text) { acc, (original, fixed) ->
             val o = original.trim()
-            if (o.isEmpty() || !acc.contains(o)) acc else acc.replaceFirst(o, fixed.trim())
+            val f = fixed.trim()
+            when {
+                o.isEmpty() -> acc
+                acc.contains(o) -> acc.replaceFirst(o, f)
+                else -> {
+                    val oNoPunct = o.trimEnd('.', '!', '?', '。')
+                    if (oNoPunct.isNotEmpty() && oNoPunct != o && acc.contains(oNoPunct)) {
+                        acc.replaceFirst(oNoPunct, f.trimEnd('.', '!', '?', '。'))
+                    } else acc
+                }
+            }
         }
 
     // ---------------------------------------------------------------- pistas

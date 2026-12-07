@@ -10,6 +10,7 @@ import com.jorge.koreandiary.dictionary.KoreanDictionary
 import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.SentenceAnalyzer
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
+import com.jorge.koreandiary.review.Cloze
 import com.jorge.koreandiary.review.ClozeKind
 import com.jorge.koreandiary.review.DictionaryCloze
 import com.jorge.koreandiary.workbook.SentenceParts
@@ -67,7 +68,11 @@ object WorkbookCards {
         val entry = dictionary?.entries(base)?.firstOrNull { !it.grammar }
         val pos = englishPos(entry?.pos) ?: englishKind(kind)
         val verb = entry?.isVerb == true || kind == "verbo" || kind == "adjetivo"
-        val cleanSentence = sentence?.trim().orEmpty()
+        val candidateSentence = sentence?.trim().orEmpty()
+        // Nunca adjuntar a la tarjeta de Anki una oración que realmente no contenga la palabra.
+        val cleanSentence = if (candidateSentence.isNotEmpty() && mentions(candidateSentence, base, verb, dictionary, analyzer)) {
+            candidateSentence
+        } else ""
         val gloss = meaningEs?.trim()?.takeIf { it.isNotEmpty() }
             ?: dictionary?.let { runCatching { SentenceBreakdown.gloss(it, base) }.getOrNull() }.orEmpty()
         val cardLevel = level.takeUnless { it.isBlank() || it == "desconocido" }
@@ -320,7 +325,7 @@ object WorkbookCards {
     }
 
     /** Busca [form] en [sentence] aceptando notación de libro (`A/V-(으)니까`, `N만 하다`, etc.). */
-    private fun matchesGrammar(sentence: String, form: String, dictionary: KoreanDictionary?): Boolean {
+    internal fun matchesGrammar(sentence: String, form: String, dictionary: KoreanDictionary?): Boolean {
         val trimmed = form.trim()
         if (trimmed.isEmpty()) return false
         if (dictionary != null) {
@@ -345,12 +350,14 @@ object WorkbookCards {
         }
     }
 
-    /** ¿[sentence] usa [form]? Tal cual, por su raíz (만나다 → 만나) o como la encuentra el diccionario. */
+    /** ¿[sentence] usa [form]? Tal cual, por su raíz (만나다 → 만나), conjugada (긴장되다 → 긴장됐는데) o por el diccionario. */
     private fun mentions(sentence: String, form: String, verb: Boolean, dictionary: KoreanDictionary?, analyzer: SentenceAnalyzer?): Boolean {
         if (sentence.contains(form)) return true
         if (verb && form.length > 2 && sentence.contains(form.removeSuffix("다"))) return true
         val kind = if (verb) ClozeKind.VERB else ClozeKind.WORD
-        return dictionary?.let { d -> runCatching { DictionaryCloze.wordBlank(d, sentence, form, kind, analyzer) }.getOrNull() } != null
+        val fromDict = dictionary?.let { d -> runCatching { DictionaryCloze.wordBlank(d, sentence, form, kind, analyzer) }.getOrNull() }
+        if (fromDict != null) return true
+        return dictionary == null && Cloze.blankIn(sentence, form, kind) != null
     }
 
     /**
@@ -407,6 +414,7 @@ object WorkbookCards {
     fun surfaceIn(sentence: String, form: String, verb: Boolean, dictionary: KoreanDictionary?, analyzer: SentenceAnalyzer?): String {
         val kind = if (verb) ClozeKind.VERB else ClozeKind.WORD
         val start = dictionary?.let { d -> runCatching { DictionaryCloze.wordBlank(d, sentence, form, kind, analyzer) }.getOrNull() }?.start
+            ?: Cloze.blankIn(sentence, form, kind)?.start
             ?: sentence.indexOf(if (verb) form.removeSuffix("다") else form).takeIf { it >= 0 && (!verb || form.length > 2) }
             ?: return form
         return tokenAt(sentence, start) ?: form

@@ -221,4 +221,46 @@ class LevelEstimateTest {
             db.close()
         }
     }
+
+    @Test
+    fun itemUsageMatchesContractedVerbsAppliesCorrectionsAndNeverReturnsUnrelatedSentences() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder<AppDatabase>().setDriver(BundledSQLiteDriver()).build()
+        try {
+            val study = StudyRepository(db, catalog, KiwiFixtures.dictionary)
+            val dao = db.studyDao()
+            val diary = db.diaryDao()
+            val memory = db.memoryDao()
+            val tenseWord = dao.insertWord(Word(baseForm = "긴장되다", type = "verbo", meaning = "ponerse nervioso", source = "review"))
+            val absentWord = dao.insertWord(Word(baseForm = "행복하다", type = "adjetivo", meaning = "ser feliz", source = "review"))
+            val entry = diary.insertEntry(DiaryEntry(date = "2026-12-07", createdAt = 0))
+            val page = diary.insertPage(DiaryPage(entryId = entry, status = PageStatus.REVIEWED, createdAt = 0, updatedAt = 0, kind = PageKind.DIARY))
+            diary.insertSentence(Sentence(pageId = page, number = 1, text = "오늘 발표를 것에요", tense = "futuro"))
+            diary.insertSentence(Sentence(pageId = page, number = 2, text = "너무 긴장됐는데 잘했나와요.", tense = "pasado"))
+            diary.insertSentence(Sentence(pageId = page, number = 3, text = "선생님께서 축하한다고 했어요", tense = "pasado"))
+            diary.insertCorrection(
+                Correction(
+                    pageId = page, sentence = 1, original = "발표를 것에요", suggestion = "발표를 할 거예요",
+                    type = "gramatica", explanation = "", tense = null, itemType = null, itemId = null,
+                )
+            )
+            diary.insertCorrection(
+                Correction(
+                    pageId = page, sentence = 2, original = "잘했나와요", suggestion = "잘했나 봐요",
+                    type = "ortografia", explanation = "", tense = null, itemType = null, itemId = null,
+                )
+            )
+            memory.insertEvent(ReviewEvent(itemType = ItemType.WORD, itemId = tenseWord, at = 10, kind = EventKind.DISCOVERED, rating = 3, pageId = page))
+            memory.insertEvent(ReviewEvent(itemType = ItemType.WORD, itemId = absentWord, at = 10, kind = EventKind.DISCOVERED, rating = 3, pageId = page))
+
+            // Debe reconocer 긴장됐는데 como 긴장되다, aplicar la corrección de la oración y excluir las otras dos oraciones de la página.
+            val tenseUsage = study.itemUsage(ItemRef(ItemType.WORD, tenseWord), "긴장되다")
+            assertEquals(listOf("너무 긴장됐는데 잘했나 봐요."), tenseUsage.sentences)
+
+            // Si ninguna oración de la página realmente contiene la palabra, nunca devolver oraciones ajenas.
+            val absentUsage = study.itemUsage(ItemRef(ItemType.WORD, absentWord), "행복하다")
+            assertTrue("No debe devolver oraciones ajenas: ${absentUsage.sentences}", absentUsage.sentences.isEmpty())
+        } finally {
+            db.close()
+        }
+    }
 }

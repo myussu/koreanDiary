@@ -992,7 +992,11 @@ private fun WordDetailPane(
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     val ref = ItemRef(ItemType.WORD, word.id)
-    val usage by produceState<ItemUsage?>(null, ref) { value = container.study.itemUsage(ref, word.baseForm) }
+    val usage by produceState<ItemUsage?>(null, ref, word.baseForm) {
+        value = withContext(Dispatchers.Default) {
+            container.study.itemUsage(ref, word.baseForm, analyzer = container.kiwi.loadedOrNull())
+        }
+    }
     var sendingAnki by remember(word.id) { mutableStateOf(false) }
     var ankiMessage by remember(word.id) { mutableStateOf<String?>(null) }
     var unverifiedAnkiCheck by remember(word.id) { mutableStateOf<LexicalIntegrity.WordCheck?>(null) }
@@ -1005,7 +1009,10 @@ private fun WordDetailPane(
         unverifiedAnkiCheck = null
         scope.launch {
             try {
-                val res = container.anki.sendWord(word, targetDeck, usage?.sentences?.firstOrNull())
+                val resolvedUsage = usage ?: withContext(Dispatchers.Default) {
+                    container.study.itemUsage(ref, word.baseForm, analyzer = container.kiwi.loadedOrNull())
+                }
+                val res = container.anki.sendWord(word, targetDeck, resolvedUsage.sentences.firstOrNull())
                 ankiMessage = res.message
             } finally {
                 sendingAnki = false
@@ -1138,7 +1145,11 @@ private fun GrammarDetailPane(
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     val ref = ItemRef(ItemType.GRAMMAR, point.id)
-    val usage by produceState<ItemUsage?>(null, ref) { value = container.study.itemUsage(ref, point.pattern) }
+    val usage by produceState<ItemUsage?>(null, ref, point.pattern) {
+        value = withContext(Dispatchers.Default) {
+            container.study.itemUsage(ref, point.pattern, analyzer = container.kiwi.loadedOrNull())
+        }
+    }
     var confirmingRemove by remember(point.id) { mutableStateOf(false) }
     var removing by remember(point.id) { mutableStateOf(false) }
 
