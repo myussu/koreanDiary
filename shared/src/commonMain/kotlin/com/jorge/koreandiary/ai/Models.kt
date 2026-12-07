@@ -215,14 +215,20 @@ data class WorkbookReviewItem(
     val explanation: String,
     /** La versión buena (corregida, más natural o tal cual) traducida al inglés, para la tarjeta de Anki. */
     val translation: String = "",
+    /** La oración coreana completa resuelta (texto impreso antes/después del hueco + versión buena). */
+    val fullSentence: String = "",
 ) {
-    /** La oración que vale: la corregida, la más natural o la tuya si estaba bien. */
-    val finalSentence: String
+    /** La parte escrita ya corregida (corregida, más natural o tal cual). */
+    val answerSentence: String
         get() = when (status) {
             ReviewStatus.FIX -> corrected ?: written
             ReviewStatus.NATURAL -> natural ?: written
             ReviewStatus.OK -> written
         }.trim()
+
+    /** La oración que vale: la completa si vino de la revisión; si no, [answerSentence]. */
+    val finalSentence: String
+        get() = fullSentence.trim().ifEmpty { answerSentence }
 }
 
 data class WorkbookReview(val items: List<WorkbookReviewItem>, val used: List<UsedItemDto>)

@@ -151,4 +151,57 @@ class WorkbookPracticeTest {
             db.close()
         }
     }
+
+    @Test
+    fun blankFillingUsesFullSentenceForDrillWithoutCreditingPrintedWordsToFsrs() {
+        val review = WorkbookReview(
+            listOf(
+                WorkbookReviewItem(
+                    number = "1",
+                    written = "친구을 만나느라고",
+                    status = ReviewStatus.FIX,
+                    corrected = "친구를 만나느라고",
+                    natural = null,
+                    explanation = "Después de vocal va 를.",
+                    fullSentence = "어제 친구를 만나느라고 숙제를 못 했어요.",
+                ),
+                WorkbookReviewItem(
+                    number = "2",
+                    written = "① 가느라고 ② 먹느라고",
+                    status = ReviewStatus.FIX,
+                    corrected = "① 가느라고 ② 먹으니까",
+                    natural = null,
+                    explanation = "Usa -으니까.",
+                    fullSentence = "① 학교에 가느라고 바빴어요. ② 밥을 먹으니까 기분이 좋아요.",
+                ),
+            ),
+            emptyList(),
+        )
+        // Kiwi/FSRS sigue mirando solo lo manuscrito, nunca las palabras impresas del libro.
+        assertTrue(WorkbookPractice.cleanSentences(review).isEmpty())
+
+        val okBlank = WorkbookReview(
+            listOf(
+                WorkbookReviewItem(
+                    number = "1",
+                    written = "만나느라고",
+                    status = ReviewStatus.OK,
+                    corrected = null,
+                    natural = null,
+                    explanation = "Bien.",
+                    fullSentence = "어제 친구를 만나느라고 숙제를 못 했어요.",
+                )
+            ),
+            emptyList(),
+        )
+        assertEquals(listOf("만나느라고"), WorkbookPractice.cleanSentences(okBlank))
+
+        val drills = WorkbookPractice.drill(review)
+        assertEquals(2, drills.size)
+        assertEquals("어제 친구를 만나느라고 숙제를 못 했어요.", drills[0].target)
+        assertEquals("친구를", drills[0].fix)
+        // De la respuesta multi-parte, la ① no cambió (aunque fullSentence traiga contexto impreso) y no se repite en el drill.
+        assertEquals("밥을 먹으니까 기분이 좋아요.", drills[1].target)
+        assertEquals("먹으니까", drills[1].fix)
+    }
 }

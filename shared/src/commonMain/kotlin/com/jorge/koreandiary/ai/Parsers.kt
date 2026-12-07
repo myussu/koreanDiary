@@ -413,6 +413,7 @@ object WorkbookParser {
                 natural = o.str("nat"),
                 explanation = o.str("x") ?: "",
                 translation = o.str("tr") ?: "",
+                fullSentence = o.str("o") ?: "",
             )
         }
         val used = CorrectionParser.parseUsedItems(json.optJSONArray("usados"))

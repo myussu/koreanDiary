@@ -353,7 +353,7 @@ object Prompts {
                - "u": para qué sirve y cómo combinarla con la gramática de la lección en este ejercicio, en español, 1 o 2 frases.
                - "k": un ejemplo corto en coreano que use la pista y la gramática de la lección juntas, distinto al ejercicio.
                - "en": la traducción del ejemplo al inglés.
-            3. "r": una respuesta modelo que use la gramática de la lección y, si encaja, una de las pistas (se mostrará escondida). "rt": su traducción al inglés.
+            3. "r": una respuesta modelo en oración coreana COMPLETA que use la gramática de la lección y, si encaja, una de las pistas (se mostrará escondida). Si el ejercicio es de completar un espacio en blanco o diálogo, incluye siempre el texto impreso antes y/o después del hueco para que "r" sea la oración entera (nunca solo el fragmento del espacio en blanco). "rt": la traducción completa al inglés de "r".
             4. "vocab": las palabras de vocabulario impresas en la página (listas, recuadros, alrededor y dentro de las preguntas): sustantivos, y también los verbos y adjetivos que hay que usar (los de los recuadros para completar, como 부지런하다 o 강하다), en forma de diccionario. "t" como arriba, "s": significado en español y "en": significado en inglés, corto (to study, school). "o": una oración impresa en la página que la use, copiada tal cual; si no aparece en ninguna oración, una oración corta y natural de su nivel que la use. "ot": la traducción de "o" al inglés. Sin gramática ni partículas.
             5. "gram": TODAS las gramáticas, conectores y expresiones gramaticales impresas en la página (título, recuadros, ejemplos, instrucciones, preguntas y textos), sin repetir, en notación estándar (-느라고, -(으)ㄹ 텐데, N만 하다). Omite las básicas: 이/가, 은/는, 을/를, 에, 의, 도, 와/과, -어요/아요, -습니다/ㅂ니다, -았/었-. Cada una:
                - "f": la forma.
@@ -424,11 +424,11 @@ object Prompts {
         appendLine()
         appendLine(
             """
-            1. "rev": por cada ejercicio que respondió: "n"; "w": lo que escribió, transcrito tal cual; "s": "ok" (correcto y natural), "fix" (tiene errores) o "nat" (correcto, pero un coreano lo diría distinto); "c": la versión corregida si s es "fix"; "nat": la versión más natural si s es "nat" (o si es "fix" y hay una forma mejor), si no null; "x": explicación breve en español; "tr": la traducción al inglés de la versión buena (la corregida si s es "fix", la natural si es "nat", lo que escribió si es "ok"). Omite los ejercicios sin respuesta.
+            1. "rev": por cada ejercicio que respondió: "n"; "w": lo que escribió a mano, transcrito tal cual; "s": "ok" (correcto y natural), "fix" (tiene errores) o "nat" (correcto, pero un coreano lo diría distinto); "c": la versión corregida si s es "fix"; "nat": la versión más natural si s es "nat" (o si es "fix" y hay una forma mejor), si no null; "o": la oración coreana COMPLETA ya resuelta con la versión buena (la corregida si s es "fix", la natural si es "nat", lo que escribió si es "ok"): si el ejercicio era de llenar un espacio en blanco, une SIEMPRE el texto impreso antes y/o después del hueco con la versión buena para que "o" sea la oración entera (nunca solo el fragmento del hueco, ni guiones/espacios en blanco); si escribió varias partes (① … ④), conserva las mismas marcas en "o"; "x": explicación breve en español; "tr": la traducción completa al inglés de "o" (exactamente de la oración completa en "o", con las mismas marcas si hay varias partes). Omite los ejercicios sin respuesta.
             2. "usados": TODO lo que el estudiante escribió, solo lo suyo y no lo impreso: palabras en forma de diccionario y gramática en notación estándar (-어서, -느라고). Omite 이/가, 은/는, 을/를, 에, 의, 도, 와/과, -어요/아요, -습니다/ㅂ니다, -었-/았-. Cada uno: "f", "t" (n, v, a, adv, g u o) y "ok" (false si lo usó mal). $USED_CORRECT_FORM
 
             FORMATO:
-            {"rev": [{"n": "1", "w": "...", "s": "fix", "c": "...", "nat": null, "x": "...", "tr": "..."}], "usados": [{"f": "-느라고", "t": "g", "ok": true}]}
+            {"rev": [{"n": "1", "w": "...", "s": "fix", "c": "...", "nat": null, "o": "...", "x": "...", "tr": "..."}], "usados": [{"f": "-느라고", "t": "g", "ok": true}]}
             """.trimIndent()
         )
     }

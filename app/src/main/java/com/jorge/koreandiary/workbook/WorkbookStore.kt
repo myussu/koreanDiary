@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import com.jorge.koreandiary.ai.WorkbookParser
+import com.jorge.koreandiary.anki.SentenceEdit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,6 +44,8 @@ data class WorkbookSession(
     val drillTotal: Int = 0,
     /** Palabras que agregaste a mano a las tarjetas para Anki porque la página no las trajo (강하다). */
     val ankiManual: List<ManualWord> = emptyList(),
+    /** Oraciones editadas a mano antes de mandarlas a Anki (clave original → texto y traducción). */
+    val ankiSentenceEdits: Map<String, SentenceEdit> = emptyMap(),
 ) {
     /** Primera foto de cada paso (compatibilidad con llamadas/sesiones de una sola foto). */
     val pagePhoto: String? get() = pagePhotos.firstOrNull()
@@ -234,6 +237,7 @@ class WorkbookStore(private val context: Context) {
                         a.optJSONObject(i)?.let { m -> m.optString("f").trim().takeIf { it.isNotEmpty() }?.let { ManualWord(it, m.optString("en").trim()) } }
                     }
                 }.orEmpty(),
+                ankiSentenceEdits = readSentenceEdits(o),
             )
         } catch (e: org.json.JSONException) {
             null
@@ -262,6 +266,7 @@ class WorkbookStore(private val context: Context) {
             .put("drillPassed", s.drillPassed)
             .put("drillTotal", s.drillTotal)
             .put("ankiManual", org.json.JSONArray(s.ankiManual.map { org.json.JSONObject().put("f", it.form).put("en", it.english) }))
+            .put("ankiSentenceEdits", writeSentenceEdits(s.ankiSentenceEdits))
         val folder = dir(s.id).apply { mkdirs() }
         val target = File(folder, "session.json")
         val tmp = File(folder, "session.json.tmp")
@@ -291,6 +296,28 @@ class WorkbookStore(private val context: Context) {
             }
             return candidate
         }
+
+        /** Lee las ediciones manuales de oraciones para Anki desde el JSON de la sesión. */
+        internal fun readSentenceEdits(o: JSONObject): Map<String, SentenceEdit> {
+            val arr = o.optJSONArray("ankiSentenceEdits") ?: return emptyMap()
+            val out = LinkedHashMap<String, SentenceEdit>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val key = if (item.isNull("k")) "" else item.optString("k").trim()
+                val sentence = if (item.isNull("s")) "" else item.optString("s").trim()
+                val translation = if (item.isNull("tr")) "" else item.optString("tr").trim()
+                if (key.isNotEmpty() && sentence.isNotEmpty()) out[key] = SentenceEdit(sentence, translation)
+            }
+            return out
+        }
+
+        /** Serializa las ediciones manuales de oraciones para guardarlas en `session.json`. */
+        internal fun writeSentenceEdits(edits: Map<String, SentenceEdit>): org.json.JSONArray =
+            org.json.JSONArray().apply {
+                edits.entries.sortedBy { it.key }.forEach { (key, edit) ->
+                    put(JSONObject().put("k", key).put("s", edit.sentence).put("tr", edit.translation))
+                }
+            }
 
         /** Lee la lista de fotos o cae al campo escalar de sesiones guardadas antes de multi-foto. */
         internal fun readPhotoList(o: JSONObject, arrayKey: String, legacyKey: String): List<String> {

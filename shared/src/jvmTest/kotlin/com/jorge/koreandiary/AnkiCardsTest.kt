@@ -7,6 +7,7 @@ import com.jorge.koreandiary.anki.CardAudio
 import com.jorge.koreandiary.anki.GrammarNote
 import com.jorge.koreandiary.anki.MaruCards
 import com.jorge.koreandiary.anki.SentenceCard
+import com.jorge.koreandiary.anki.SentenceEdit
 import com.jorge.koreandiary.anki.SentenceOrigin
 import com.jorge.koreandiary.anki.SentenceWord
 import com.jorge.koreandiary.anki.WordCard
@@ -186,7 +187,98 @@ class AnkiCardsTest {
         assertTrue(fixed.vocabExtras.values.all { !it.english.isNullOrBlank() && !it.sentence.isNullOrBlank() && !it.sentenceEnglish.isNullOrBlank() })
         assertTrue(fixed.exercises.all { it.answerEnglish.isNotBlank() })
         val review = WorkbookParser.parseReview(FixedResponses.answer(Prompts.workbookReview("4A", 4, fixed.exercises)))
-        assertTrue(review.items.all { it.translation.isNotBlank() })
+        assertTrue(review.items.all { it.translation.isNotBlank() && it.fullSentence.isNotBlank() })
+    }
+
+    @Test
+    fun blankFillingReviewUsesFullSentenceAndMatchesAnswerCounterparts() {
+        val review = WorkbookParser.parseReview(
+            """{"rev": [
+                {"n": "1", "w": "만나느라고", "s": "ok", "c": null, "nat": null, "o": "어제 친구를 만나느라고 늦었어요.", "x": "Bien.", "tr": "Yesterday I was late because I was meeting a friend."},
+                {"n": "2", "w": "① 학교에 가느라고 ② 친구을 만나느라고", "s": "fix", "c": "① 학교에 가느라고 ② 친구를 만나느라고", "nat": null,
+                 "o": "① 아침에 학교에 가느라고 바빴어요. ② 저녁에 친구를 만나느라고 숙제를 못 했어요.", "x": "Después de vocal va 를.",
+                 "tr": "① In the morning I was busy going to school. ② In the evening I couldn't do homework because I met a friend."}
+            ], "usados": []}"""
+        )
+        val emptyHints = WorkbookParser.parseHints("""{"ejercicios": [{"n": "1", "e": "x", "p": [], "r": ""}], "vocab": []}""")
+        val cards = WorkbookCards.sentences(emptyHints, review, lessons = listOf("-느라고"), KiwiFixtures.dictionary, analyzer = null, source = "Workbook", month = "2026-12")
+        assertEquals(
+            listOf(
+                "어제 친구를 만나느라고 늦었어요.",
+                "아침에 학교에 가느라고 바빴어요.",
+                "저녁에 친구를 만나느라고 숙제를 못 했어요.",
+            ),
+            cards.map { it.card.sentence },
+        )
+        assertEquals("Yesterday I was late because I was meeting a friend.", cards[0].card.translation)
+        // En la parte ① no cambió respecto de answerSentence, así que solo ② lleva la nota de corrección.
+        assertTrue(cards[1].card.grammar.none { it.head.isEmpty() })
+        assertEquals(listOf("Escribiste «친구를 만나느라고». Después de vocal va 를.".replace("친구를", "친구을")), cards[2].card.grammar.filter { it.head.isEmpty() }.map { it.body })
+    }
+
+    @Test
+    fun sentenceEditsReplaceTextAndRecalculateWordsAndGrammar() {
+        val emptyHints = WorkbookParser.parseHints(
+            """{"ejercicios": [{"n": "1", "e": "x", "p": [], "r": ""}],
+                "gram": [{"f": "-느라고", "s": "causa negativa", "foco": true, "d": "titulo"}]}"""
+        )
+        val review = WorkbookParser.parseReview(
+            """{"rev": [{"n": "1", "w": "못 갔어요.", "s": "ok", "c": null, "nat": null, "x": "Bien.", "tr": "I couldn't go because I was doing homework."}], "usados": []}"""
+        )
+        val original = WorkbookCards.sentences(emptyHints, review, lessons = listOf("-느라고"), KiwiFixtures.dictionary, analyzer = null, source = "Workbook", month = "2026-12").single()
+        val edits = mapOf(original.rawKey to SentenceEdit("숙제를 하느라고 못 갔어요.", "I couldn't go because I was doing homework."))
+        val edited = WorkbookCards.sentences(emptyHints, review, lessons = listOf("-느라고"), KiwiFixtures.dictionary, analyzer = null, source = "Workbook", month = "2026-12", edits = edits).single()
+        assertEquals("숙제를 하느라고 못 갔어요.", edited.card.sentence)
+        assertEquals("I couldn't go because I was doing homework.", edited.card.translation)
+        assertEquals(original.rawKey, edited.rawKey)
+        assertTrue(edited.card.grammar.any { it.head == "-느라고" })
+        assertTrue(edited.card.words.any { it.word == "숙제" })
+    }
+
+    @Test
+    fun bookGrammarNotationMatchesSentencesInAnkiCards() {
+        val pageHints = WorkbookParser.parseHints(
+            """{"ejercicios": [
+                {"n": "1", "e": "x", "p": [], "r": "비가 오니까 우산을 쓰세요.", "rt": "Since it's raining, use an umbrella."},
+                {"n": "2", "e": "x", "p": [], "r": "내일은 날씨가 추울 텐데 따뜻하게 입으세요.", "rt": "Tomorrow will probably be cold, so dress warmly."},
+                {"n": "3", "e": "x", "p": [], "r": "하루 종일 공부만 해요.", "rt": "I only study all day."},
+                {"n": "4", "e": "x", "p": [], "r": "숙제를 해서 마음이 편해요.", "rt": "I did homework so I feel relieved."},
+                {"n": "5", "e": "x", "p": [], "r": "친구가 내일 온다고 해요.", "rt": "My friend says they're coming tomorrow."}
+            ], "gram": [
+                {"f": "A/V-(으)니까", "s": "porque, ya que", "foco": true, "d": "titulo"},
+                {"f": "-(으)ㄹ 텐데", "s": "suposición y contexto", "foco": false, "d": "recuadro"},
+                {"f": "N만 하다", "s": "solo hacer N", "foco": false, "d": "recuadro"},
+                {"f": "A/V-아/어서", "s": "porque, y luego", "foco": false, "d": "recuadro"},
+                {"f": "V-ㄴ/는다고 하다", "s": "dice que", "foco": false, "d": "recuadro"}
+            ]}"""
+        )
+        val cards = WorkbookCards.sentences(pageHints, review = null, lessons = listOf("A/V-(으)니까"), KiwiFixtures.dictionary, analyzer = null, source = "Workbook", month = "2026-12")
+        assertEquals(listOf("A/V-(으)니까"), cards[0].card.grammar.map { it.head })
+        assertEquals(listOf("-(으)ㄹ 텐데"), cards[1].card.grammar.map { it.head })
+        assertEquals(listOf("N만 하다"), cards[2].card.grammar.map { it.head })
+        assertEquals(listOf("A/V-아/어서"), cards[3].card.grammar.map { it.head })
+        assertEquals(listOf("V-ㄴ/는다고 하다"), cards[4].card.grammar.map { it.head })
+    }
+
+    @Test
+    fun sentenceDuplicateCandidatesIncludeWithAndWithoutPunctuation() {
+        val candidates = WorkbookCards.sentenceDuplicateCandidates("  학교에 갔어요. ")
+        assertTrue("학교에 갔어요." in candidates)
+        assertTrue("학교에 갔어요" in candidates)
+        assertTrue("학교에 갔어요?" in candidates)
+        assertTrue("학교에 갔어요!" in candidates)
+    }
+
+    @Test
+    fun workbookPromptsAskForCompleteSentencesInBlanks() {
+        val hintsPrompt = Prompts.workbookHints("3A", 3, listOf("-느라고"), emptyList())
+        assertTrue(hintsPrompt.contains("oración coreana COMPLETA"))
+        assertTrue(hintsPrompt.contains("texto impreso antes y/o después del hueco"))
+
+        val reviewPrompt = Prompts.workbookReview("3A", 3, hints.exercises)
+        assertTrue(reviewPrompt.contains("\"o\": la oración coreana COMPLETA"))
+        assertTrue(reviewPrompt.contains("texto impreso antes y/o después del hueco"))
+        assertTrue(reviewPrompt.contains("traducción completa al inglés de \"o\""))
     }
 
     // ───────────────────────────── el audio ─────────────────────────────

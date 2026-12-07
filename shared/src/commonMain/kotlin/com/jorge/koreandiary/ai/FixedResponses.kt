@@ -254,11 +254,11 @@ object FixedResponses {
         numbers.forEachIndexed { i, n ->
             val o = JSONObject().put("n", n).put("w", "숙제를 하느라고 못 갔어요.")
             when (i) {
-                0 -> o.put("s", "fix").put("c", "숙제를 하느라고 못 갔어요.").put("nat", JSONObject.NULL).put("x", "Respuesta fija: corrección de prueba.")
+                0 -> o.put("s", "fix").put("c", "숙제를 하느라고 못 갔어요.").put("nat", JSONObject.NULL).put("o", "숙제를 하느라고 못 갔어요.").put("x", "Respuesta fija: corrección de prueba.")
                     .put("tr", "I couldn't go because I was doing homework.")
-                1 -> o.put("s", "nat").put("c", JSONObject.NULL).put("nat", "숙제하느라 못 갔어요.").put("x", "Respuesta fija: así suena más natural.")
+                1 -> o.put("s", "nat").put("c", JSONObject.NULL).put("nat", "숙제하느라 못 갔어요.").put("o", "숙제하느라 못 갔어요.").put("x", "Respuesta fija: así suena más natural.")
                     .put("tr", "I couldn't go because of homework.")
-                else -> o.put("s", "ok").put("c", JSONObject.NULL).put("nat", JSONObject.NULL).put("x", "Bien.")
+                else -> o.put("s", "ok").put("c", JSONObject.NULL).put("nat", JSONObject.NULL).put("o", "숙제를 하느라고 못 갔어요.").put("x", "Bien.")
                     .put("tr", "I couldn't go because I was doing homework.")
             }
             rev.put(o)

@@ -4,6 +4,7 @@ import com.jorge.koreandiary.ai.WorkbookHints
 import com.jorge.koreandiary.ai.WorkbookReview
 import com.jorge.koreandiary.ai.ReviewStatus
 import com.jorge.koreandiary.data.standard.StandardCatalog
+import com.jorge.koreandiary.dictionary.DictionaryExplain
 import com.jorge.koreandiary.dictionary.GrammarMatch
 import com.jorge.koreandiary.dictionary.KoreanDictionary
 import com.jorge.koreandiary.dictionary.LexicalIntegrity
@@ -26,8 +27,16 @@ enum class SentenceOrigin(val label: String) {
 /** Una palabra propuesta para Anki. [verified]: existe en el estándar o en el 한국어기초사전. */
 data class WordProposal(val card: WordCard, val preselected: Boolean, val verified: Boolean = true)
 
-/** Una oración propuesta para Anki. */
-data class SentenceProposal(val card: SentenceCard, val origin: SentenceOrigin, val preselected: Boolean)
+/** Una oración propuesta para Anki. [rawKey]: clave original antes de cualquier edición manual. */
+data class SentenceProposal(
+    val card: SentenceCard,
+    val origin: SentenceOrigin,
+    val preselected: Boolean,
+    val rawKey: String = WorkbookCards.key(card),
+)
+
+/** Edición manual de una oración antes de mandarla a Anki. */
+data class SentenceEdit(val sentence: String, val translation: String)
 
 /**
  * Las tarjetas que propone una página del workbook, en el formato de Maru ([MaruCards]): las palabras
@@ -219,6 +228,7 @@ object WorkbookCards {
         analyzer: SentenceAnalyzer?,
         source: String,
         month: String,
+        edits: Map<String, SentenceEdit> = emptyMap(),
     ): List<SentenceProposal> {
         val tags = MaruCards.tags(listOf(TAG, "sentence", WORKBOOK_TAG, "added::$month"))
         // La gramática de la lección (una o varias formas): la elegida o la que la IA marcó con ★.
@@ -233,7 +243,7 @@ object WorkbookCards {
         }.distinctBy { it.first }
 
         fun grammarOf(sentence: String): List<GrammarNote> = known.filter { (form, _) ->
-            runCatching { GrammarMatch.find(sentence, form) != null }.getOrDefault(false)
+            matchesGrammar(sentence, form, dictionary)
         }.map { (form, meaning) -> GrammarNote(form, meaning) }
 
         fun card(sentence: String, translation: String, extra: List<GrammarNote>) = SentenceCard(
@@ -255,7 +265,16 @@ object WorkbookCards {
             val parts = SentenceParts.split(text)
             val translations = SentenceParts.translations(parts, translation)
             parts.forEachIndexed { i, p ->
-                out += SentenceProposal(card(p.text, translations.getOrElse(i) { "" }, notes(i, parts)), origin, preselected)
+                val rawKey = "s:" + normalized(p.text)
+                val edit = edits[rawKey]
+                val finalText = edit?.sentence?.trim()?.takeIf { it.isNotEmpty() } ?: p.text
+                val finalTranslation = edit?.translation?.trim() ?: translations.getOrElse(i) { "" }
+                out += SentenceProposal(
+                    card = card(finalText, finalTranslation, notes(i, parts)),
+                    origin = origin,
+                    preselected = preselected,
+                    rawKey = rawKey,
+                )
             }
         }
 
@@ -263,10 +282,12 @@ object WorkbookCards {
             val final = item.finalSentence
             if (final.isEmpty()) return@forEach
             val written = SentenceParts.split(item.written)
+            val answers = SentenceParts.split(item.answerSentence)
             addParts(final, item.translation, SentenceOrigin.ANSWER, preselected = true) { i, parts ->
                 // Lo que se corrigió en esta oración, como en la revisión: qué escribiste y por qué cambió.
                 val mine = SentenceParts.counterpart(written, parts, i)
-                if (item.status != ReviewStatus.OK && item.explanation.isNotBlank() && mine != null && normalized(mine) != normalized(parts[i].text)) {
+                val goodAnswer = SentenceParts.counterpart(answers, parts, i) ?: parts[i].text
+                if (item.status != ReviewStatus.OK && item.explanation.isNotBlank() && mine != null && normalized(mine) != normalized(goodAnswer)) {
                     listOf(GrammarNote("", "Escribiste «$mine». ${item.explanation.trim()}"))
                 } else emptyList()
             }
@@ -280,6 +301,35 @@ object WorkbookCards {
             }
         }
         return out.distinctBy { normalized(it.card.sentence) }
+    }
+
+    /** Busca [form] en [sentence] aceptando notación de libro (`A/V-(으)니까`, `N만 하다`, etc.). */
+    private fun matchesGrammar(sentence: String, form: String, dictionary: KoreanDictionary?): Boolean {
+        val trimmed = form.trim()
+        if (trimmed.isEmpty()) return false
+        val direct = runCatching {
+            GrammarMatch.find(sentence, trimmed) != null || GrammarMatch.find(sentence, trimmed, expression = true) != null
+        }.getOrDefault(false)
+        if (direct) return true
+        if (dictionary != null) {
+            val family = runCatching { DictionaryExplain.grammarFamily(dictionary, trimmed) }.getOrDefault(emptyList())
+            val fromDict = family.any { e ->
+                when {
+                    !e.grammar -> sentence.contains(e.form)
+                    !GrammarMatch.locatable(e.form) -> false
+                    else -> runCatching { GrammarMatch.find(sentence, e.form, expression = e.pos == "품사 없음") != null }.getOrDefault(false)
+                }
+            }
+            if (fromDict) return true
+        }
+        val hasDash = '-' in trimmed || '~' in trimmed
+        val candidates = runCatching { DictionaryExplain.grammarCandidates(trimmed) }.getOrDefault(emptyList())
+            .filter { c -> if (hasDash) c.startsWith("-") || ' ' in c else true }
+        return candidates.any { c ->
+            runCatching {
+                GrammarMatch.find(sentence, c) != null || GrammarMatch.find(sentence, c, expression = true) != null
+            }.getOrDefault(false)
+        }
     }
 
     /** ¿[sentence] usa [form]? Tal cual, por su raíz (만나다 → 만나) o como la encuentra el diccionario. */
@@ -310,6 +360,16 @@ object WorkbookCards {
 
     /** Con qué se recuerda que una oración ya se mandó a Anki. */
     fun key(card: SentenceCard): String = "s:" + normalized(card.sentence)
+
+    /** Variantes del campo `Sentence` para comprobar duplicados en AnkiDroid aunque cambie el punto final. */
+    fun sentenceDuplicateCandidates(sentence: String): List<String> {
+        val clean = sentence.trim()
+        val norm = normalized(clean)
+        return listOf(clean, norm, "$norm.", "$norm?", "$norm!", "$norm。")
+            .map { MaruCards.esc(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
 
     /** Cada palabra de la oración con su forma de diccionario, su significado y sus piezas, como el campo `Words` de Maru. */
     fun wordsOf(dictionary: KoreanDictionary, sentence: String, analyzer: SentenceAnalyzer?): List<SentenceWord> {

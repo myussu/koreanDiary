@@ -81,4 +81,21 @@ class WorkbookParserTest {
     fun hintsWithoutExercisesFail() {
         WorkbookParser.parseHints("""{"ejercicios": [], "vocab": []}""")
     }
+
+    @Test
+    fun parseReviewReadsFullSentenceAndFallsBackToAnswerSentence() {
+        val r = WorkbookParser.parseReview(
+            """{"rev": [
+                {"n": "1", "w": "숙제를 하느라고", "s": "ok", "c": null, "nat": null, "o": "어제 숙제를 하느라고 늦게 잤어요.", "x": "Bien.", "tr": "Yesterday I slept late because I was doing homework."},
+                {"n": "2", "w": "비가 와서", "s": "fix", "c": "비가 오니까", "nat": null, "x": "Usa -으니까.", "tr": "Because it's raining"}
+            ], "usados": []}"""
+        )
+        assertEquals("어제 숙제를 하느라고 늦게 잤어요.", r.items[0].fullSentence)
+        assertEquals("숙제를 하느라고", r.items[0].answerSentence)
+        assertEquals("어제 숙제를 하느라고 늦게 잤어요.", r.items[0].finalSentence)
+        // Sesión antigua sin campo "o": cae a answerSentence.
+        assertEquals("", r.items[1].fullSentence)
+        assertEquals("비가 오니까", r.items[1].answerSentence)
+        assertEquals("비가 오니까", r.items[1].finalSentence)
+    }
 }

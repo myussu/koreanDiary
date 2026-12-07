@@ -317,7 +317,7 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
         StageFeedback(
             stage = WorkbookStage.HINTS,
             state = state,
-            showGeneralMessage = state.hints == null,
+            showGeneralMessage = state.hints.let { it == null || (it.vocab.isEmpty() && it.exercises.isEmpty()) },
             vm = vm,
             onPaste = { pasteFromClipboard(WorkbookStage.HINTS) },
         )
@@ -439,13 +439,6 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
 
             if (hints.vocab.isNotEmpty() || hints.exercises.isNotEmpty()) {
                 StepHeader("Tarjetas para Anki")
-                if (state.message != null && state.messageStage == null) {
-                    Text(
-                        state.message!!,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.fillMaxWidth().border(1.dp, scheme.outlineVariant).clickable { vm.dismissMessage() }.padding(10.dp),
-                    )
-                }
                 AnkiSection(
                     state = state.anki,
                     reviewed = state.review != null,
@@ -453,7 +446,10 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                     staleHints = WorkbookCards.hintsLackCardData(hints),
                     staleReview = WorkbookCards.reviewLacksCardData(state.review),
                     enabled = state.busy == null,
+                    message = state.message.takeIf { state.messageStage == null },
+                    onDismissMessage = vm::dismissMessage,
                     onToggle = vm::toggleAnki,
+                    onEditSentence = vm::editAnkiSentence,
                     onAddWord = vm::addManualWord,
                     onDismissManualWarning = vm::dismissManualWarning,
                     onRereadHints = { vm.request(WorkbookStage.HINTS) },
@@ -843,6 +839,10 @@ private fun ReviewBlock(container: AppContainer, item: WorkbookReviewItem, onWor
         item.natural?.let { n ->
             TappableKorean("Natural: $n", onWord = { onWord(it, n) }, fontSize = 16.sp, color = scheme.secondary)
             CorrectionIntegrityNote(n, container, onInspectWord = onWord)
+        }
+        val full = item.fullSentence.trim()
+        if (full.isNotEmpty() && WorkbookCards.normalized(full) != WorkbookCards.normalized(item.answerSentence)) {
+            TappableKorean("Oración: $full", onWord = { onWord(it, full) }, fontSize = 16.sp, color = scheme.onSurfaceVariant)
         }
         if (item.explanation.isNotBlank()) Text(item.explanation, style = MaterialTheme.typography.bodySmall)
     }

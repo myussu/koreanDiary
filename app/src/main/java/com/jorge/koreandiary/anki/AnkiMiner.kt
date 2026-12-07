@@ -67,8 +67,15 @@ class AnkiMiner(private val c: AppContainer) {
             droid.existing(wordType, byField.keys).forEach { f -> byField[f]?.forEach { out += WorkbookCards.key(it) } }
         }
         if (sentenceType != null && sentences.isNotEmpty()) {
-            val byField = sentences.groupBy { MaruCards.sentenceFields(it)["Sentence"].orEmpty() }
-            droid.existing(sentenceType, byField.keys).forEach { f -> byField[f]?.forEach { out += WorkbookCards.key(it) } }
+            val byCandidate = LinkedHashMap<String, MutableList<SentenceCard>>()
+            for (s in sentences) {
+                for (candidate in WorkbookCards.sentenceDuplicateCandidates(s.sentence)) {
+                    byCandidate.getOrPut(candidate) { mutableListOf() }.add(s)
+                }
+            }
+            droid.existing(sentenceType, byCandidate.keys).forEach { f ->
+                byCandidate[f]?.forEach { out += WorkbookCards.key(it) }
+            }
         }
         return out
     }

@@ -17,6 +17,7 @@ import com.jorge.koreandiary.ai.WorkbookHints
 import com.jorge.koreandiary.ai.WorkbookParser
 import com.jorge.koreandiary.ai.WorkbookReview
 import com.jorge.koreandiary.anki.AnkiMiner
+import com.jorge.koreandiary.anki.SentenceEdit
 import com.jorge.koreandiary.anki.SentenceProposal
 import com.jorge.koreandiary.anki.WordProposal
 import com.jorge.koreandiary.anki.WorkbookCards
@@ -916,7 +917,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                     WorkbookCards.manualWord(m.form, m.english, hints, st.review, c.dictionary, c.catalog, analyzer, source, month)
                 }
                 (page + manual).distinctBy { WorkbookCards.key(it.card) } to
-                    WorkbookCards.sentences(hints, st.review, session.focus, c.dictionary, analyzer, source, month)
+                    WorkbookCards.sentences(hints, st.review, session.focus, c.dictionary, analyzer, source, month, session.ankiSentenceEdits)
             }
             val permitted = miner.droid.permitted()
             val syncedCards = c.anki.status.value?.cards.orEmpty()
@@ -1024,6 +1025,24 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         val a = st.anki
         if (key in a.inAnki || a.sending != null) st
         else st.copy(anki = a.copy(selected = if (key in a.selected) a.selected - key else a.selected + key))
+    }
+
+    /** Edita a mano una oración propuesta antes de mandarla a Anki y la guarda en la sesión. */
+    fun editAnkiSentence(rawKey: String, currentKey: String, sentence: String, translation: String) {
+        val cleanSentence = sentence.trim()
+        if (cleanSentence.isEmpty()) return
+        val cleanTranslation = translation.trim()
+        val current = _state.value.session ?: return
+        val newKey = "s:" + WorkbookCards.normalized(cleanSentence)
+        val updated = current.copy(ankiSentenceEdits = current.ankiSentenceEdits + (rawKey to SentenceEdit(cleanSentence, cleanTranslation)))
+        viewModelScope.launch {
+            saveSession(updated)
+            _state.update { s ->
+                val keptSelection = (s.anki.selected - currentKey) + newKey
+                s.copy(session = updated, anki = s.anki.copy(selected = keptSelection))
+            }
+            refreshAnki()
+        }
     }
 
     /** Respuesta al pedido del permiso de AnkiDroid. */

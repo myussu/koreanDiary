@@ -1,5 +1,6 @@
 package com.jorge.koreandiary
 
+import com.jorge.koreandiary.anki.SentenceEdit
 import com.jorge.koreandiary.ui.readLimitedTextFile
 import com.jorge.koreandiary.update.Updater
 import com.jorge.koreandiary.workbook.WorkbookStore
@@ -70,5 +71,17 @@ class UpdateAndImportHardeningTest {
         assertEquals("pagina_3.jpg", WorkbookStore.nextPhotoName("pagina", listOf("pagina_2.jpg")))
         assertEquals("pagina_3.jpg", WorkbookStore.nextPhotoName("pagina", listOf("pagina.jpg", "pagina_2.jpg")))
         assertEquals("pagina_3.jpg", WorkbookStore.nextPhotoName("pagina", listOf("pagina_2.jpg", "pagina.jpg")))
+    }
+
+    @Test
+    fun workbookSentenceEditsRoundTripThroughJson() {
+        val original = mapOf(
+            "s:못 갔어요" to SentenceEdit("숙제를 하느라고 못 갔어요.", "I couldn't go because I was doing homework."),
+            "s:먹었어요" to SentenceEdit("아침을 먹었어요.", ""),
+        )
+        val payload = JSONObject().put("ankiSentenceEdits", WorkbookStore.writeSentenceEdits(original))
+        assertEquals(original, WorkbookStore.readSentenceEdits(payload))
+        assertEquals(emptyMap<String, SentenceEdit>(), WorkbookStore.readSentenceEdits(JSONObject()))
+        assertEquals(emptyMap<String, SentenceEdit>(), WorkbookStore.readSentenceEdits(JSONObject().put("ankiSentenceEdits", JSONObject.NULL)))
     }
 }

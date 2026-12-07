@@ -222,3 +222,23 @@ Este documento guarda **qué** se decidió con Jorge, **por qué** se eligió es
   - Recálculo FSRS, `replaceReview` y enlace automático `matchCorrectionItem`: `Repositories.kt` (`StudyRepository`) + pruebas en `ReviewAgainTest.kt`.
   - Panel en página y casilla de reemplazo: `PageViewModel.kt` y `PageScreen.kt`.
   - Orden «Recientes» y bloque «Practicado recientemente»: `StudyScreen.kt` y `ProgressScreen.kt`.
+
+---
+
+## D-13 · Oraciones completas en Workbook → Anki, edición previa y detección de gramática de libro
+- **Fecha:** 2026-12-07
+- **Contexto:** En ejercicios del workbook de completar un espacio en blanco (texto impreso antes y/o después del hueco), el prompt `workbookReview` pedía transcribir en `"w"` solo lo escrito a mano. Como `WorkbookCards.sentences` usaba `corrected`/`natural`/`written` directamente y `"tr"` venía traducido sobre la oración entera, a Anki llegaba el fragmento cortado con la traducción completa. Además, la IA podía omitir el contexto impreso en respuestas modelo (`"r"`), las gramáticas con notación de libro (`A/V-(으)니까`, `-(으)ㄹ 텐데`, `N만 하다`, `V-ㄴ/는다고 하다`) eran descartadas por `GrammarMatch.find`, las tarjetas de oración eran sensibles al punto final al detectar duplicados en AnkiDroid, y el mensaje de resultado de envío quedaba arriba fuera de vista en páginas largas.
+- **Decisión:**
+  - **Separar «lo escrito a mano» (`"w"`) de «la oración completa» (`"o"`):**
+    - `WorkbookReviewItem.fullSentence` lee el campo `"o"` (la oración coreana completa uniendo el texto impreso alrededor del hueco con la versión buena, y `"tr"` traduce exactamente `"o"`). `finalSentence` prioriza `fullSentence` y cae a `answerSentence` en revisiones anteriores.
+    - `"w"` conserva solo lo escrito por el estudiante y `WorkbookPractice.cleanSentences` sigue leyendo `written` para que Kiwi no acredite en FSRS palabras impresas del libro.
+    - `WorkbookPractice.drill` practica la oración completa (`finalSentence`) comparando `written` contra `answerSentence` para exigir en voz alta la parte que cambió.
+    - `Prompts.workbookHints` exige también oraciones completas en `"r"` (respuestas modelo).
+  - **Edición manual previa en Anki (`AnkiSection`):** cada `SentenceRow` no enviada incluye un botón **«Editar»** para corregir el coreano o la traducción antes de mandar. Las ediciones se guardan en `session.json` (`WorkbookSession.ankiSentenceEdits`) sin alterar el esquema de Room.
+  - **Gramáticas de libro, duplicados y aviso visible:** `WorkbookCards.matchesGrammar` expande formas vía `DictionaryExplain.grammarFamily` / `grammarCandidates`; `sentenceDuplicateCandidates` consulta en `AnkiMiner` variantes con y sin puntuación final; y el aviso de resultado/error de Anki se muestra junto al botón **«Enviar N a Anki»**.
+- **Opciones descartadas:**
+  - *Pedir a la IA que meta el texto impreso dentro de `"w"`:* descartado porque `cleanSentences` pasaría palabras impresas del libro a Kiwi y falsearía el FSRS del estudiante.
+- **Cómo cambiarlo en el futuro:**
+  - Modelo, prompts y parser: `Models.kt`, `Prompts.kt`, `Parsers.kt` y `FixedResponses.kt`.
+  - Construcción de tarjetas y gramática: `WorkbookCards.kt` y `AnkiMiner.kt`.
+  - Persistencia y UI: `WorkbookStore.kt`, `WorkbookViewModel.kt`, `WorkbookAnki.kt` y `WorkbookScreens.kt`.

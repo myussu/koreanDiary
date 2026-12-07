@@ -1,6 +1,7 @@
 package com.jorge.koreandiary.ui.workbook
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -54,7 +56,10 @@ internal fun AnkiSection(
     /** Revisión de antes de las tarjetas: las respuestas no traen su traducción. */
     staleReview: Boolean,
     enabled: Boolean,
+    message: String?,
+    onDismissMessage: () -> Unit,
     onToggle: (String) -> Unit,
+    onEditSentence: (String, String, String, String) -> Unit,
     onAddWord: (String, Boolean) -> Unit,
     onDismissManualWarning: () -> Unit,
     onRereadHints: () -> Unit,
@@ -67,7 +72,51 @@ internal fun AnkiSection(
     val scheme = MaterialTheme.colorScheme
     var editingDecks by rememberSaveable { mutableStateOf(false) }
     var showHintExamples by rememberSaveable { mutableStateOf(false) }
+    var editingKey by rememberSaveable { mutableStateOf<String?>(null) }
     val busy = state.sending != null || !enabled
+
+    val editingProposal = editingKey?.let { k -> state.sentences.firstOrNull { WorkbookCards.key(it.card) == k } }
+    editingProposal?.let { proposal ->
+        val currentKey = WorkbookCards.key(proposal.card)
+        var sentenceText by rememberSaveable(currentKey) { mutableStateOf(proposal.card.sentence) }
+        var translationText by rememberSaveable(currentKey) { mutableStateOf(proposal.card.translation) }
+        AlertDialog(
+            onDismissRequest = { editingKey = null },
+            title = { Text("Editar oración") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = sentenceText,
+                        onValueChange = { sentenceText = it },
+                        label = { Text("Oración en coreano") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = translationText,
+                        onValueChange = { translationText = it },
+                        label = { Text("Traducción al inglés") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                AppButton(
+                    onClick = {
+                        onEditSentence(proposal.rawKey, currentKey, sentenceText, translationText)
+                        editingKey = null
+                    },
+                    enabled = sentenceText.isNotBlank(),
+                ) { Text("Guardar") }
+            },
+            dismissButton = {
+                AppTextButton(onClick = { editingKey = null }) { Text("Cancelar") }
+            },
+        )
+    }
     Column(
         Modifier.fillMaxWidth().border(1.dp, scheme.outlineVariant).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -189,7 +238,7 @@ internal fun AnkiSection(
         }
         mainSentences.forEach { p ->
             val key = WorkbookCards.key(p.card)
-            SentenceRow(p, checked = key in state.selected, inAnki = key in state.inAnki, enabled = !busy) { onToggle(key) }
+            SentenceRow(p, checked = key in state.selected, inAnki = key in state.inAnki, enabled = !busy, onToggle = { onToggle(key) }, onEdit = { editingKey = key })
         }
         if (hasExercises && !reviewed) {
             Text(
@@ -205,13 +254,20 @@ internal fun AnkiSection(
             // Los marcados se ven aunque la lista esté cerrada: no se manda nada que no se vea.
             hintExamples.filter { showHintExamples || WorkbookCards.key(it.card) in state.selected }.forEach { p ->
                 val key = WorkbookCards.key(p.card)
-                SentenceRow(p, checked = key in state.selected, inAnki = key in state.inAnki, enabled = !busy) { onToggle(key) }
+                SentenceRow(p, checked = key in state.selected, inAnki = key in state.inAnki, enabled = !busy, onToggle = { onToggle(key) }, onEdit = { editingKey = key })
             }
         }
 
         state.sending?.let {
             LinearProgressIndicator(Modifier.fillMaxWidth(), color = scheme.primary, trackColor = scheme.surfaceContainerHighest)
             Text(it, style = MaterialTheme.typography.bodySmall)
+        }
+        if (!message.isNullOrBlank()) {
+            Text(
+                message,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.fillMaxWidth().border(1.dp, scheme.outlineVariant).clickable { onDismissMessage() }.padding(10.dp),
+            )
         }
         if (!state.permitted) {
             Text(
@@ -271,18 +327,38 @@ private fun WordRow(p: WordProposal, checked: Boolean, inAnki: Boolean, enabled:
 }
 
 @Composable
-private fun SentenceRow(p: SentenceProposal, checked: Boolean, inAnki: Boolean, enabled: Boolean, onToggle: () -> Unit) {
+private fun SentenceRow(
+    p: SentenceProposal,
+    checked: Boolean,
+    inAnki: Boolean,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+    onEdit: () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
-    CheckRow(checked = checked || inAnki, enabled = enabled && !inAnki, onToggle = onToggle) {
-        Text(p.card.sentence, fontSize = 16.sp)
-        if (p.card.translation.isNotBlank()) {
-            Text(p.card.translation, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Row(
+            Modifier.weight(1f)
+                .toggleable(value = checked || inAnki, enabled = enabled && !inAnki, role = Role.Checkbox) { onToggle() }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Checkbox(checked = checked || inAnki, onCheckedChange = null, enabled = enabled && !inAnki)
+            Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                Text(p.card.sentence, fontSize = 16.sp)
+                if (p.card.translation.isNotBlank()) {
+                    Text(p.card.translation, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                }
+                Text(
+                    p.origin.label + if (inAnki) " · ya en Anki" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (inAnki) scheme.secondary else scheme.onSurfaceVariant,
+                )
+            }
         }
-        Text(
-            p.origin.label + if (inAnki) " · ya en Anki" else "",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (inAnki) scheme.secondary else scheme.onSurfaceVariant,
-        )
+        if (!inAnki) {
+            AppTextButton(onClick = onEdit, enabled = enabled) { Text("Editar") }
+        }
     }
 }
 

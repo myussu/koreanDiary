@@ -57,17 +57,19 @@ object WorkbookPractice {
         if (item.status == ReviewStatus.OK || target.isEmpty()) return@flatMap emptyList()
         // Una práctica por oración: en una respuesta con ① … ④ solo se practican las que cambiaron.
         val mine = SentenceParts.split(item.written)
+        val answers = SentenceParts.split(item.answerSentence)
         val parts = SentenceParts.split(target)
         parts.indices.mapNotNull { i ->
             val good = parts[i].text
             val written = SentenceParts.counterpart(mine, parts, i).orEmpty()
+            val answer = SentenceParts.counterpart(answers, parts, i) ?: good
             when {
-                Drill.normalize(written) == Drill.normalize(good) -> null
+                Drill.normalize(written) == Drill.normalize(answer) -> null
                 item.status == ReviewStatus.NATURAL ->
                     DrillItem(target = good, fix = good, original = written, explanation = item.explanation.trim(), natural = true)
                 else -> DrillItem(
                     target = good,
-                    fix = if (written.isEmpty()) good else changedPart(written, good),
+                    fix = if (written.isEmpty()) good else changedPart(written, answer),
                     original = written,
                     explanation = item.explanation.trim(),
                 )
