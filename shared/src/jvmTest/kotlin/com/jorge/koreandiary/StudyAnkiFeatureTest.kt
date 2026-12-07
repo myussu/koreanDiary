@@ -72,6 +72,16 @@ class StudyAnkiFeatureTest {
         assertEquals("2 Media", AnkiDecks.shortSubdeck("Coreano::2 Media::Words"))
         assertEquals("4A", AnkiDecks.shortSubdeck("Coreano::4A::Words"))
         assertEquals("MiMazo", AnkiDecks.shortSubdeck("Coreano::MiMazo"))
+        assertEquals("Evita", AnkiDecks.shortSubdeck("Coreano::Korean Vocabulary by Evita"))
+
+        // Evita: solo el mazo de vocabulario (no oraciones/gramática), y únicamente tarjetas maduras activas.
+        assertTrue(AnkiDecks.isEvitaVocabDeck("Coreano::Korean Vocabulary by Evita"))
+        assertFalse(AnkiDecks.isEvitaVocabDeck("Coreano::Korean Grammar Sentences by Evita"))
+        assertFalse(AnkiDecks.acceptsCard("Coreano::Korean Vocabulary by Evita", AnkiStage.NEW))
+        assertFalse(AnkiDecks.acceptsCard("Coreano::Korean Vocabulary by Evita", AnkiStage.LEARNING))
+        assertFalse(AnkiDecks.acceptsCard("Coreano::Korean Vocabulary by Evita", AnkiStage.MATURE, suspended = true))
+        assertTrue(AnkiDecks.acceptsCard("Coreano::Korean Vocabulary by Evita", AnkiStage.MATURE, suspended = false))
+        assertTrue(AnkiDecks.acceptsCard("Coreano::4A::Words", AnkiStage.NEW))
 
         assertEquals(AnkiStage.NEW, AnkiDecks.stageFor(cardType = 0, intervalDays = 0))
         assertEquals(AnkiStage.LEARNING, AnkiDecks.stageFor(cardType = 2, intervalDays = 10))
@@ -105,6 +115,11 @@ class StudyAnkiFeatureTest {
         assertEquals(AnkiStage.MATURE, merged.cards["의도"]?.stage)
         assertEquals(AnkiStage.NEW, merged.cards["부지런하다"]?.stage)
         assertEquals(listOf("2 Media" to 1, "4A" to 2), merged.subdeckCounts())
+
+        // En empate de etapa Madura, un mazo propio gana sobre Evita.
+        val evitaSnap = AnkiSnapshot(1000L, mapOf("동생" to AnkiCardInfo("동생", "Evita", AnkiStage.MATURE)))
+        val withOwn = evitaSnap.merge(mapOf("동생" to AnkiCardInfo("동생", "4A", AnkiStage.MATURE)), at = 2000L)
+        assertEquals("4A", withOwn.cards["동생"]?.deck)
     }
 
     @Test

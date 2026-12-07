@@ -188,7 +188,7 @@ fun StudyScreen(
                         ankiNote = when {
                             res.newWords.isNotEmpty() ->
                                 "Estado actualizado ($total en Coreano). Hay ${res.newWords.size} nuevas listas para traer."
-                            else -> "Estado de Anki actualizado ($total palabras en tus mazos propios de Coreano)."
+                            else -> "Estado de Anki actualizado ($total palabras en Coreano: mazos propios y maduras de Evita)."
                         }
                     }
                 } else if (!silent) {

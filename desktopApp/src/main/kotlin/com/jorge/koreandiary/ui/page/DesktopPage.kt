@@ -77,7 +77,7 @@ internal fun AppContainer.pageSpeech() = KoreanSpeech()
     }
 }
 
-@Composable internal fun rememberPaperWidth() = 660.dp
+@Composable internal fun rememberPaperWidth() = 820.dp
 @Composable internal fun rememberPasteText(): () -> String? = {
     runCatching { Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.stringFlavor) as? String }.getOrNull()
 }

@@ -3,7 +3,7 @@ package com.jorge.koreandiary.anki
 import org.json.JSONArray
 
 /**
- * Etapa simple de una tarjeta en tus mazos propios de Anki (`Coreano::*`, sin Evita).
+ * Etapa simple de una tarjeta en Anki (`Coreano::*`: mazos propios + solo maduras de Evita).
  * Solo 3 etapas: suficiente para cruzar conocimiento pasivo (Anki) con producción activa (Diario),
  * sin duplicar vencidas ni fallos dentro de KoreanDiary.
  */
@@ -60,6 +60,7 @@ data class AnkiSnapshot(
             out[key] = when {
                 prev == null -> info
                 info.stage.rank > prev.stage.rank -> info
+                info.stage.rank == prev.stage.rank && AnkiDecks.isEvitaShortDeck(prev.deck) && !AnkiDecks.isEvitaShortDeck(info.deck) -> info
                 else -> prev
             }
         }
@@ -111,9 +112,15 @@ data class AnkiImportWord(
     val stage: AnkiStage,
 )
 
-/** Reglas compartidas para filtrar tus mazos propios de `Coreano` (excluyendo `Evita`). */
+/**
+ * Reglas compartidas para filtrar mazos de vocabulario bajo `Coreano`:
+ * - Mazos propios (`Coreano::2 Media::Words`, `Coreano::4A::Words`, etc.): cuentan todas las etapas.
+ * - `Coreano::Korean Vocabulary by Evita`: cuentan únicamente tarjetas maduras (≥ 21 días) y activas.
+ * - Submazos de oraciones (`::Sentences` y `Korean Grammar Sentences by Evita`): excluidos.
+ */
 object AnkiDecks {
     const val ROOT = "Coreano"
+    const val EVITA_SHORT = "Evita"
     const val MATURE_INTERVAL_DAYS = 21
 
     /** Solo mazos propios bajo `Coreano` (`Coreano` o `Coreano::*`), excluyendo `Evita`. */
@@ -121,6 +128,15 @@ object AnkiDecks {
         val trimmed = deckName.trim()
         if (trimmed != ROOT && !trimmed.startsWith("$ROOT::")) return false
         return !trimmed.contains("evita", ignoreCase = true)
+    }
+
+    /** Mazo de vocabulario de Evita bajo `Coreano` (excluye el de oraciones/gramática). */
+    fun isEvitaVocabDeck(deckName: String): Boolean {
+        val trimmed = deckName.trim()
+        if (!trimmed.startsWith("$ROOT::")) return false
+        if (!trimmed.contains("evita", ignoreCase = true)) return false
+        if (trimmed.contains("sentence", ignoreCase = true) || trimmed.contains("grammar", ignoreCase = true)) return false
+        return true
     }
 
     /** Los submazos de oraciones no entran como palabras de vocabulario. */
@@ -132,9 +148,27 @@ object AnkiDecks {
     /** True si el mazo propio puede contener notas de vocabulario. */
     fun isOwnVocabDeck(deckName: String): Boolean = isOwnKoreanDeck(deckName) && !isSentenceDeck(deckName)
 
-    /** Nombre corto del submazo para mostrar en pantalla (`Coreano::2 Media::Words` → `2 Media`). */
+    /** True si el mazo participa en la lectura de vocabulario (propio o vocabulario de Evita). */
+    fun isTrackedVocabDeck(deckName: String): Boolean = isOwnVocabDeck(deckName) || isEvitaVocabDeck(deckName)
+
+    /**
+     * ¿Cuenta esta tarjeta para Estudio?
+     * - En tus mazos propios: siempre (Nueva, En repaso y Madura).
+     * - En Evita: solo si ya está Madura (≥ 21 días) y no está suspendida.
+     */
+    fun acceptsCard(deckName: String, stage: AnkiStage, suspended: Boolean = false): Boolean = when {
+        isOwnVocabDeck(deckName) -> true
+        isEvitaVocabDeck(deckName) -> stage == AnkiStage.MATURE && !suspended
+        else -> false
+    }
+
+    /** ¿Este nombre corto corresponde al mazo de Evita? */
+    fun isEvitaShortDeck(shortDeck: String): Boolean = shortDeck.trim().contains("evita", ignoreCase = true)
+
+    /** Nombre corto del submazo para mostrar en pantalla (`Coreano::2 Media::Words` → `2 Media`, Evita → `Evita`). */
     fun shortSubdeck(deckName: String): String {
         val trimmed = deckName.trim()
+        if (isEvitaVocabDeck(trimmed)) return EVITA_SHORT
         val withoutRoot = trimmed.removePrefix("$ROOT::")
         val withoutWords = withoutRoot
             .removeSuffix("::Words")

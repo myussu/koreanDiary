@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -212,6 +215,8 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
             Text(
                 page?.let { formatDate(it.createdAt) } ?: "",
                 style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             page?.let { AppTag(pageStatusLabel(it.status), accent = it.status == PageStatus.PENDING, fontSize = 12.sp) }
@@ -221,7 +226,7 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
     }
 
     // Sugerencias, "¿Cómo digo?", correcciones y avisos: arriba en vertical, al costado en horizontal.
-    val panels: @Composable () -> Unit = {
+    val panels: @Composable (sideBySide: Boolean) -> Unit = { sideBySide ->
         SuggestionsBar(
             state.suggestions,
             newGrammar = state.newGrammar,
@@ -236,6 +241,7 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
             onAskExplainParts = vm::askExplainParts,
             onAskAiExplain = vm::askAiExplain,
             onHowTo = { howToOpen = !howToOpen },
+            sideBySide = sideBySide,
             mascot = if (settings.showMascot) {
                 { PageMascot(container, mascotMood, 36.dp, Modifier.padding(end = 6.dp)) }
             } else null,
@@ -256,7 +262,14 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
             )
         }
 
-        if (corrections.isNotEmpty()) CorrectionsPanel(container, corrections, sentenceNumbers, onMarkDone = vm::markRewritten, onDismissNote = vm::dismissNote)
+        if (corrections.isNotEmpty()) CorrectionsPanel(
+            container = container,
+            corrections = corrections,
+            sentenceNumbers = sentenceNumbers,
+            sideBySide = sideBySide,
+            onMarkDone = vm::markRewritten,
+            onDismissNote = vm::dismissNote,
+        )
 
         // El aviso nunca tapa la hoja: hasta tres renglones, y la ✕ dice que se quita tocándolo.
         state.message?.let { msg ->
@@ -278,7 +291,7 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
         }
     }
 
-    val paperAndTools: @Composable ColumnScope.(paperWidth: Dp) -> Unit = { paperWidth ->
+    val paperAndTools: @Composable ColumnScope.(paperWidth: Dp, centeredSheet: Boolean) -> Unit = { paperWidth, centeredSheet ->
         // Con la hoja a su ancho de siempre, lo mismo que 64 dp; si la hoja se achica (pantalla
         // dividida), el renglón se achica con ella, como la tinta.
         val lineHeightPx = with(density) { if (lineRatio > 0f) paperWidth.toPx() * lineRatio else 64.dp.toPx() }
@@ -293,53 +306,71 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
                 }
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth().paperBackground(paper).then(watchTouches)) {
-            // La imagen de la escena, muy suave, y encima la escena viva; la tinta siempre arriba de todo.
-            if (isScene && settings.sceneImageBackground && page != null) {
-                SceneImageBackground(container.sceneImages, page.id, dark = paper.background.luminance() < 0.5f)
-            }
-            // Escena viva: detrás del lienzo, así la tinta queda siempre encima con su contraste.
-            if (isScene && settings.liveScene && (state.sceneElements.isNotEmpty() || state.sceneMood != null)) {
-                SceneVignette(
-                    state.sceneElements,
-                    state.sceneMood,
-                    dark = paper.background.luminance() < 0.5f,
-                    modifier = Modifier.fillMaxSize(),
-                    active = sceneAwake,
-                    custom = state.sceneCustom,
+        Box(
+            Modifier.weight(1f).fillMaxWidth()
+                .background(if (centeredSheet) scheme.surfaceContainerLowest else paper.background)
+                .then(watchTouches),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Box(
+                if (centeredSheet) Modifier.width(paperWidth).fillMaxHeight().paperBackground(paper)
+                else Modifier.fillMaxSize().paperBackground(paper),
+            ) {
+                if (centeredSheet) {
+                    VerticalDivider(color = scheme.outlineVariant, modifier = Modifier.align(Alignment.CenterStart).fillMaxHeight())
+                    VerticalDivider(color = scheme.outlineVariant, modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+                }
+                // La imagen de la escena, muy suave, y encima la escena viva; la tinta siempre arriba de todo.
+                if (isScene && settings.sceneImageBackground && page != null) {
+                    SceneImageBackground(container.sceneImages, page.id, dark = paper.background.luminance() < 0.5f)
+                }
+                // Escena viva: detrás del lienzo, así la tinta queda siempre encima con su contraste.
+                if (isScene && settings.liveScene && (state.sceneElements.isNotEmpty() || state.sceneMood != null)) {
+                    SceneVignette(
+                        state.sceneElements,
+                        state.sceneMood,
+                        dark = paper.background.luminance() < 0.5f,
+                        modifier = Modifier.fillMaxSize(),
+                        active = sceneAwake,
+                        custom = state.sceneCustom,
+                    )
+                }
+                if (keyboardEntryAvailable && state.strokes.isEmpty()) {
+                    page?.confirmedText?.takeIf(String::isNotBlank)?.let { text ->
+                        Text(
+                            text,
+                            modifier = Modifier.align(Alignment.TopStart).padding(20.dp),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = paper.ink,
+                        )
+                    }
+                }
+                InkCanvas(
+                    strokes = state.strokes,
+                    tool = tool,
+                    stylusOnly = settings.stylusOnly,
+                    lineHeightPx = lineHeightPx,
+                    reviewedLines = page?.takeIf { it.status != PageStatus.DRAFT }?.reviewedLineCount ?: 0,
+                    inkColor = paper.ink,
+                    lineColor = paper.line,
+                    reviewedTint = paper.reviewedTint,
+                    strokeWidthPx = strokeWidthPx,
+                    pressureEnabled = settings.penPressure,
+                    onStrokeFinished = vm::addStroke,
+                    onErase = vm::eraseAt,
+                    onInsertLine = { line ->
+                        vm.insertLine(line)
+                        // Una inserción por toque, como en Excel; luego se vuelve al lápiz.
+                        tool = InkTool.PEN
+                    },
+                    scroll = inkScroll,
+                    // Ancho fijo de hoja (centrada si sobra espacio). clipToBounds: si el lienzo se achica
+                    // (panel abierto), los trazos no se dibujan encima de los botones.
+                    modifier = Modifier.align(Alignment.TopCenter).width(paperWidth).fillMaxHeight().clipToBounds().testTag("hoja").onSizeChanged {
+                        vm.onCanvasSized(it.width.toFloat(), it.height.toFloat(), lineHeightPx)
+                    },
                 )
             }
-            if (keyboardEntryAvailable && state.strokes.isEmpty()) {
-                page?.confirmedText?.takeIf(String::isNotBlank)?.let { text ->
-                    Text(text, modifier = Modifier.align(Alignment.TopStart).padding(20.dp),
-                        style = MaterialTheme.typography.bodyLarge, color = paper.ink)
-                }
-            }
-            InkCanvas(
-                strokes = state.strokes,
-                tool = tool,
-                stylusOnly = settings.stylusOnly,
-                lineHeightPx = lineHeightPx,
-                reviewedLines = page?.takeIf { it.status != PageStatus.DRAFT }?.reviewedLineCount ?: 0,
-                inkColor = paper.ink,
-                lineColor = paper.line,
-                reviewedTint = paper.reviewedTint,
-                strokeWidthPx = strokeWidthPx,
-                pressureEnabled = settings.penPressure,
-                onStrokeFinished = vm::addStroke,
-                onErase = vm::eraseAt,
-                onInsertLine = { line ->
-                    vm.insertLine(line)
-                    // Una inserción por toque, como en Excel; luego se vuelve al lápiz.
-                    tool = InkTool.PEN
-                },
-                scroll = inkScroll,
-                // Ancho fijo de hoja (centrada si sobra espacio). clipToBounds: si el lienzo se achica
-                // (panel abierto), los trazos no se dibujan encima de los botones.
-                modifier = Modifier.align(Alignment.TopCenter).width(paperWidth).fillMaxHeight().clipToBounds().testTag("hoja").onSizeChanged {
-                    vm.onCanvasSized(it.width.toFloat(), it.height.toFloat(), lineHeightPx)
-                },
-            )
             (state.phase as? Phase.Busy)?.let { busy ->
                 Surface(
                     color = scheme.background.copy(alpha = 0.85f),
@@ -375,72 +406,86 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
             )
         }
         HorizontalDivider(color = scheme.outlineVariant)
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            // Herramientas a la izquierda (se desplazan si no caben, con un degradado que lo avisa);
-            // acciones fijas a la derecha.
-            ScrollRow(Modifier.weight(1f)) {
-                AppToggle("Lápiz", tool == InkTool.PEN) { tool = InkTool.PEN }
-                AppToggle("Borrar", tool == InkTool.ERASER) { tool = InkTool.ERASER }
-                AppToggle("+ Línea", tool == InkTool.INSERT_LINE) {
-                    tool = if (tool == InkTool.INSERT_LINE) InkTool.PEN else InkTool.INSERT_LINE
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Row(
+                Modifier.widthIn(max = if (centeredSheet) paperWidth else Dp.Unspecified)
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                // Herramientas a la izquierda (se desplazan si no caben, con un degradado que lo avisa);
+                // acciones fijas a la derecha.
+                ScrollRow(Modifier.weight(1f)) {
+                    AppToggle("Lápiz", tool == InkTool.PEN) { tool = InkTool.PEN }
+                    AppToggle("Borrar", tool == InkTool.ERASER) { tool = InkTool.ERASER }
+                    AppToggle("+ Línea", tool == InkTool.INSERT_LINE) {
+                        tool = if (tool == InkTool.INSERT_LINE) InkTool.PEN else InkTool.INSERT_LINE
+                    }
+                    AppTextButton(onClick = vm::undo, enabled = state.canUndo) { Text("Deshacer") }
+                    AppTextButton(onClick = vm::redo, enabled = state.canRedo) { Text("Rehacer") }
                 }
-                AppTextButton(onClick = vm::undo, enabled = state.canUndo) { Text("Deshacer") }
-                AppTextButton(onClick = vm::redo, enabled = state.canRedo) { Text("Rehacer") }
-            }
-            val busy = state.phase is Phase.Busy
-            if (keyboardEntryAvailable && page != null) KeyboardEntry(vm, page.confirmedText.orEmpty(), !busy && state.phase == Phase.Writing)
-            if (page?.status == PageStatus.PENDING) {
-                AppTextButton(onClick = vm::openPaste, enabled = !busy) { Text("Pegar") }
-            }
-            if (pendingCorrections > 0) {
-                AppOutlinedButton(onClick = vm::review, enabled = !busy) { Text("Revisar") }
-                AppButton(onClick = vm::verifyRewrite, enabled = !busy) { Text("Verificar") }
-            } else {
-                AppButton(onClick = vm::review, enabled = !busy) { Text("Revisar") }
+                val busy = state.phase is Phase.Busy
+                if (keyboardEntryAvailable && page != null) KeyboardEntry(vm, page.confirmedText.orEmpty(), !busy && state.phase == Phase.Writing)
+                if (page?.status == PageStatus.PENDING) {
+                    AppTextButton(onClick = vm::openPaste, enabled = !busy) { Text("Pegar") }
+                }
+                if (pendingCorrections > 0) {
+                    AppOutlinedButton(onClick = vm::review, enabled = !busy) { Text("Revisar") }
+                    AppButton(onClick = vm::verifyRewrite, enabled = !busy) { Text("Verificar") }
+                } else {
+                    AppButton(onClick = vm::review, enabled = !busy) { Text("Revisar") }
+                }
             }
         }
     }
 
     val latestHeader by rememberUpdatedState<@Composable () -> Unit> { header() }
-    val latestPanels by rememberUpdatedState<@Composable () -> Unit> { panels() }
-    val latestPaperAndTools by rememberUpdatedState<@Composable ColumnScope.(Dp) -> Unit> { w -> paperAndTools(w) }
+    val latestPanels by rememberUpdatedState<@Composable (Boolean) -> Unit> { side -> panels(side) }
+    val latestPaperAndTools by rememberUpdatedState<@Composable ColumnScope.(Dp, Boolean) -> Unit> { w, centered -> paperAndTools(w, centered) }
     // movableContentOf conserva el estado interno (borradores de «¿Cómo digo?», paneles, escena) al cambiar de orientación.
     val movableHeader = remember { movableContentOf { latestHeader() } }
-    val movablePanels = remember { movableContentOf { latestPanels() } }
+    val movablePanels = remember { movableContentOf<Boolean> { side -> latestPanels(side) } }
     val movablePaperAndTools = remember {
-        movableContentOf<Dp> { w ->
-            Column(Modifier.fillMaxSize()) { latestPaperAndTools(this, w) }
+        movableContentOf<Dp, Boolean> { w, centered ->
+            Column(Modifier.fillMaxSize()) { latestPaperAndTools(this, w, centered) }
         }
     }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(scheme.background)) {
         // La hoja mide siempre el ancho del celular en vertical: lo escrito girado se ve igual al volver.
-        val paperWidth = minOf(rememberPaperWidth(), maxWidth)
+        val preferredPaper = rememberPaperWidth()
+        val minPaperForSide = minOf(preferredPaper, 640.dp)
         // En horizontal sobra ancho: los paneles van a la izquierda (la mano derecha no los tapa)
         // y la hoja usa todo el alto, en vez de quedar aplastada debajo de ellos.
-        val sideBySide = maxWidth > maxHeight && maxWidth - paperWidth >= 240.dp
+        val sideBySide = maxWidth > maxHeight && maxWidth - minPaperForSide >= 240.dp
         if (sideBySide) {
+            // En monitores anchos de PC se acota la barra lateral para no dejar un vacío negro enorme:
+            // la hoja queda centrada con bordes suaves en el espacio principal a la derecha.
+            val minSide = minOf(320.dp, maxWidth - minPaperForSide)
+            val sidebarWidth = (maxWidth - preferredPaper).coerceIn(minSide, 460.dp)
+            val rightPaneWidth = maxWidth - sidebarWidth
+            val paperWidth = minOf(preferredPaper, rightPaneWidth)
+            val centeredSheet = rightPaneWidth - paperWidth >= 24.dp
             Row(Modifier.fillMaxSize()) {
-                Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                Column(Modifier.width(sidebarWidth).fillMaxHeight().verticalScroll(rememberScrollState())) {
                     movableHeader()
-                    movablePanels()
+                    movablePanels(true)
                 }
                 VerticalDivider(color = scheme.outlineVariant)
-                Box(Modifier.width(paperWidth).fillMaxHeight()) {
-                    movablePaperAndTools(paperWidth)
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    movablePaperAndTools(paperWidth, centeredSheet)
                 }
             }
         } else {
+            val paperWidth = minOf(preferredPaper, maxWidth)
+            val centeredSheet = maxWidth - paperWidth >= 24.dp
             Column(Modifier.fillMaxSize()) {
                 movableHeader()
-                movablePanels()
+                movablePanels(false)
                 HorizontalDivider(color = scheme.outlineVariant)
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    movablePaperAndTools(paperWidth)
+                    movablePaperAndTools(paperWidth, centeredSheet)
                 }
             }
         }
@@ -484,6 +529,7 @@ private const val SCENE_IDLE_MS = 30_000L
 /** Cuánto se mantiene la pantalla encendida sin que toques la hoja. */
 private const val KEEP_SCREEN_ON_MS = 5 * 60_000L
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SuggestionsBar(
     chips: List<SuggestionChip>,
@@ -497,6 +543,7 @@ private fun SuggestionsBar(
     onAskExplainParts: () -> Unit,
     onAskAiExplain: () -> Unit,
     onHowTo: () -> Unit,
+    sideBySide: Boolean = false,
     mascot: (@Composable () -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(true) }
@@ -523,9 +570,21 @@ private fun SuggestionsBar(
                 color = MaterialTheme.colorScheme.secondary,
                 modifier = Modifier.padding(bottom = 4.dp),
             )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
-                items(newGrammar) { chip ->
-                    AppTag(text = "★ ${chip.label}", selected = chip == selected, accent = true, fontSize = 17.sp, onClick = { onChip(chip) })
+            if (sideBySide) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(bottom = 6.dp),
+                ) {
+                    newGrammar.forEach { chip ->
+                        AppTag(text = "★ ${chip.label}", selected = chip == selected, accent = true, fontSize = 17.sp, onClick = { onChip(chip) })
+                    }
+                }
+            } else {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
+                    items(newGrammar) { chip ->
+                        AppTag(text = "★ ${chip.label}", selected = chip == selected, accent = true, fontSize = 17.sp, onClick = { onChip(chip) })
+                    }
                 }
             }
         }
@@ -537,19 +596,46 @@ private fun SuggestionsBar(
             )
             return@Column
         }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(chips) { chip ->
-                val isSelected = chip == selected
-                AppTag(
-                    text = if (chip.isGap) "+ ${chip.label}" else chip.label,
-                    selected = isSelected,
-                    accent = chip.isGrammar,
-                    fontSize = 17.sp,
-                    onClick = { onChip(chip) },
-                )
+        if (sideBySide) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                chips.forEach { chip ->
+                    val isSelected = chip == selected
+                    AppTag(
+                        text = if (chip.isGap) "+ ${chip.label}" else chip.label,
+                        selected = isSelected,
+                        accent = chip.isGrammar,
+                        fontSize = 17.sp,
+                        onClick = { onChip(chip) },
+                    )
+                }
+            }
+        } else {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(chips) { chip ->
+                    val isSelected = chip == selected
+                    AppTag(
+                        text = if (chip.isGap) "+ ${chip.label}" else chip.label,
+                        selected = isSelected,
+                        accent = chip.isGrammar,
+                        fontSize = 17.sp,
+                        onClick = { onChip(chip) },
+                    )
+                }
             }
         }
-        explain?.let { SuggestionCard(it, onClose = onCloseExplain, onRetry = onRetryExplain, onAskParts = onAskExplainParts, onAskAi = onAskAiExplain) }
+        explain?.let {
+            SuggestionCard(
+                it,
+                maxHeight = if (sideBySide) 460.dp else 280.dp,
+                onClose = onCloseExplain,
+                onRetry = onRetryExplain,
+                onAskParts = onAskExplainParts,
+                onAskAi = onAskAiExplain,
+            )
+        }
         if (selected == null && chips.any { it.isGap }) {
             Text(
                 "“+” = posible laguna: de tu nivel según el estándar, pero no está en tus listas.",
@@ -567,7 +653,14 @@ private fun SuggestionsBar(
  * mano que escribe no la tape; tiene alto máximo y desplazamiento para no comerse el papel.
  */
 @Composable
-private fun SuggestionCard(card: ExplainCard, onClose: () -> Unit, onRetry: () -> Unit, onAskParts: () -> Unit, onAskAi: () -> Unit) {
+private fun SuggestionCard(
+    card: ExplainCard,
+    maxHeight: Dp,
+    onClose: () -> Unit,
+    onRetry: () -> Unit,
+    onAskParts: () -> Unit,
+    onAskAi: () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
     val chip = card.chip
     val e = card.explanation
@@ -575,7 +668,7 @@ private fun SuggestionCard(card: ExplainCard, onClose: () -> Unit, onRetry: () -
     Column(
         Modifier.fillMaxWidth().padding(top = 6.dp)
             .border(1.dp, scheme.outlineVariant)
-            .heightIn(max = 280.dp)
+            .heightIn(max = maxHeight)
             .fadingEdges(scroll, vertical = true)
             .verticalScroll(scroll)
             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -784,6 +877,7 @@ private fun CorrectionsPanel(
     container: AppContainer,
     corrections: List<Correction>,
     sentenceNumbers: List<Int>,
+    sideBySide: Boolean = false,
     onMarkDone: (Correction) -> Unit,
     onDismissNote: (Correction) -> Unit,
 ) {
@@ -816,7 +910,7 @@ private fun CorrectionsPanel(
             }
             if (expanded) ReviewLevelsLine(levels, Modifier.padding(start = 12.dp, bottom = 2.dp))
             if (expanded) LazyColumn(
-                Modifier.heightIn(max = 190.dp).fadingEdges(listState, vertical = true).padding(horizontal = 12.dp),
+                Modifier.heightIn(max = if (sideBySide) 480.dp else 190.dp).fadingEdges(listState, vertical = true).padding(horizontal = 12.dp),
                 state = listState,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),

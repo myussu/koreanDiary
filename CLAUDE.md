@@ -1,6 +1,6 @@
 # Guía para Claude en este repositorio
 
-- App Android nativa en Kotlin + Jetpack Compose, con versión de escritorio en camino. Arquitectura y decisiones: `docs/ARCHITECTURE.md`. Respétalas.
+- App Android nativa en Kotlin + Jetpack Compose, con versión de escritorio en Windows. Arquitectura: `docs/ARCHITECTURE.md`. Registro de decisiones (por qué se eligió cada cosa y dónde cambiarla): `docs/DECISIONES.md`. Respétalas y actualízalas cuando se tome una decisión nueva con Jorge.
 - Módulos: `:app` (Android), `:shared` (Kotlin Multiplatform: lógica, IA, tinta, FSRS y la base de datos) y `:desktopApp` (Compose Multiplatform para Windows). Lo que no dependa de Android va en `shared/src/commonMain`, con el mismo paquete; nada de `android.*` ahí.
 - Idioma: comentarios, textos de UI y commits en español.
 - AGP 9 con Kotlin integrado: no aplicar `org.jetbrains.kotlin.android` ni `kapt`. Anotaciones con KSP. En `:shared`, el plugin Android es `com.android.kotlin.multiplatform.library`.

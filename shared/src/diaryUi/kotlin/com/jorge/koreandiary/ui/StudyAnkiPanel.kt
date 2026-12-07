@@ -92,7 +92,7 @@ internal fun StudyAnkiCard(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "ANKI · COREANO (MAZOS PROPIOS)",
+                "ANKI · COREANO (PROPIOS + EVITA MADURAS)",
                 style = MaterialTheme.typography.labelMedium,
                 color = scheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
@@ -108,7 +108,7 @@ internal fun StudyAnkiCard(
 
         if (snapshot == null) {
             Text(
-                "Sin lectura de Anki todavía. Solo cuenta tu mazo «Coreano» (sin Evita). Pulsa «Actualizar Anki» en la PC con Anki abierto para ver qué palabras tienes en cada etapa y sincronizarlo al celular.",
+                "Sin lectura de Anki todavía. Cuenta tus mazos propios de «Coreano» y solo las palabras maduras de Evita (≥ 21 días). Pulsa «Actualizar Anki» en la PC con Anki abierto para ver tus etapas y sincronizarlo al celular.",
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
             )

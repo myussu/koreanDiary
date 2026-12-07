@@ -48,10 +48,14 @@ class AnkiConnectClientTest {
                     when {
                         q.contains("Coreano::2 Media::Words") -> JSONArray(listOf(101L, 102L))
                         q.contains("Coreano::4A::Words") -> JSONArray(listOf(201L, 202L))
-                        // Evita tiene 학교, pero no debe bloquear envío a mazo propio.
+                        // En Evita la consulta pide prop:ivl>=21 -is:suspended: devuelve maduras (y simulamos una suspendida/nueva extra para probar el filtro local).
+                        q.contains("Coreano::Korean Vocabulary by Evita") && q.contains("prop:ivl>=21") -> JSONArray(listOf(901L, 902L, 903L, 904L))
+                        // Evita tiene 학교 como NUEVA: no debe bloquear envío a mazo propio.
                         q.contains("학교") -> JSONArray(listOf(901L))
-                        // 의도 ya está en mazo propio 2 Media::Words.
-                        q.contains("의도") -> JSONArray(listOf(101L))
+                        // 동생 está MADURA en Evita: sí debe contarse y evitar duplicado.
+                        q.contains("동생") -> JSONArray(listOf(902L))
+                        // 의도 ya está en mazo propio 2 Media::Words (y también madura en Evita: gana 2 Media).
+                        q.contains("의도") -> JSONArray(listOf(101L, 904L))
                         else -> JSONArray()
                     }
                 }
@@ -64,7 +68,10 @@ class AnkiConnectClientTest {
                                 102L -> put(JSONObject().put("cardId", 102L).put("note", 1002L).put("deckName", "Coreano::2 Media::Words").put("type", 2).put("interval", 6))
                                 201L -> put(JSONObject().put("cardId", 201L).put("note", 2001L).put("deckName", "Coreano::4A::Words").put("type", 0).put("interval", 0))
                                 202L -> put(JSONObject().put("cardId", 202L).put("note", 2002L).put("deckName", "Coreano::4A::Words").put("type", 2).put("interval", 25))
-                                901L -> put(JSONObject().put("cardId", 901L).put("note", 9001L).put("deckName", "Coreano::Korean Vocabulary by Evita").put("type", 0).put("interval", 0))
+                                901L -> put(JSONObject().put("cardId", 901L).put("note", 9001L).put("deckName", "Coreano::Korean Vocabulary by Evita").put("type", 0).put("interval", 0).put("queue", 0))
+                                902L -> put(JSONObject().put("cardId", 902L).put("note", 9002L).put("deckName", "Coreano::Korean Vocabulary by Evita").put("type", 2).put("interval", 45).put("queue", 2))
+                                903L -> put(JSONObject().put("cardId", 903L).put("note", 9003L).put("deckName", "Coreano::Korean Vocabulary by Evita").put("type", 2).put("interval", 45).put("queue", -1))
+                                904L -> put(JSONObject().put("cardId", 904L).put("note", 9004L).put("deckName", "Coreano::Korean Vocabulary by Evita").put("type", 2).put("interval", 30).put("queue", 2))
                             }
                         }
                     }
@@ -79,6 +86,10 @@ class AnkiConnectClientTest {
                                 // 장점 repetida: una en Korean Vocab (NEW) y otra en Maru Korean (MATURE) -> gana MATURE.
                                 2001L -> put(note(2001L, "Korean Vocab", mapOf("Korean" to "장점", "English" to "strength")))
                                 2002L -> put(note(2002L, MaruCards.WORD_MODEL, mapOf("Word" to "장점", "POS" to "noun", "MeaningEs" to "mérito", "Level" to "3급")))
+                                9001L -> put(note(9001L, "Korean Vocab", mapOf("Korean" to "학교", "English" to "school")))
+                                9002L -> put(note(9002L, "Korean Vocab", mapOf("Korean" to "동생", "English" to "younger sibling")))
+                                9003L -> put(note(9003L, "Korean Vocab", mapOf("Korean" to "우유", "English" to "milk")))
+                                9004L -> put(note(9004L, "Korean Vocab", mapOf("Korean" to "의도", "English" to "intention")))
                             }
                         }
                     }
@@ -100,17 +111,21 @@ class AnkiConnectClientTest {
             val client = AnkiConnectClient("http://127.0.0.1:${server.address.port}")
             val (snap, imports) = client.readOwnVocab(now = 42L)
 
-            assertEquals(3, snap.cards.size)
+            assertEquals(4, snap.cards.size)
             assertEquals(AnkiStage.MATURE, snap.cards["의도"]?.stage)
-            assertEquals("2 Media", snap.cards["의도"]?.deck)
+            assertEquals("En empate de madurez, mazo propio debe ganar sobre Evita", "2 Media", snap.cards["의도"]?.deck)
             assertEquals(AnkiStage.LEARNING, snap.cards["맞다"]?.stage)
             assertEquals(AnkiStage.MATURE, snap.cards["장점"]?.stage)
-            assertNull("Evita no debe entrar", snap.cards["학교"])
+            assertEquals(AnkiStage.MATURE, snap.cards["동생"]?.stage)
+            assertEquals("Evita", snap.cards["동생"]?.deck)
+            assertNull("Evita NUEVA no debe entrar", snap.cards["학교"])
+            assertNull("Evita suspendida no debe entrar", snap.cards["우유"])
             assertEquals("intención", imports.first { it.baseForm == "의도" }.meaning)
             assertEquals("sustantivo", imports.first { it.baseForm == "의도" }.type)
             assertEquals("verbo", imports.first { it.baseForm == "맞다" }.type)
+            assertEquals("younger sibling", imports.first { it.baseForm == "동생" }.meaning)
 
-            // Enviar palabra a submazo personalizado que todavía no existe (aunque esté en Evita).
+            // Enviar palabra a submazo personalizado que todavía no existe (aunque esté NUEVA en Evita).
             val sent = client.sendWord(WordCard(word = "학교", meaningEs = "escuela", meaningEn = "school", pos = "noun"), "Coreano::MiMazo::Words")
             assertTrue(sent.sent)
             assertTrue("Coreano::MiMazo::Words" in createdDecks)
@@ -121,6 +136,12 @@ class AnkiConnectClientTest {
             val dup = client.sendWord(WordCard(word = "의도"), "Coreano::4A::Words")
             assertFalse(dup.sent)
             assertTrue(dup.alreadyExists)
+
+            // Intentar enviar palabra que ya está MADURA en Evita -> también evita duplicado.
+            val dupEvita = client.sendWord(WordCard(word = "동생"), "Coreano::4A::Words")
+            assertFalse(dupEvita.sent)
+            assertTrue(dupEvita.alreadyExists)
+            assertEquals("Evita", dupEvita.deck)
         } finally {
             server.stop(0)
         }

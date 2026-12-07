@@ -19,20 +19,22 @@ import java.net.URI
 
 /**
  * Cliente HTTP mínimo para AnkiConnect (`127.0.0.1:8765`, sin dependencias externas).
- * Solo lee los mazos propios bajo `Coreano` (excluyendo `Evita` y submazos `::Sentences`)
- * y permite agregar tarjetas en formato `Maru Korean` al mazo configurado.
+ * Lee tus mazos propios bajo `Coreano` (todas las etapas, excluyendo `::Sentences`) más únicamente
+ * las tarjetas maduras (≥ 21 días, activas) de `Korean Vocabulary by Evita`, y permite agregar
+ * tarjetas en formato `Maru Korean` al mazo configurado.
  */
 class AnkiConnectClient(
     private val endpoint: String = DEFAULT_URL,
     private val connectTimeoutMs: Int = 1_500,
     private val readTimeoutMs: Int = 8_000,
 ) {
-    /** Lee el estado (`Nueva` / `En repaso` / `Madura`) y el vocabulario de tus mazos propios de `Coreano`. */
+    /** Lee el estado (`Nueva` / `En repaso` / `Madura`) y el vocabulario de `Coreano` (propios + maduras de Evita). */
     suspend fun readOwnVocab(now: Long = System.currentTimeMillis()): Pair<AnkiSnapshot, List<AnkiImportWord>> =
         withContext(Dispatchers.IO) {
             val allDecks = deckNames()
             val ownDecks = allDecks.filter(AnkiDecks::isOwnVocabDeck)
-            if (ownDecks.isEmpty()) return@withContext AnkiSnapshot(now, emptyMap()) to emptyList()
+            val evitaDecks = allDecks.filter(AnkiDecks::isEvitaVocabDeck)
+            if (ownDecks.isEmpty() && evitaDecks.isEmpty()) return@withContext AnkiSnapshot(now, emptyMap()) to emptyList()
 
             val cardIds = LinkedHashSet<Long>()
             for (deck in ownDecks) {
@@ -40,30 +42,39 @@ class AnkiConnectClient(
                 val ids = invoke("findCards", JSONObject().put("query", query)) as? JSONArray ?: continue
                 for (i in 0 until ids.length()) cardIds += ids.getLong(i)
             }
+            for (deck in evitaDecks) {
+                // En Evita filtramos del lado de Anki para no descargar miles de tarjetas nuevas sin estudiar.
+                val query = "deck:\"${escapeQuery(deck)}\" prop:ivl>=${AnkiDecks.MATURE_INTERVAL_DAYS} -is:suspended"
+                val ids = invoke("findCards", JSONObject().put("query", query)) as? JSONArray ?: continue
+                for (i in 0 until ids.length()) cardIds += ids.getLong(i)
+            }
             if (cardIds.isEmpty()) return@withContext AnkiSnapshot(now, emptyMap()) to emptyList()
 
-            // Por cada nota guardamos el submazo y la etapa más avanzada entre sus tarjetas.
-            data class NoteMeta(val deck: String, val stage: AnkiStage)
+            // Por cada nota guardamos el submazo y la etapa más avanzada (un mazo propio siempre gana a Evita en empate).
+            data class NoteMeta(val deck: String, val stage: AnkiStage, val isOwn: Boolean)
             val noteMeta = LinkedHashMap<Long, NoteMeta>()
             for (chunk in cardIds.toList().chunked(BATCH_SIZE)) {
                 val cards = invoke("cardsInfo", JSONObject().put("cards", JSONArray(chunk))) as? JSONArray ?: continue
                 for (i in 0 until cards.length()) {
                     val c = cards.optJSONObject(i) ?: continue
                     val deckName = c.optString("deckName")
-                    if (!AnkiDecks.isOwnVocabDeck(deckName)) continue
+                    val stage = AnkiDecks.stageFor(c.optInt("type", 0), c.optInt("interval", 0))
+                    val suspended = c.optInt("queue", 0) == -1
+                    if (!AnkiDecks.acceptsCard(deckName, stage, suspended)) continue
                     val noteId = c.optLong("note", -1L)
                     if (noteId <= 0L) continue
-                    val stage = AnkiDecks.stageFor(c.optInt("type", 0), c.optInt("interval", 0))
+                    val isOwn = AnkiDecks.isOwnVocabDeck(deckName)
                     val shortDeck = AnkiDecks.shortSubdeck(deckName)
                     val prev = noteMeta[noteId]
-                    if (prev == null || stage.rank > prev.stage.rank) {
-                        noteMeta[noteId] = NoteMeta(shortDeck, stage)
+                    if (prev == null || stage.rank > prev.stage.rank || (stage.rank == prev.stage.rank && isOwn && !prev.isOwn)) {
+                        noteMeta[noteId] = NoteMeta(shortDeck, stage, isOwn)
                     }
                 }
             }
             if (noteMeta.isEmpty()) return@withContext AnkiSnapshot(now, emptyMap()) to emptyList()
 
             val cardsByWord = LinkedHashMap<String, AnkiCardInfo>()
+            val ownWordSeen = HashSet<String>()
             val importsByWord = LinkedHashMap<String, AnkiImportWord>()
             for (chunk in noteMeta.keys.toList().chunked(BATCH_SIZE)) {
                 val notes = invoke("notesInfo", JSONObject().put("notes", JSONArray(chunk))) as? JSONArray ?: continue
@@ -89,19 +100,27 @@ class AnkiConnectClient(
                     val level = AnkiDecks.cleanWord(fieldValue(fields, "Level")).ifEmpty { "desconocido" }
 
                     val prev = cardsByWord[word]
-                    if (prev == null || meta.stage.rank > prev.stage.rank) {
+                    val prevOwn = word in ownWordSeen
+                    if (prev == null || meta.stage.rank > prev.stage.rank || (meta.stage.rank == prev.stage.rank && meta.isOwn && !prevOwn)) {
                         cardsByWord[word] = AnkiCardInfo(word, meta.deck, meta.stage)
+                        if (meta.isOwn) ownWordSeen += word
                     }
+                    val chosen = cardsByWord.getValue(word)
                     val prevImport = importsByWord[word]
-                    if (prevImport == null || (prevImport.meaning.isNullOrBlank() && !meaning.isNullOrBlank())) {
+                    val preferNewMeta = prevImport == null ||
+                        (meta.isOwn && AnkiDecks.isEvitaShortDeck(prevImport.deck)) ||
+                        (prevImport.meaning.isNullOrBlank() && !meaning.isNullOrBlank())
+                    if (preferNewMeta) {
                         importsByWord[word] = AnkiImportWord(
                             baseForm = word,
                             type = pos,
                             meaning = meaning,
                             level = level,
-                            deck = meta.deck,
-                            stage = cardsByWord.getValue(word).stage,
+                            deck = chosen.deck,
+                            stage = chosen.stage,
                         )
+                    } else {
+                        importsByWord[word] = prevImport.copy(deck = chosen.deck, stage = chosen.stage)
                     }
                 }
             }
@@ -123,7 +142,7 @@ class AnkiConnectClient(
             createMaruWordModel()
         }
 
-        // Comprobar si ya existe en alguno de tus mazos propios de Coreano (sin contar Evita).
+        // Comprobar si ya existe en alguno de tus mazos propios de Coreano o como madura en Evita.
         val existingDeck = findWordInOwnDecks(word)
         if (existingDeck != null) {
             return@withContext AnkiSendResult(
@@ -163,11 +182,16 @@ class AnkiConnectClient(
         val cids = invoke("findCards", JSONObject().put("query", q)) as? JSONArray ?: return null
         if (cids.length() == 0) return null
         val info = invoke("cardsInfo", JSONObject().put("cards", cids)) as? JSONArray ?: return null
+        var evitaDeck: String? = null
         for (i in 0 until info.length()) {
-            val deck = info.optJSONObject(i)?.optString("deckName").orEmpty()
+            val obj = info.optJSONObject(i) ?: continue
+            val deck = obj.optString("deckName").orEmpty()
+            val stage = AnkiDecks.stageFor(obj.optInt("type", 0), obj.optInt("interval", 0))
+            val suspended = obj.optInt("queue", 0) == -1
             if (AnkiDecks.isOwnVocabDeck(deck)) return AnkiDecks.shortSubdeck(deck)
+            if (AnkiDecks.acceptsCard(deck, stage, suspended)) evitaDeck = AnkiDecks.shortSubdeck(deck)
         }
-        return null
+        return evitaDeck
     }
 
     private fun createMaruWordModel() {

@@ -1,0 +1,158 @@
+# Registro de decisiones (ADR)
+
+Este documento guarda **qué** se decidió con Jorge, **por qué** se eligió ese camino (incluyendo alternativas descartadas) y **dónde tocar el código** si en el futuro cambia su rutina o quiere ajustar algo.
+
+> **Regla para futuros agentes:** antes de cambiar el comportamiento de Estudio, Anki, sugerencias FSRS, integridad léxica o sincronización, lee la decisión correspondiente aquí. Si tomas una decisión de producto o arquitectura nueva con Jorge, agrégala al final con fecha, motivo y archivos.
+
+---
+
+## D-01 · Congelar (no eliminar) «Repaso rápido»
+- **Fecha:** 2026-12-06 · **Commit:** `f360bca`
+- **Contexto:** En la rutina actual de Jorge, el repaso rápido de reconocimiento lo cubre **Anki** (con minado desde Maru / `koreanOCR`), que es más ágil y le ayuda mejor a recordar a partir de contextos reales de lectura y medios.
+- **Decisión:** No eliminar la pantalla ni la lógica de `QuickReviewScreen`, sino **retirarla del protagonismo** y dejarla discreta al pie de `Estudio › Resumen` con la nota *«Práctica rápida en la app (en pausa mientras usas Anki)»*.
+- **Opciones descartadas:**
+  - *Eliminarla por completo:* se descartó porque el código, el cloze de diccionario y los tests (`DesktopSmokeTest`, `QuickReviewScreen`) ya funcionan bien y Jorge podría retomarla más adelante (por ejemplo, para practicar escritura manuscrita de oraciones concretas).
+- **Cómo cambiarlo en el futuro:**
+  - Para reactivarla como acción principal, basta con mover el botón `Repaso rápido` arriba en `SummaryTab` dentro de `shared/src/diaryUi/kotlin/com/jorge/koreandiary/ui/StudyScreen.kt`.
+
+---
+
+## D-02 · Alcance de Anki: mazos propios bajo `Coreano` + solo maduras de `Evita` (sin `::Sentences`)
+- **Fecha:** 2026-12-06 (actualizada el mismo día con datos reales de Evita) · **Commits:** `f360bca` y siguiente
+- **Contexto:** El perfil de Anki de Jorge contiene mazos antiguos de un estudio viejo (`3A::*`, `korean::*`), mazos prearmados (`Coreano::Korean Vocabulary by Evita` con 6.500 tarjetas donde 6.412 son nuevas y 83 maduras, más `Coreano::Korean Grammar Sentences by Evita`) y sus mazos propios actuales (`Coreano::2 Media::Words`, `Coreano::4A::Words`, etc.).
+- **Decisión:**
+  - En **mazos propios bajo `Coreano`** (`Coreano::2 Media::Words`, `Coreano::4A::Words`, etc., excluyendo `::Sentences`): cuentan todas las etapas (**Nueva**, **En repaso** y **Madura**).
+  - En **`Coreano::Korean Vocabulary by Evita`**: cuentan **únicamente las tarjetas Maduras (≥ 21 días) y activas** (`prop:ivl>=21 -is:suspended` en AnkiConnect). Las miles de tarjetas nuevas, en aprendizaje o suspendidas se ignoran por completo, y `Korean Grammar Sentences by Evita` queda siempre excluido.
+  - Si una palabra existe a la vez en un mazo propio y en `Evita`, **siempre gana el mazo propio** (y la etapa más alta). Una tarjeta **Nueva** en Evita no bloquea enviarla a un mazo propio, pero una **Madura** en Evita sí evita duplicarla.
+  - Se reconocen notas `Maru Korean` (campo `Word`) y `Korean Vocab` (campo `Korean`).
+  - **No se traen** vencimientos diarios ni cantidad de fallos (*lapses*) de Anki a KoreanDiary: las dos apps miden habilidades distintas (Anki mide **reconocimiento**; KoreanDiary mide **producción escrita**), así que mezclar métricas de fallos ensuciaría el FSRS del diario.
+- **Opciones descartadas:**
+  - *Leer toda la colección de Anki:* descartado porque arrastraría vocabulario del estudio antiguo con el que Jorge quiere empezar limpio.
+  - *Excluir Evita del todo (versión inicial de `f360bca`):* al revisar el mazo real por AnkiConnect se vio que solo 83 de 6.500 tarjetas estaban maduras y con hangul limpio; incluir solo las maduras permite activar por escrito lo ya fijado en Evita y evitar duplicados sin arrastrar las 6.412 nuevas.
+  - *Incluir «En repaso» de Evita:* se prefirió exigir Madura (≥ 21 días) para asegurar que solo entra lo realmente consolidado en memoria pasiva.
+- **Cómo cambiarlo en el futuro:**
+  - Reglas de filtrado (`isOwnVocabDeck`, `isEvitaVocabDeck`, `acceptsCard`, `MATURE_INTERVAL_DAYS = 21`): `shared/src/commonMain/kotlin/com/jorge/koreandiary/anki/AnkiStatus.kt` (`AnkiDecks`).
+  - Consulta optimizada en AnkiConnect (PC): `desktopApp/src/main/kotlin/com/jorge/koreandiary/desktop/anki/AnkiConnectClient.kt`.
+
+---
+
+## D-03 · Integración bidireccional Estudio ↔ Anki (Opción B) y sincronización vía Drive
+- **Fecha:** 2026-12-06 · **Commit:** `f360bca`
+- **Contexto:** Jorge usa Anki principalmente en la PC (AnkiConnect en `127.0.0.1:8765`) y también AnkiDroid en el celular; quería saber qué palabras de Estudio están en Anki y en qué etapa, poder traer a KoreanDiary palabras minadas en Anki para que se las sugiera al escribir, y poder mandar palabras de Estudio hacia Anki en un mazo configurable.
+- **Decisión (Opción B — visibilidad + control manual):**
+  - **Tres botones explícitos con responsabilidades separadas** (para evitar sorpresas):
+    1. **«Actualizar Anki»** (en Resumen): **solo lee** tus mazos propios de `Coreano`, actualiza la etapa (`Nueva` / `En repaso` / `Madura`) de las palabras que ya están en Estudio y cuenta cuántas palabras nuevas de Anki aún no están en Estudio.
+    2. **«Traer N de Anki»** (en Resumen): **Anki → KoreanDiary**. Importa a Estudio (con `source = ItemSource.ANKI`) las palabras nuevas detectadas en Anki para que entren a las sugerencias del diario, y actualiza etapas al mismo tiempo.
+    3. **«Mandar a Anki»** (en el detalle de cada palabra en Vocabulario que aún no está en Anki): **KoreanDiary → Anki**. Crea una nota `Maru Korean` en el mazo destino configurable (`AppSettings.ankiWordDeck`, por defecto `Coreano::<tu nivel>::Words`, modificable en Estudio › Resumen con el botón **«Cambiar»**).
+  - **Sincronización PC → Celular sin cambiar el esquema de Room:** la PC sube la foto resumida de Anki en Drive bajo la clave `anki/status` como arreglo JSON (`StudyExchange` / `StudySync`). El celular la absorbe y la combina con las tarjetas nuevas que envíe localmente por AnkiDroid (`AnkiSnapshot.merge`, conservando siempre la etapa más alta para que Android nunca degrade una tarjeta `Madura` reportada por la PC).
+- **Opciones descartadas:**
+  - *Opción A (solo lectura):* se quedaba corta porque no permitía traer palabras minadas a las sugerencias ni mandar desde Estudio.
+  - *Opción C (sincronización automática silenciosa en cada apertura):* se descartó para que ninguna palabra entre a Estudio ni se cree en Anki sin intención explícita de Jorge.
+  - *Nueva tabla o columna en Room para estado de Anki:* innecesario; el snapshot es caché derivada de Anki y guardarlo en archivo local + evento `anki/status` en Drive evita migraciones de esquema.
+- **Cómo cambiarlo en el futuro:**
+  - Contrato y merge de etapas: `shared/src/commonMain/kotlin/com/jorge/koreandiary/anki/AnkiStatus.kt`, `AnkiStudyBridge.kt`.
+  - Puentes de plataforma: `desktopApp/.../anki/DesktopAnkiBridge.kt` y `app/.../anki/AndroidAnkiBridge.kt`.
+  - UI del panel: `shared/src/diaryUi/kotlin/com/jorge/koreandiary/ui/StudyAnkiPanel.kt`.
+
+---
+
+## D-04 · Filosofía A equilibrada en sugerencias (`SuggestionEngine`)
+- **Fecha:** 2026-12-06 · **Commit:** `f360bca`
+- **Contexto:** Al traer palabras minadas de Anki (p. ej. de juegos o ficción como `헬레틱` junto a palabras cotidianas como `의도` o `장점`), surgió un dilema importante: si priorizábamos ciegamente lo «Maduro en Anki», ¿desplazaría palabras cotidianas más útiles y rompería FSRS?
+- **Decisión (Filosofía A — FSRS puro primero, equilibrio en palabras nunca usadas):**
+  1. **FSRS de KoreanDiary no se toca para palabras ya usadas en el diario:** lo vencido o urgente en FSRS siempre tiene prioridad absoluta (hasta 4 cupos de 6). El propósito de FSRS sigue intacto.
+  2. **Solo se ordenan los cupos de palabras «nunca usadas» en el diario** (`newWordsPerPage`, por defecto 2 de 6):
+     - **Nivel 1:** Cotidianas (presentes en el catálogo estándar del 국립국어원, `1급`–`6급`, empezando por `≤ tu nivel`) **y Maduras o En repaso en Anki** → ya las reconoces, toca activarlas produciéndolas por escrito.
+     - **Nivel 2:** Cotidianas del estándar **sin Anki** → nunca quedan enterradas por jerga minada.
+     - **Nivel 3:** Cotidianas del estándar **Nuevas en Anki** → todavía no las estudiaste ahí, esperan un poco.
+     - **Nivel 4:** Palabras **fuera del estándar** (jerga de ficción, términos muy raros o técnicos como `헬레틱`), incluso si están Maduras en Anki → aparecen recién cuando ya cubriste las cotidianas disponibles (o siempre puedes usarlas libremente).
+  - **Proxy de «cotidiano»:** se usa el catálogo oficial del 국립국어원 (`assets/standard/vocab.tsv`, 10.635 palabras en niveles 1–6), ya incluido en la app sin dependencias ni IA.
+  - **Determinismo entre equipos:** se ordena por `baseForm` antes de barajar con la semilla diaria (`DriveStudyTest.dailyPicksAreIndependentOfLocalRowNumbers`) para que PC y celular saquen las mismas sugerencias del día independientemente de los IDs internos de SQLite.
+- **Opciones descartadas:**
+  - *Priorizar todo lo Maduro en Anki sin distinguir estándar vs. fuera del estándar:* descartado porque llenaría el diario de vocabulario de videojuegos/ficción antes que palabras cotidianas.
+  - *Descargar una lista de frecuencia externa nueva:* descartado porque el catálogo estándar del 국립국어원 ya resuelve «cotidiano por nivel» localmente.
+- **Cómo cambiarlo en el futuro:**
+  - Ranking de unseen: `SuggestionEngine.rankUnseenWords(...)` en `shared/src/commonMain/kotlin/com/jorge/koreandiary/srs/SuggestionEngine.kt`.
+  - Pruebas de regresión: `StudyAnkiFeatureTest.suggestionEnginePhilosophyAPreservesFsrsAndPrioritizesEverydayOverFictionJargon`.
+
+---
+
+## D-05 · Rediseño responsivo de Estudio (2 columnas PC / 1 columna móvil + CRUD completo)
+- **Fecha:** 2026-12-06 · **Commit:** `f360bca`
+- **Contexto:** `StudyScreen` estaba acotado a un solo ancho estrecho incluso en monitor de PC, no permitía agregar palabras ni gramática a mano ni editar/borrar gramática, ocultaba `variants` y `example`, y mezclaba filtros limitados.
+- **Decisión:**
+  - Unificar el rediseño en `shared/src/diaryUi/kotlin/com/jorge/koreandiary/ui/StudyScreen.kt` (compartido entre Windows y Android):
+    - En ancho ≥ 860 dp (PC): **2 columnas** en Resumen y vista **maestro-detalle** en Vocabulario y Gramática (hasta 1240 dp).
+    - En pantallas estrechas (celular): **1 columna** con detalle desplegable al tocar la fila.
+  - CRUD completo de palabras y gramática (`+ Agregar`, `Editar`, `Quitar de mi lista`) con autocompletado desde el diccionario integrado y respaldo en `StudyRepository`.
+  - Filtros combinables (Anki, Diario, Tipo, Nivel, búsqueda) y ordenamiento (A–Z, urgencia FSRS, fallos, nivel / agrupado por nivel y unidad).
+  - En `ProgressScreen.kt`: la tarjeta de memoria FSRS muestra explícitamente las palabras **sin usar**, y «Lo que más te cuesta» abre directamente el ítem al tocarlo.
+- **Cómo cambiarlo en el futuro:**
+  - Breakpoint de escritorio (`860.dp`), pestañas y maestro-detalle: `shared/src/diaryUi/kotlin/com/jorge/koreandiary/ui/StudyScreen.kt`.
+  - Diálogos de edición: `shared/src/diaryUi/kotlin/com/jorge/koreandiary/ui/StudyEditorDialogs.kt`.
+
+---
+
+## D-06 · Escudo de integridad léxica (Paquete 1 — Workbook, Estudio y Anki)
+- **Fecha:** 2026-12-06 · **Commit:** `6f89ffc`
+- **Contexto:** A Jorge le preocupaba (con razón) un riesgo crítico al aprender un idioma: que por un error de escritura o una mala lectura de OCR entre a Estudio o se envíe a Anki una palabra o gramática inexistente y termine memorizando algo erróneo. Aunque el diario y la importación ya filtraban palabras hacia «Por revisar», quedaban 6 huecos abiertos (Workbook → Anki, alta manual en Workbook, `+ Agregar`/`Editar` palabra y gramática en Estudio, «Mandar a Anki», auditoría de la lista existente y jerarquía en «Por revisar»).
+- **Decisión:**
+  - Crear un verificador único y 100 % offline (`LexicalIntegrity` en `:shared`) respaldado por `한국어기초사전` (51.027 entradas) + el catálogo estándar + `SoundAlike`.
+  - **Confirmación en dos pasos en lugar de bloqueo duro:** si una palabra/gramática no existe en el diccionario ni en el estándar, la app frena, avisa en rojo y sugiere correcciones de 1 toque (tanto por sonido parecido como forma base si escribió una conjugación como `먹었어요 → 먹다`), pero permite confirmar explícitamente (**«Guardar de todos modos»** / **«Agregar igual»** / **«Mandar de todos modos»**) para no impedir términos legítimos propios o de ficción (`헬레틱`).
+  - **Workbook → Anki:**
+    - Las palabras leídas de fotos que no existen en el diccionario/estándar quedan `verified = false` y **nunca vienen preseleccionadas** (`preselected = false`).
+    - El alta manual en Workbook (`WorkbookViewModel.addManualWord`) se verifica **antes** de gastar una llamada a la IA para pedir traducción en inglés.
+    - También cruza duplicados contra el snapshot sincronizado de `Coreano` (no solo notas `Maru Korean` locales de AnkiDroid).
+    - `WorkbookCards.studyWordCard` coloca el significado español únicamente en `MeaningEs` (`meaningEn = ""`) para que la plantilla de `Maru Korean` no lo imprima duplicado en el reverso.
+  - **Estudio:**
+    - Filtro de auditoría **«Sin diccionario (N)»** en Vocabulario + etiqueta `No en dicc.` (solo aparece si existe al menos una palabra sin verificar en la lista, para cero ruido visual cuando está limpia).
+    - **«Por revisar»** promueve `Usar «…»` como botón principal relleno cuando existe una corrección verificada y pide confirmación antes de aprobar en bruto una palabra ausente del diccionario.
+- **Opciones descartadas:**
+  - *Bloqueo absoluto sin excepción:* descartado porque impediría guardar vocabulario legítimo de videojuegos, nombres propios o neologismos que Jorge sí encuentra al leer (`헬레틱`).
+  - *Verificar con la IA cada palabra escrita:* descartado por costo, latencia y porque la IA puede alucinar definiciones para palabras inventadas.
+- **Cómo cambiarlo en el futuro:**
+  - Reglas de verificación: `shared/src/commonMain/kotlin/com/jorge/koreandiary/dictionary/LexicalIntegrity.kt` y `LexicalIntegrityTest.kt`.
+  - UI de diálogos y auditoría: `StudyEditorDialogs.kt`, `StudyScreen.kt`, `WorkbookCards.kt`, `WorkbookViewModel.kt`, `WorkbookAnki.kt`.
+
+---
+
+## D-07 · Contraste local sobre las correcciones de la IA (Paquete 2 — Diario/Escenas y Workbook)
+- **Fecha:** 2026-12-06 · **Commit:** `6f89ffc`
+- **Contexto:** No basta con validar lo que escribe el usuario: la IA también puede devolver una palabra mal escrita o inventada dentro de una corrección, sugerencia «más natural» o respuesta modelo.
+- **Decisión:**
+  - Auditar localmente en segundo plano (`Dispatchers.Default`, sin IA ni red) cada texto coreano sugerido por la IA en **Diario / Escenas** (`PageScreen.kt`) y **Workbook** (`WorkbookScreens.kt`) mediante `CorrectionIntegrityNote` + `LexicalIntegrity.auditSentence`.
+  - **Silencioso cuando todo está bien:** si todas las palabras se verifican contra el diccionario local, no se muestra nada (cero ruido). Solo aparece `Revisar en diccionario: «…» no aparece en 한국어기초사전` (con pista `SoundAlike` si aplica) cuando un token no se pudo comprobar.
+  - **Respeto de memoria en el diario:** usa `container.kiwi.loadedOrNull()` (nunca `analyzer()`), para aprovechar Kiwi si ya está en RAM pero no cargar 230 MB al abrir una página del diario; sin Kiwi compensa con `Lemmatizer`, terminaciones verbales largas (`EXTRA_VERB_ENDINGS`), auxiliares pegados sin espacio y sustantivos compuestos de 2+2 sílabas.
+  - **Inspección directa en 1 toque:** en Diario y Escenas las palabras coreanas dentro de las correcciones ahora son tocables (`TappableKoreanText`, `CorrectionChangeText`) y abren `OfflineWordLookupDialog` con la entrada real de `한국어기초사전` y «Desglosar oración» sin gastar IA.
+- **Opciones descartadas:**
+  - *Pedir una segunda pasada a otra IA para verificar correcciones:* demasiado lento y costoso; el diccionario integrado de 51.027 entradas ya cubre la integridad léxica al instante.
+  - *Marcar toda palabra con un ícono verde de «verificado»:* descartado por ruido visual en un panel compacto (190 dp).
+- **Cómo cambiarlo en el futuro:**
+  - Heurísticas de reconocimiento y excepciones (p. ej. si alguna conjugación rara da falso positivo): `LexicalIntegrity.auditSentence` en `shared/src/commonMain/kotlin/com/jorge/koreandiary/dictionary/LexicalIntegrity.kt` + pruebas en `LexicalIntegrityTest.kt`.
+  - Componentes UI: `shared/src/diaryUi/kotlin/com/jorge/koreandiary/ui/CorrectionIntegrity.kt`.
+
+---
+
+## D-08 · Infraestructura Windows y Google Cloud (Drive Sync)
+- **Fecha:** 2026-12-06 · **Commit:** `b1f77b3`
+- **Decisiones operativas que conviene no olvidar:**
+  - **Selectores de archivo en escritorio (`DesktopDialogs.kt`):** todo selector modal nativo (`FileDialog`) se lanza vía `awaitSwingDialog` (`SwingUtilities.invokeLater`) fuera del despacho de clics de Compose/Skiko. Abrir un diálogo modal síncrono dentro de un `onClick` de Compose provoca reentrada en `FlushCoroutineDispatcher.flush()` (`CoroutinesInternalError`), como pasó originalmente con «Conectar con Google».
+  - **Google Cloud OAuth para Drive Sync:**
+    - Los clientes OAuth de **Android** (paquete `com.jorge.koreandiary` + SHA-1 del `debug.keystore`) y de **Escritorio** deben vivir en el **mismo proyecto de Google Cloud** para compartir el `appDataFolder` oculto de Drive; Google impide registrar el mismo `(packageName, SHA-1)` en dos proyectos distintos.
+    - Mientras la pantalla de consentimiento esté en modo **Prueba**, solo las cuentas listadas en *Usuarios de prueba* pueden iniciar sesión y el *refresh token* de Escritorio caduca cada 7 días; pasarla a **Producción** (o mantener la cuenta en prueba sabiendo el límite) resuelve el acceso habitual.
+  - **Entorno local y CI:** nunca incluir el cambio preexistente de permisos de `gradlew` en commits. En GitHub Actions, cada push a `main` dispara `Escritorio` (release `escritorio`) y `APK` (release `latest`).
+
+---
+
+## D-09 · Proporciones de la página del Diario/Escenas en monitores anchos de PC
+- **Fecha:** 2026-12-06
+- **Contexto:** Al maximizar la app de Windows en un monitor ancho (p. ej. 2560×1440), `PageScreen` le daba `Modifier.weight(1f)` sin tope a la columna lateral izquierda (`SUGERENCIAS`) y dejaba la hoja fija en `660 dp` contra el borde derecho: ~74 % de la pantalla quedaba como vacío negro y ~26 % era la hoja apretada a la derecha.
+- **Decisión:**
+  - En modo lado a lado (`sideBySide`), acotar el panel lateral izquierdo a un máximo de `460 dp` (conservando el comportamiento exacto de Android en horizontal) y entregar `Modifier.weight(1f)` al área de escritura derecha.
+  - En escritorio, ampliar el ancho preferido de la hoja a `820 dp` (`DesktopPage.kt`: `rememberPaperWidth()`) y, cuando el panel derecho es más ancho que la hoja, mostrar la **hoja de cuaderno centrada** sobre fondo neutro (`surfaceContainerLowest`) con bordes verticales finos (`outlineVariant`) y la barra inferior alineada al ancho de la hoja.
+  - En modo `sideBySide`, las sugerencias se envuelven en `FlowRow` (todas visibles sin scroll horizontal) y las tarjetas de explicación/correcciones admiten más alto (`460 dp` / `480 dp`).
+- **Opciones descartadas:**
+  - *Estirar la hoja a todo el ancho del monitor (2000+ dp):* descartado porque rompe las proporciones con las páginas importadas del celular (donde `lineRatio` escala renglones y trazos respecto a `paperWidth`).
+- **Cómo cambiarlo en el futuro:**
+  - Ancho preferido de escritorio: `rememberPaperWidth()` en `desktopApp/src/main/kotlin/com/jorge/koreandiary/ui/page/DesktopPage.kt`.
+  - Tope del panel lateral y centrado de la hoja: `PageScreen.kt` (`BoxWithConstraints` y `paperAndTools`).
