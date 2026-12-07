@@ -100,6 +100,7 @@ private enum class DiaryFilter(val label: String) {
 
 private enum class WordSort(val label: String) {
     ALPHA("Orden: A–Z"),
+    RECENT("Orden: recientes"),
     URGENCY("Orden: urgencia"),
     LAPSES("Orden: fallos"),
     LEVEL("Orden: nivel"),
@@ -107,6 +108,7 @@ private enum class WordSort(val label: String) {
 
 private enum class GrammarSort(val label: String) {
     GROUPED("Por nivel y unidad"),
+    RECENT("Orden: recientes"),
     URGENCY("Orden: urgencia"),
     LAPSES("Orden: fallos"),
     ALPHA("Orden: A–Z"),
@@ -242,6 +244,7 @@ fun StudyScreen(
         }.let { list ->
             when (wordSort) {
                 WordSort.ALPHA -> list.sortedBy { it.baseForm }
+                WordSort.RECENT -> list.sortedWith(compareByDescending<Word> { stateMap[ItemType.WORD to it.id]?.lastReviewAt ?: 0L }.thenBy { it.baseForm })
                 WordSort.URGENCY -> list.sortedWith(compareBy<Word> { urgencyScore(stateMap[ItemType.WORD to it.id], now) }.thenBy { it.baseForm })
                 WordSort.LAPSES -> list.sortedWith(compareByDescending<Word> { stateMap[ItemType.WORD to it.id]?.lapses ?: 0 }.thenBy { it.baseForm })
                 WordSort.LEVEL -> list.sortedWith(compareBy<Word> { levelSortKey(it.level) }.thenBy { it.baseForm })
@@ -269,6 +272,7 @@ fun StudyScreen(
                         .thenBy { it.unit ?: Int.MAX_VALUE }
                         .thenBy { it.pattern },
                 )
+                GrammarSort.RECENT -> list.sortedWith(compareByDescending<GrammarPoint> { stateMap[ItemType.GRAMMAR to it.id]?.lastReviewAt ?: 0L }.thenBy { it.pattern })
                 GrammarSort.URGENCY -> list.sortedWith(compareBy<GrammarPoint> { urgencyScore(stateMap[ItemType.GRAMMAR to it.id], now) }.thenBy { it.pattern })
                 GrammarSort.LAPSES -> list.sortedWith(compareByDescending<GrammarPoint> { stateMap[ItemType.GRAMMAR to it.id]?.lapses ?: 0 }.thenBy { it.pattern })
                 GrammarSort.ALPHA -> list.sortedBy { it.pattern }

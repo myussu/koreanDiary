@@ -1,6 +1,7 @@
 package com.jorge.koreandiary.data
 
 import androidx.room3.withWriteTransaction
+import com.jorge.koreandiary.ai.CorrectionDto
 import com.jorge.koreandiary.ai.CorrectionResponse
 import com.jorge.koreandiary.ai.ImportPayload
 import com.jorge.koreandiary.ai.PromptItem
@@ -46,13 +47,31 @@ import com.jorge.koreandiary.review.QuickReviewPick
 import com.jorge.koreandiary.srs.Fsrs
 import com.jorge.koreandiary.conversation.TargetHelp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import java.time.LocalDate
 import kotlin.random.Random
 
 /** [pending]: palabras que no están en el estándar ni en el diccionario y quedaron en «Por revisar». */
 data class ImportSummary(val wordsAdded: Int, val grammarAdded: Int, val duplicates: Int, val pending: Int = 0)
+
+/** Un repaso registrado en `review_events` con la etiqueta actual del ítem, para mostrarlo en la página o en Estudio. */
+data class RecordedReview(
+    val ref: ItemRef,
+    val label: String,
+    val meaning: String?,
+    val kind: String,
+    val rating: Int,
+    val at: Long,
+    val pageId: Long?,
+) {
+    val isFailed: Boolean get() = rating == Fsrs.Rating.AGAIN.value
+    val isNew: Boolean get() = kind == EventKind.DISCOVERED
+    val isSuggested: Boolean get() = kind == EventKind.CORRECT_SUGGESTED || (isNew && rating == Fsrs.Rating.HARD.value)
+}
 
 data class ApplySummary(
     val corrections: Int,
@@ -185,6 +204,54 @@ class StudyRepository(
     val pendingWords = study.observePendingWords()
     val memoryStates = memory.observeAll()
 
+    /** Qué ítems quedaron calificados en una página concreta (en orden de registro). */
+    fun observePageReviews(pageId: Long): Flow<List<RecordedReview>> = combine(
+        memory.observeEventsForPage(pageId),
+        words,
+        grammar,
+    ) { events, wordList, grammarList ->
+        val byWord = wordList.associateBy { it.id }
+        val byGrammar = grammarList.associateBy { it.id }
+        events.mapNotNull { e -> toRecordedReview(e, byWord, byGrammar) }
+    }
+
+    /** Últimos ítems calificados en toda la app (sin repetir ítem, el evento más reciente de cada uno). */
+    fun observeRecentReviews(limit: Int = 12): Flow<List<RecordedReview>> = combine(
+        memory.observeRecentRated(limit * 4),
+        words,
+        grammar,
+    ) { events, wordList, grammarList ->
+        val byWord = wordList.associateBy { it.id }
+        val byGrammar = grammarList.associateBy { it.id }
+        val seen = HashSet<ItemRef>()
+        buildList {
+            for (e in events) {
+                val item = toRecordedReview(e, byWord, byGrammar) ?: continue
+                if (seen.add(item.ref)) {
+                    add(item)
+                    if (size >= limit) break
+                }
+            }
+        }
+    }
+
+    private fun toRecordedReview(
+        e: ReviewEvent,
+        byWord: Map<Long, Word>,
+        byGrammar: Map<Long, GrammarPoint>,
+    ): RecordedReview? {
+        val rating = e.rating ?: return null
+        return when (e.itemType) {
+            ItemType.WORD -> byWord[e.itemId]?.let { w ->
+                RecordedReview(ItemRef(ItemType.WORD, w.id), w.baseForm, w.meaning, e.kind, rating, e.at, e.pageId)
+            }
+            ItemType.GRAMMAR -> byGrammar[e.itemId]?.let { g ->
+                RecordedReview(ItemRef(ItemType.GRAMMAR, g.id), g.pattern, g.meaning, e.kind, rating, e.at, e.pageId)
+            }
+            else -> null
+        }
+    }
+
     /** Texto para mostrar de cada ítem (palabra o patrón), por tipo e id. */
     suspend fun labels(states: List<MemoryState>): Map<Pair<String, Long>, String> {
         val result = mutableMapOf<Pair<String, Long>, String>()
@@ -302,11 +369,17 @@ class StudyRepository(
      * Todo va en una transacción, junto con marcar la página como revisada: si la app se cierra a la
      * mitad no queda nada aplicado, y al reintentar no se cuenta dos veces.
      */
-    suspend fun applyCorrection(page: DiaryPage, response: CorrectionResponse, now: Long, analyzer: SentenceAnalyzer? = null): ApplySummary {
+    suspend fun applyCorrection(
+        page: DiaryPage,
+        response: CorrectionResponse,
+        now: Long,
+        analyzer: SentenceAnalyzer? = null,
+        replaceReview: Boolean = false,
+    ): ApplySummary {
         // Con el analizador (Kiwi) se suma lo de tu lista que usaste bien y la IA no puso en «usados»
         // (pedido por Jorge el 2026-11-24): así el repaso no depende de que la IA no se olvide.
         val extra = if (analyzer != null && dictionary != null) usedByAnalyzer(response, analyzer, dictionary) else emptyList()
-        return applyCorrectionNow(page, if (extra.isEmpty()) response else response.copy(used = response.used + extra), now)
+        return applyCorrectionNow(page, if (extra.isEmpty()) response else response.copy(used = response.used + extra), now, replaceReview)
     }
 
     /**
@@ -337,7 +410,12 @@ class StudyRepository(
         }
     }
 
-    private suspend fun applyCorrectionNow(page: DiaryPage, response: CorrectionResponse, now: Long): ApplySummary = db.withWriteTransaction {
+    private suspend fun applyCorrectionNow(
+        page: DiaryPage,
+        response: CorrectionResponse,
+        now: Long,
+        replaceReview: Boolean = false,
+    ): ApplySummary = db.withWriteTransaction {
         val diary = db.diaryDao()
         // La página se pudo borrar mientras la IA respondía (la revisión sigue aunque salgas): de una
         // página que ya no existe no se guarda nada. Usamos la fila fresca para ver el estado y las sugerencias actuales.
@@ -346,13 +424,34 @@ class StudyRepository(
         // la tinta, y uno atrasado podría devolverla a "pendiente" con su uso ya contado.
         val firstReview = current.status != PageStatus.REVIEWED && memory.eventCountForPage(current.id) == 0
 
+        if (replaceReview && !firstReview) {
+            val oldEvents = memory.eventsForPage(page.id)
+            if (oldEvents.isNotEmpty()) {
+                val affectedBefore = oldEvents.filter { it.rating != null }.map { ItemRef(it.itemType, it.itemId) }.distinct()
+                memory.deleteEventsForPage(page.id)
+                affectedBefore.forEach { recalculateMemory(it) }
+            }
+        }
+
+        val suggested = ItemRef.decodeList(current.suggestedItems).toSet()
+        // Al revisar otra vez (sigues escribiendo después de revisar) solo cuenta lo que esta página
+        // no calificó todavía, salvo que el usuario pida explícitamente reemplazar el repaso anterior.
+        val linkCandidates = mutableListOf<CorrectionLinkCandidate>()
+        val usage = if (firstReview || replaceReview) {
+            registerUsage(response.used, suggested, now, page.id, linkCandidates = linkCandidates)
+        } else {
+            val already = memory.ratedOnPage(page.id).map { ItemRef(it.itemType, it.itemId) }.toSet()
+            registerUsage(response.used, suggested, now, page.id, alreadyCounted = already, recordUnused = false, linkCandidates = linkCandidates)
+        }
+
         diary.deleteCorrections(page.id)
         diary.deleteSentences(page.id)
         val tenseBySentence = response.sentences.associate { it.number to it.tense }
         val textBySentence = response.sentences.associate { it.number to it.text }
         response.sentences.forEach { diary.insertSentence(Sentence(pageId = page.id, number = it.number, text = it.text, tense = it.tense)) }
         response.corrections.forEach { c ->
-            val ref = c.itemRef?.let { ItemRef.parse(it) }?.takeUnless { it.isStandard }
+            val explicit = c.itemRef?.let { ItemRef.parse(it) }?.takeUnless { it.isStandard }?.takeIf { inMyList(it) }
+            val ref = explicit ?: matchCorrectionItem(c, linkCandidates)
             diary.insertCorrection(
                 Correction(
                     pageId = page.id, sentence = c.sentence, original = c.original, suggestion = c.suggestion,
@@ -391,15 +490,6 @@ class StudyRepository(
             )
         }
 
-        val suggested = ItemRef.decodeList(current.suggestedItems).toSet()
-        // Al revisar otra vez (sigues escribiendo después de revisar) solo cuenta lo que esta página
-        // no calificó todavía: lo nuevo que escribiste, p. ej. una de las gramáticas nuevas de la escena.
-        val usage = if (firstReview) {
-            registerUsage(response.used, suggested, now, page.id)
-        } else {
-            val already = memory.ratedOnPage(page.id).map { ItemRef(it.itemType, it.itemId) }.toSet()
-            registerUsage(response.used, suggested, now, page.id, alreadyCounted = already, recordUnused = false)
-        }
         diary.setPageStatus(page.id, PageStatus.REVIEWED)
         ApplySummary(
             response.corrections.size, usage.reviewed, usage.newWords, usage.newGrammar, usage.pending,
@@ -407,6 +497,50 @@ class StudyRepository(
             naturals = response.naturals.size,
             repeated = response.corrections.count { it.repeats >= 2 },
         )
+    }
+
+    /**
+     * Recalcula el estado FSRS de [ref] a partir de su historial restante en `review_events`
+     * (y de cualquier semilla de sincronización `seed/...`), igual que `StudyProjection`.
+     */
+    private suspend fun recalculateMemory(ref: ItemRef) {
+        val remaining = memory.ratedEventsForItem(ref.type, ref.id)
+        val previous = memory.get(ref.type, ref.id)
+        val itemName = when (ref.type) {
+            ItemType.WORD -> study.wordsByIds(listOf(ref.id)).firstOrNull()?.baseForm
+            ItemType.GRAMMAR -> study.grammarByIds(listOf(ref.id)).firstOrNull()?.pattern
+            else -> null
+        }
+        val seed = itemName?.let { db.syncDao().record("seed/${ref.type}/$it")?.body }
+            ?.let { runCatching { JSONArray(it) }.getOrNull() }
+        var model = seed?.let {
+            Fsrs.Memory(it.getDouble(0), it.getDouble(1), it.getLong(2), it.getInt(3), it.getInt(4))
+        }
+        var due = seed?.getLong(5) ?: 0L
+        for (e in remaining) {
+            if (seed != null && e.at <= seed.getLong(2)) continue
+            val rating = Fsrs.Rating.entries.firstOrNull { it.value == e.rating } ?: continue
+            val next = Fsrs.review(model, rating, e.at)
+            model = next.memory
+            due = next.dueAt
+        }
+        if (model == null) {
+            if (previous != null) memory.deleteState(ref.type, ref.id)
+        } else {
+            memory.upsert(
+                MemoryState(
+                    itemType = ref.type,
+                    itemId = ref.id,
+                    stability = model.stability,
+                    difficulty = model.difficulty,
+                    lastReviewAt = model.lastReviewAt,
+                    dueAt = due,
+                    reps = model.reps,
+                    lapses = model.lapses,
+                    sentToAnki = previous?.sentToAnki ?: false,
+                )
+            )
+        }
     }
 
     /**
@@ -953,6 +1087,7 @@ class StudyRepository(
         pageId: Long?,
         alreadyCounted: Set<ItemRef> = emptySet(),
         recordUnused: Boolean = true,
+        linkCandidates: MutableList<CorrectionLinkCandidate>? = null,
     ): UsageSummary {
         var reviewed = 0
         var newWords = 0
@@ -962,6 +1097,7 @@ class StudyRepository(
         val counted = mutableSetOf<ItemRef>()
         for (u in used) {
             val resolved = resolve(u, suggested, myGrammar, pageId, now, onPending = { pending++ }) ?: continue
+            linkCandidates?.add(CorrectionLinkCandidate(resolved.ref, resolved.form, resolved.variants, u.correct))
             if (resolved.ref in alreadyCounted || !counted.add(resolved.ref)) continue
             // Sin id de la IA (p. ej. en el workbook) se compara el ítem encontrado con lo que viste.
             val wasSuggested = resolved.wasSuggested || resolved.ref in suggested
@@ -1076,7 +1212,13 @@ class StudyRepository(
         return withContext(Dispatchers.Default) { LessonContext.previousGrammar(pool, states, focus, now) }
     }
 
-    private data class Resolved(val ref: ItemRef, val isNew: Boolean, val wasSuggested: Boolean)
+    private data class Resolved(
+        val ref: ItemRef,
+        val isNew: Boolean,
+        val wasSuggested: Boolean,
+        val form: String,
+        val variants: List<String> = emptyList(),
+    )
 
     /** Encuentra o crea el ítem usado. Devuelve null si quedó en "Por revisar". */
     private suspend fun resolve(
@@ -1090,11 +1232,14 @@ class StudyRepository(
         val explicit = u.itemRef?.let { ItemRef.parse(it) }
         // 1. La IA lo identificó con un id de la lista.
         if (explicit != null && !explicit.isStandard) {
-            val exists = when (explicit.type) {
-                ItemType.WORD -> study.wordsByIds(listOf(explicit.id)).isNotEmpty()
-                else -> study.grammarByIds(listOf(explicit.id)).isNotEmpty()
+            when (explicit.type) {
+                ItemType.WORD -> study.wordsByIds(listOf(explicit.id)).firstOrNull()?.let { w ->
+                    return Resolved(explicit, isNew = false, wasSuggested = explicit in suggested, form = w.baseForm)
+                }
+                else -> study.grammarByIds(listOf(explicit.id)).firstOrNull()?.let { g ->
+                    return Resolved(explicit, isNew = false, wasSuggested = explicit in suggested, form = g.pattern, variants = g.variants.split(" | "))
+                }
             }
-            if (exists) return Resolved(explicit, isNew = false, wasSuggested = explicit in suggested)
         }
         val stdWord = if (explicit?.type == ItemType.STD_WORD) standardWordById(explicit.id) else null
         val stdGrammar = if (explicit?.type == ItemType.STD_GRAMMAR) standardGrammarById(explicit.id) else null
@@ -1104,12 +1249,12 @@ class StudyRepository(
         if (stdGrammar != null || (stdWord == null && u.isGrammar)) {
             val forms = listOfNotNull(stdGrammar?.form, u.form.takeIf { stdGrammar == null }) + (stdGrammar?.related ?: emptyList())
             myGrammar.firstOrNull { g -> GrammarKeys.matches(listOf(g.pattern) + g.variants.split(" | "), forms) }?.let {
-                return Resolved(ItemRef(ItemType.GRAMMAR, it.id), isNew = false, wasSuggested = wasSuggested)
+                return Resolved(ItemRef(ItemType.GRAMMAR, it.id), isNew = false, wasSuggested = wasSuggested, form = it.pattern, variants = it.variants.split(" | "))
             }
             val std = stdGrammar ?: standardGrammar(u.form)
             if (std != null) {
                 myGrammar.firstOrNull { g -> GrammarKeys.matches(listOf(g.pattern) + g.variants.split(" | "), listOf(std.form) + std.related) }?.let {
-                    return Resolved(ItemRef(ItemType.GRAMMAR, it.id), isNew = false, wasSuggested = wasSuggested)
+                    return Resolved(ItemRef(ItemType.GRAMMAR, it.id), isNew = false, wasSuggested = wasSuggested, form = it.pattern, variants = it.variants.split(" | "))
                 }
             }
             if (std == null && !looksLikeGrammar(u.form)) return null
@@ -1122,15 +1267,17 @@ class StudyRepository(
                 meaning = u.meaning ?: std?.meaning?.takeIf { it.isNotBlank() },
                 source = if (wasSuggested) ItemSource.GAP else ItemSource.DIARY,
             )
-            study.findGrammar(point.pattern)?.let { return Resolved(ItemRef(ItemType.GRAMMAR, it.id), false, wasSuggested) }
+            study.findGrammar(point.pattern)?.let {
+                return Resolved(ItemRef(ItemType.GRAMMAR, it.id), false, wasSuggested, form = it.pattern, variants = it.variants.split(" | "))
+            }
             val id = study.insertGrammar(point)
             myGrammar += point.copy(id = id)
-            return Resolved(ItemRef(ItemType.GRAMMAR, id), isNew = true, wasSuggested = wasSuggested)
+            return Resolved(ItemRef(ItemType.GRAMMAR, id), isNew = true, wasSuggested = wasSuggested, form = point.pattern, variants = point.variants.split(" | "))
         }
 
         // 3. Palabra: tu base, luego el estándar (para el nivel), luego validación simple.
         val base = (stdWord?.word ?: u.form).trim()
-        study.findWord(base)?.let { return Resolved(ItemRef(ItemType.WORD, it.id), isNew = false, wasSuggested = wasSuggested) }
+        study.findWord(base)?.let { return Resolved(ItemRef(ItemType.WORD, it.id), isNew = false, wasSuggested = wasSuggested, form = it.baseForm) }
         val std = stdWord ?: standardWord(base)
         val dict = if (std == null) dictionaryWord(base) else null
         // Lo que no está en el estándar ni en el 한국어기초사전 va a «Por revisar»: puede ser una palabra
@@ -1152,7 +1299,7 @@ class StudyRepository(
                 source = if (wasSuggested) ItemSource.GAP else ItemSource.DIARY,
             )
         )
-        return Resolved(ItemRef(ItemType.WORD, id), isNew = true, wasSuggested = wasSuggested)
+        return Resolved(ItemRef(ItemType.WORD, id), isNew = true, wasSuggested = wasSuggested, form = base)
     }
 
     /** La palabra en el 한국어기초사전 (la más común si hay homónimos); null si no está o no hay diccionario. */
@@ -1217,8 +1364,67 @@ class StudyRepository(
             5 -> "Quinta"
             else -> "La $n.ª"
         }
+
+        private val GRAMMAR_ERROR_TYPES = setOf("gramatica", "particula", "conjugacion")
+
+        /**
+         * Enlaza una corrección sin `item_id` con el ítem correspondiente de `usados` para que
+         * «Te corrigieron» en Estudio muestre los fallos reales. Prioriza ítems marcados `ok = false`;
+         * en errores de ortografía también acepta un ítem cuya raíz aparezca en `sugerencia` y no en `original`.
+         */
+        internal fun matchCorrectionItem(
+            correction: CorrectionDto,
+            candidates: List<CorrectionLinkCandidate>,
+        ): ItemRef? {
+            if (candidates.isEmpty()) return null
+            val type = correction.type.trim().lowercase()
+            val preferGrammar = type in GRAMMAR_ERROR_TYPES
+            val origCompact = correction.original.replace(" ", "")
+            val sugCompact = correction.suggestion.replace(" ", "")
+
+            fun score(cand: CorrectionLinkCandidate): Int {
+                val isGrammar = cand.ref.type == ItemType.GRAMMAR
+                val typeBonus = if (isGrammar == preferGrammar) 100 else 0
+                return if (!isGrammar) {
+                    val inSug = TargetHelp.stemIn(cand.form, correction.suggestion)
+                    val inOrig = TargetHelp.stemIn(cand.form, correction.original)
+                    when {
+                        !cand.correct && inSug != inOrig -> 300 + typeBonus + cand.form.length
+                        !cand.correct && (inSug || inOrig) -> 200 + typeBonus + cand.form.length
+                        cand.correct && type == "ortografia" && inSug && !inOrig -> 150 + typeBonus + cand.form.length
+                        else -> 0
+                    }
+                } else {
+                    if (cand.correct) return 0
+                    val keys = GrammarKeys.keys(listOf(cand.form) + cand.variants)
+                        .map { it.substringAfter(':') }
+                        .filter { it.length >= 2 }
+                    val matchedSug = keys.filter { it in sugCompact }.maxOfOrNull { it.length } ?: 0
+                    val matchedOrig = keys.filter { it in origCompact }.maxOfOrNull { it.length } ?: 0
+                    val maxLen = maxOf(matchedSug, matchedOrig)
+                    when {
+                        (matchedSug > 0) != (matchedOrig > 0) -> 300 + typeBonus + maxLen
+                        maxLen > 0 -> 200 + typeBonus + maxLen
+                        else -> 0
+                    }
+                }
+            }
+
+            return candidates.asSequence()
+                .map { it to score(it) }
+                .filter { it.second > 0 }
+                .maxByOrNull { it.second }
+                ?.first?.ref
+        }
     }
 }
+
+internal data class CorrectionLinkCandidate(
+    val ref: ItemRef,
+    val form: String,
+    val variants: List<String>,
+    val correct: Boolean,
+)
 
 /** Una estructura o palabra de "¿Cómo digo esto?", marcada según tus listas. */
 data class AnnotatedItem(

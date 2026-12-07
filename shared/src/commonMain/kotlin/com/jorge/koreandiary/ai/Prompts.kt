@@ -118,7 +118,7 @@ object Prompts {
         val tasks = buildList {
             add("\"oraciones\": divide en oraciones y da el tiempo principal: \"pasado\", \"presente\" o \"futuro\".")
             add(
-                "\"correcciones\": ortografía, partículas, conjugación, gramática y naturalidad. No cambies lo correcto ni reescribas por estilo. Explica en español en 1-2 frases. $NATURALNESS_ERRORS" +
+                "\"correcciones\": ortografía, partículas, conjugación, gramática y naturalidad. No cambies lo correcto ni reescribas por estilo. Explica en español en 1-2 frases. \"item_id\": si el error es de un ítem de SUGERIDOS EN ESTA PÁGINA, pon su id (\"w12\", \"g3\"); si no, null. $NATURALNESS_ERRORS" +
                     if (recentErrors.isNotEmpty()) " \"repite\": si es el mismo error que uno de ERRORES RECIENTES (el mismo punto gramatical o la misma confusión, aunque con otras palabras), cuántas veces lo cometió contando esta; si no, 0." else ""
             )
             add(naturalTask(standardLevel, spoken = false))
@@ -129,7 +129,8 @@ object Prompts {
                    - Gramática (terminaciones, partículas y expresiones) en notación estándar: terminaciones con guion y forma con 으/어 (-어서, -으니까, -을 것 같다, -는 바람에); partículas sin guion (이라도, 처럼).
                    - Omite solo: 이/가, 은/는, 을/를, 에, 의, 도, 와/과, -어요/아요, -습니다/ㅂ니다, -었-/았-.
                    - "id": el de la lista de sugeridos si coincide; si no, null.
-                   - "t": n (sustantivo), v (verbo), a (adjetivo), adv (adverbio), g (gramática) u o (otro). "ok": false si lo usó mal.
+                   - "t": n (sustantivo), v (verbo), a (adjetivo), adv (adverbio), g (gramática) u o (otro).
+                   - "ok": false SOLO si esa palabra o gramática específica falló o aparece en "correcciones"; si esa palabra está bien usada y el error de la oración está en otra palabra, pon "ok": true.
                    - $USED_CORRECT_FORM
                 """.trimIndent()
             )

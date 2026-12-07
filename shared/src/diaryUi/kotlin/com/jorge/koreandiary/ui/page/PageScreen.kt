@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -82,9 +83,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.data.AnnotatedItem
+import com.jorge.koreandiary.data.RecordedReview
 import com.jorge.koreandiary.data.db.Correction
 import com.jorge.koreandiary.data.CorrectionType
 import com.jorge.koreandiary.data.db.CorrectionStatus
+import com.jorge.koreandiary.data.db.ItemType
 import com.jorge.koreandiary.data.db.PageKind
 import com.jorge.koreandiary.data.db.PageStatus
 import com.jorge.koreandiary.ink.InkCanvas
@@ -125,6 +128,7 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
     val state by vm.state.collectAsStateWithLifecycle()
     val corrections by vm.corrections.collectAsStateWithLifecycle()
     val sentenceNumbers by vm.sentenceNumbers.collectAsStateWithLifecycle()
+    val pageReviews by vm.pageReviews.collectAsStateWithLifecycle()
     val howTo by vm.howTo.collectAsStateWithLifecycle()
     val explain by vm.explain.collectAsStateWithLifecycle()
     val voice by vm.voice.collectAsStateWithLifecycle()
@@ -298,6 +302,12 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
             sideBySide = sideBySide,
             onMarkDone = vm::markRewritten,
             onDismissNote = vm::dismissNote,
+        )
+
+        if (pageReviews.isNotEmpty()) PageReviewsPanel(
+            reviews = pageReviews,
+            container = container,
+            sideBySide = sideBySide,
         )
 
         // El aviso nunca tapa la hoja: hasta tres renglones, y la ✕ dice que se quita tocándolo.
@@ -1246,15 +1256,120 @@ private fun CorrectionsPanel(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PageReviewsPanel(
+    reviews: List<RecordedReview>,
+    container: AppContainer,
+    sideBySide: Boolean,
+) {
+    val scheme = MaterialTheme.colorScheme
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var inspectWord by remember { mutableStateOf<String?>(null) }
+    var selectedGrammar by remember { mutableStateOf<RecordedReview?>(null) }
+    val failed = reviews.count { it.isFailed }
+    val ordered = remember(reviews) {
+        reviews.sortedWith(
+            compareBy<RecordedReview> {
+                when {
+                    it.isFailed -> 0
+                    it.isNew -> 1
+                    it.isSuggested -> 2
+                    else -> 3
+                }
+            }.thenBy { it.label }
+        )
+    }
+
+    inspectWord?.let { w ->
+        OfflineWordLookupDialog(w, "", container) { inspectWord = null }
+    }
+
+    Surface(color = scheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+        Column {
+            Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    buildString {
+                        append("REPASADO · ${reviews.size}")
+                        if (failed > 0) append(" · $failed ${if (failed == 1) "fallo" else "fallos"}")
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (failed > 0) scheme.error else scheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                AppTextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Plegar" else "Ver") }
+            }
+            if (expanded) {
+                Column(
+                    Modifier
+                        .heightIn(max = if (sideBySide) 240.dp else 140.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ordered.forEach { item ->
+                            val (prefix, borderColor, textColor) = when {
+                                item.isFailed -> Triple("✗ ", scheme.error, scheme.error)
+                                item.isNew -> Triple("+ ", scheme.primary, scheme.primary)
+                                item.isSuggested -> Triple("~ ", scheme.secondary, scheme.secondary)
+                                else -> Triple("✓ ", scheme.outlineVariant, scheme.onSurface)
+                            }
+                            Text(
+                                text = prefix + item.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = textColor,
+                                modifier = Modifier
+                                    .border(1.dp, borderColor)
+                                    .clickable {
+                                        if (item.ref.type == ItemType.WORD) {
+                                            selectedGrammar = null
+                                            inspectWord = item.label
+                                        } else {
+                                            selectedGrammar = if (selectedGrammar?.ref == item.ref) null else item
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    selectedGrammar?.let { g ->
+                        val status = when {
+                            g.isFailed -> "fallo"
+                            g.isNew -> "nueva"
+                            g.isSuggested -> "sugerida"
+                            else -> "bien"
+                        }
+                        Text(
+                            "${g.label} ($status)" + (g.meaning?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.secondary,
+                        )
+                    }
+                    Text(
+                        "✓ bien · ~ sugerido · + nueva · ✗ fallo · toca una palabra para ver el diccionario.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ConfirmDialog(
     phase: Phase.Confirm,
     options: List<Pair<String, String>>,
     onRereadWithAi: () -> Unit,
-    onConfirm: (String, String) -> Unit,
+    onConfirm: (String, String, Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var text by remember(phase.text, phase.textVersion) { mutableStateOf(phase.text) }
+    var replaceReview by remember(phase.alreadyReviewed) { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1289,6 +1404,30 @@ private fun ConfirmDialog(
                 phase.rereadNotice?.let { notice ->
                     Text(notice, style = MaterialTheme.typography.bodySmall, color = scheme.error)
                 }
+                if (phase.alreadyReviewed) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !phase.rereading) { replaceReview = !replaceReview }
+                            .padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = replaceReview,
+                            onCheckedChange = { replaceReview = it },
+                            enabled = !phase.rereading,
+                            modifier = Modifier.testTag("reemplazar_repaso"),
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text("Reemplazar el repaso anterior de esta página", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "Úsalo si la lectura anterior salió mal y dejó fallos falsos; sin marcar, solo suma lo nuevo.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
                 // Versión de prueba: un texto con los errores fijos (docs/PRUEBAS.md), sin escribir coreano.
                 if (pageTestTextEnabled) {
                     AppTextButton(
@@ -1299,8 +1438,8 @@ private fun ConfirmDialog(
                 }
                 Text("REVISAR CON", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 6.dp))
                 options.forEachIndexed { i, (id, label) ->
-                    if (i == 0) AppButton(onClick = { onConfirm(text, id) }, enabled = !phase.rereading, modifier = Modifier.fillMaxWidth()) { Text(label) }
-                    else AppOutlinedButton(onClick = { onConfirm(text, id) }, enabled = !phase.rereading, modifier = Modifier.fillMaxWidth()) { Text(label) }
+                    if (i == 0) AppButton(onClick = { onConfirm(text, id, replaceReview) }, enabled = !phase.rereading, modifier = Modifier.fillMaxWidth()) { Text(label) }
+                    else AppOutlinedButton(onClick = { onConfirm(text, id, replaceReview) }, enabled = !phase.rereading, modifier = Modifier.fillMaxWidth()) { Text(label) }
                 }
             }
         },

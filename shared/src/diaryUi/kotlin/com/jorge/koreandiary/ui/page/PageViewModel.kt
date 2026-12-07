@@ -18,6 +18,7 @@ import com.jorge.koreandiary.ai.SceneSuggestionsParser
 import com.jorge.koreandiary.data.AnnotatedItem
 import com.jorge.koreandiary.data.ExplanationStore
 import com.jorge.koreandiary.data.ItemRef
+import com.jorge.koreandiary.data.RecordedReview
 import com.jorge.koreandiary.data.db.Correction
 import com.jorge.koreandiary.data.db.CorrectionStatus
 import com.jorge.koreandiary.data.db.DiaryPage
@@ -80,6 +81,8 @@ sealed interface Phase {
         val rereadNotice: String? = null,
         /** Nombre del modelo que transcribió la imagen, si el texto actual vino de la IA. */
         val aiReadLabel: String? = null,
+        /** La página ya fue revisada antes: ofrece la opción explícita de reemplazar el repaso anterior. */
+        val alreadyReviewed: Boolean = false,
     ) : Phase
     data object AwaitingPaste : Phase
 }
@@ -181,6 +184,10 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
 
     /** Números de las oraciones revisadas, para el resumen bien / corregir / más natural. */
     val sentenceNumbers: StateFlow<List<Int>> = c.diary.sentenceNumbers(pageId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Ítems registrados en el repaso (FSRS) en esta página, para verificarlos en pantalla. */
+    val pageReviews: StateFlow<List<RecordedReview>> = c.study.observePageReviews(pageId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** Reacción de la mascota; vuelve a "normal" sola tras unos segundos. */
@@ -555,6 +562,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         rereadJob?.cancel()
         val canAiRead = c.handwritingReadOption() != null
         val preferAi = c.settings.state.value.aiHandwritingRead && canAiRead
+        val alreadyReviewed = _state.value.page?.status == PageStatus.REVIEWED
         setPhase(Phase.Busy(if (preferAi) "Leyendo tu letra con IA…" else "Leyendo tu letra…"))
         viewModelScope.launch {
             if (preferAi) {
@@ -563,7 +571,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
                         recognizedForReview = ai.text
                         // No persistir reviewedLineCount hasta confirmar: cancelar el diálogo no debe marcar líneas revisadas.
                         pendingReviewedLineCount = if (lineHeight > 0f) strokes.maxOf { it.lineIndex(lineHeight) } + 1 else null
-                        setPhase(Phase.Confirm(ai.text, canRereadWithAi = true, aiReadLabel = ai.label))
+                        setPhase(Phase.Confirm(ai.text, canRereadWithAi = true, aiReadLabel = ai.label, alreadyReviewed = alreadyReviewed))
                         return@launch
                     }
                     is AiReadResult.Failed -> {
@@ -589,6 +597,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
                                     text = localText,
                                     canRereadWithAi = true,
                                     rereadNotice = "No se pudo leer con IA (${ai.message}). Se usó el reconocedor local.",
+                                    alreadyReviewed = alreadyReviewed,
                                 )
                             )
                         } else {
@@ -608,7 +617,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
                 recognizedForReview = text
                 // No persistir reviewedLineCount hasta confirmar: cancelar el diálogo no debe marcar líneas revisadas.
                 pendingReviewedLineCount = lines.maxOf { l -> l.line } + 1
-                setPhase(Phase.Confirm(text, canRereadWithAi = canAiRead))
+                setPhase(Phase.Confirm(text, canRereadWithAi = canAiRead, alreadyReviewed = alreadyReviewed))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -657,7 +666,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         rereadJob?.cancel()
         recognizedForReview = null
         pendingReviewedLineCount = null
-        setPhase(Phase.Confirm(text, canRereadWithAi = false))
+        setPhase(Phase.Confirm(text, canRereadWithAi = false, alreadyReviewed = _state.value.page?.status == PageStatus.REVIEWED))
     }
 
     fun saveTypedDraft(text: String) = c.appScope.async(start = CoroutineStart.UNDISPATCHED) {
@@ -671,6 +680,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         rereadJob?.cancel()
         recognizedForReview = null
         pendingReviewedLineCount = null
+        pendingReplaceReview = false
         setPhase(Phase.Writing)
     }
 
@@ -681,6 +691,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
      */
     private var recognizedForReview: String? = null
     private var pendingReviewedLineCount: Int? = null
+    @Volatile private var pendingReplaceReview: Boolean = false
 
     // ---------- Significado y ejemplos de las sugerencias ----------
 
@@ -1174,12 +1185,13 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         if (added) showPage(updated)
     }
 
-    fun confirm(text: String, provider: String) {
+    fun confirm(text: String, provider: String, replaceReview: Boolean = false) {
         if (_state.value.phase is Phase.Busy) return
         rereadJob?.cancel()
         setPhase(Phase.Busy("Preparando la revisión…"))
         val reviewedLines = pendingReviewedLineCount
         pendingReviewedLineCount = null
+        pendingReplaceReview = replaceReview
         viewModelScope.launch {
             val page = persist {
                 it.copy(
@@ -1227,7 +1239,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
                         )
                         val raw = api.complete(CorrectionRequest(prompt))
                         c.settings.registerUse(provider)
-                        val summaryMessage = applyResponse(raw)
+                        val summaryMessage = applyResponse(raw, replaceReview)
                         reviewOutcomes[pageId] = ReviewOutcome(success = true, message = summaryMessage)
                     } catch (e: ProviderException) {
                         val msg = if (e.offline) "Sin conexión. La página quedó pendiente de revisión." else e.message
@@ -1262,10 +1274,12 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
 
     fun submitPasted(raw: String) {
         if (_state.value.phase is Phase.Busy) return
+        val replace = pendingReplaceReview
+        pendingReplaceReview = false
         setPhase(Phase.Busy("Aplicando la respuesta…"))
         viewModelScope.launch {
             try {
-                val applied = applyResponse(raw)
+                val applied = applyResponse(raw, replace)
                 if (applied == null && _state.value.phase is Phase.Busy) setPhase(Phase.Writing)
             } catch (e: ParseException) {
                 setPhase(Phase.AwaitingPaste, "No se pudo leer la respuesta: ${e.message}")
@@ -1277,14 +1291,14 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         }
     }
 
-    private suspend fun applyResponse(raw: String): String? {
+    private suspend fun applyResponse(raw: String, replaceReview: Boolean = false): String? {
         val response = CorrectionParser.parse(raw)
         // Borraste la página mientras la IA respondía: no hay dónde aplicar la respuesta.
         if (deleted) return null
         val page = _state.value.page ?: return null
         // Una sola transacción: correcciones, FSRS y el estado "revisada" quedan todos o ninguno.
         // Con Kiwi, lo de tu lista que usaste bien y la IA no nombró también cuenta para el repaso.
-        val summary = c.study.applyCorrection(page, response, System.currentTimeMillis(), analyzer = c.kiwi.analyzer())
+        val summary = c.study.applyCorrection(page, response, System.currentTimeMillis(), analyzer = c.kiwi.analyzer(), replaceReview = replaceReview)
         if (deleted) return null
         // Si esta instancia ya se cerró (el usuario salió o reabrió otra), actualizamos solo estado/escena
         // sobre la fila viva de la base sin tocar `page_ink`, `reviewedLineCount` ni `confirmedText`.

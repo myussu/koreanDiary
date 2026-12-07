@@ -32,11 +32,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.data.ItemRef
+import com.jorge.koreandiary.data.RecordedReview
 import com.jorge.koreandiary.data.db.ItemType
 import com.jorge.koreandiary.mascot.MascotBrain
 import com.jorge.koreandiary.progress.HeatDay
 import com.jorge.koreandiary.progress.MemorySummary
 import com.jorge.koreandiary.progress.Progress
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -58,6 +60,7 @@ fun ProgressSummary(
 ) {
     val days by container.diary.pagesPerDay.collectAsStateWithLifecycle(emptyList())
     val states by container.study.memoryStates.collectAsStateWithLifecycle(emptyList())
+    val recent by container.study.observeRecentReviews(limit = 12).collectAsStateWithLifecycle(emptyList())
     val tenses by container.diary.tenseCounts.collectAsStateWithLifecycle(emptyList())
     // Los minutos hablados: solo donde hay conversación por voz (el celular); en la PC, nada.
     val talk = talkSummary(container)
@@ -141,6 +144,46 @@ fun ProgressSummary(
             }
         }
 
+        if (recent.isNotEmpty()) {
+            val scheme = MaterialTheme.colorScheme
+            val zone = remember { ZoneId.systemDefault() }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SectionLabel("Practicado recientemente")
+                recent.forEach { item ->
+                    val (statusLabel, statusColor) = when {
+                        item.isFailed -> "Fallo" to scheme.error
+                        item.isNew -> "Nueva" to scheme.primary
+                        item.isSuggested -> "Sugerido" to scheme.secondary
+                        else -> "Bien" to scheme.tertiary
+                    }
+                    val dateLabel = relativeReviewDay(item.at, today, zone)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .then(if (onOpenItem != null) Modifier.clickable { onOpenItem(item.ref) } else Modifier)
+                            .padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            listOfNotNull(item.label, item.meaning?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(statusLabel, style = MaterialTheme.typography.labelMedium, color = statusColor)
+                        Text(dateLabel, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                    }
+                }
+                Text(
+                    if (onOpenItem != null) "Últimos ítems registrados en tu repaso (diario, escenas o estudio). Toca cualquiera para ver su detalle."
+                    else "Últimos ítems registrados en tu repaso.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+        }
+
         if (hardest.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 SectionLabel("Lo que más te cuesta")
@@ -182,6 +225,15 @@ private fun tenseIdea(tense: String) = when (tense) {
     "futuro" -> "tus planes para el fin de semana (-(으)ㄹ 거예요, -(으)려고 해요)"
     "pasado" -> "qué hiciste ayer (-았/었어요)"
     else -> "tu rutina o cómo te sientes ahora (-아/어요, -고 있어요)"
+}
+
+private fun relativeReviewDay(at: Long, today: LocalDate, zone: ZoneId): String {
+    val date = Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
+    return when (date) {
+        today -> "hoy"
+        today.minusDays(1) -> "ayer"
+        else -> shortDate.format(date)
+    }
 }
 
 @Composable

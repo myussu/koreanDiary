@@ -125,12 +125,33 @@ interface MemoryDao {
     @Query("SELECT DISTINCT itemType, itemId FROM review_events WHERE pageId = :pageId AND rating IS NOT NULL")
     suspend fun ratedOnPage(pageId: Long): List<RatedItem>
 
-    /** Lo que usaste mal o te corrigieron desde [since], lo más reciente primero (para darle prioridad). */
+    /** Lo que fallaste al escribir/hablar (conocidos con `incorrecto` o nuevos con `descubierta` + rating = 1) desde [since]. */
     @Query(
-        "SELECT itemType, itemId FROM review_events WHERE kind = '${EventKind.INCORRECT}' AND at >= :since " +
+        "SELECT itemType, itemId FROM review_events " +
+            "WHERE (kind = '${EventKind.INCORRECT}' OR (kind = '${EventKind.DISCOVERED}' AND rating = 1)) AND at >= :since " +
             "GROUP BY itemType, itemId ORDER BY MAX(at) DESC LIMIT :limit"
     )
     suspend fun failedSince(since: Long, limit: Int): List<RatedItem>
+
+    /** Eventos calificados de una página, en orden de registro, para mostrar qué se repasó en la hoja. */
+    @Query("SELECT * FROM review_events WHERE pageId = :pageId AND rating IS NOT NULL ORDER BY id")
+    fun observeEventsForPage(pageId: Long): Flow<List<ReviewEvent>>
+
+    /** Todos los eventos de una página (incluidos los sugeridos sin usar), para reemplazar un repaso. */
+    @Query("SELECT * FROM review_events WHERE pageId = :pageId")
+    suspend fun eventsForPage(pageId: Long): List<ReviewEvent>
+
+    /** Borra todos los eventos de una página antes de reemplazarlos y recalcular FSRS. */
+    @Query("DELETE FROM review_events WHERE pageId = :pageId")
+    suspend fun deleteEventsForPage(pageId: Long)
+
+    /** Historial calificado de un ítem en orden cronológico (mismo orden que StudyProjection). */
+    @Query("SELECT * FROM review_events WHERE itemType = :itemType AND itemId = :itemId AND rating IS NOT NULL ORDER BY at, syncId")
+    suspend fun ratedEventsForItem(itemType: String, itemId: Long): List<ReviewEvent>
+
+    /** Últimos eventos calificados en toda la app, para «Practicado recientemente» en Estudio. */
+    @Query("SELECT * FROM review_events WHERE rating IS NOT NULL ORDER BY at DESC, id DESC LIMIT :limit")
+    fun observeRecentRated(limit: Int = 60): Flow<List<ReviewEvent>>
 
     /** Las páginas donde usaste un ítem, la más reciente primero (para mostrar tus oraciones con él). */
     @Query(

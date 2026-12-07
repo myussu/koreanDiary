@@ -2,18 +2,28 @@ package com.jorge.koreandiary
 
 import androidx.room3.Room
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import com.jorge.koreandiary.ai.CorrectionDto
 import com.jorge.koreandiary.ai.CorrectionResponse
+import com.jorge.koreandiary.ai.Prompts
+import com.jorge.koreandiary.ai.SentenceDto
 import com.jorge.koreandiary.ai.UsedItemDto
 import com.jorge.koreandiary.data.DiaryRepository
+import com.jorge.koreandiary.data.ItemRef
 import com.jorge.koreandiary.data.StudyRepository
 import com.jorge.koreandiary.data.db.AppDatabase
 import com.jorge.koreandiary.data.db.DiaryEntry
 import com.jorge.koreandiary.data.db.DiaryPage
+import com.jorge.koreandiary.data.db.GrammarPoint
 import com.jorge.koreandiary.data.db.ItemType
 import com.jorge.koreandiary.data.db.PageKind
+import com.jorge.koreandiary.data.db.Word
 import com.jorge.koreandiary.data.standard.StandardCatalog
+import com.jorge.koreandiary.srs.Fsrs
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -131,5 +141,208 @@ class ReviewAgainTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun failedSinceIncluyeFallosEnPalabrasNuevasPeroNoRepasoRapido() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder<AppDatabase>().setDriver(BundledSQLiteDriver()).build()
+        try {
+            val catalog = StandardCatalog { name ->
+                if (name == "vocab.tsv") listOf("1\t2\t주문하다\t\t동사\t", "2\t1\t식당\t\t명사\t") else emptyList()
+            }
+            val study = StudyRepository(db, catalog)
+            val dao = db.diaryDao()
+            val day = dao.insertEntry(DiaryEntry(date = "2026-12-06", createdAt = 0))
+            val pageId = dao.insertPage(DiaryPage(entryId = day, createdAt = 0, updatedAt = 0))
+            // Palabra nueva (descubierta) usada mal al escribir: queda con kind="descubierta" y rating=1.
+            study.applyCorrection(
+                dao.page(pageId)!!,
+                CorrectionResponse(
+                    sentences = listOf(SentenceDto(1, "주물해야 돼요", "presente")),
+                    corrections = emptyList(),
+                    used = listOf(UsedItemDto(null, "주문하다", "verbo", correct = false)),
+                ),
+                now = 10_000L,
+            )
+            // Un fallo de repaso rápido no es error de escritura: sigue fuera de failedSince (ver ClozeTest).
+            val sikdangId = db.studyDao().insertWord(Word(baseForm = "식당", type = "sustantivo", source = "import"))
+            study.applyQuickReview("w$sikdangId", Fsrs.Rating.AGAIN, now = 20_000L)
+
+            val failed = db.memoryDao().failedSince(since = 0L, limit = 10)
+            val failedWordIds = failed.filter { it.itemType == ItemType.WORD }.map { it.itemId }.toSet()
+            val jumunId = db.studyDao().findWord("주문하다")!!.id
+            assertTrue("Fallo en palabra nueva debe entrar en failedSince", jumunId in failedWordIds)
+            assertFalse("Repaso rápido no entra en failedSince", sikdangId in failedWordIds)
+
+            val priorities = study.priorityItems(now = 30_000L, lessonForms = emptyList())
+            assertTrue(ItemRef(ItemType.WORD, jumunId) in priorities)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun correccionesSinItemIdSeEnlazanConLosItemsFalladosDeUsados() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder<AppDatabase>().setDriver(BundledSQLiteDriver()).build()
+        try {
+            val catalog = StandardCatalog { name ->
+                when (name) {
+                    "vocab.tsv" -> listOf(
+                        "1\t1\t식당\t\t명사\t",
+                        "2\t1\t하지만\t\t부사\t",
+                        "3\t1\t일요일\t\t명사\t",
+                        "4\t1\t보내다\t\t동사\t",
+                    )
+                    "grammar.tsv" -> listOf("1\t2\t표현\t-는데\t-은데\tcontexto")
+                    else -> emptyList()
+                }
+            }
+            val study = StudyRepository(db, catalog)
+            val grammarId = db.studyDao().insertGrammar(
+                GrammarPoint(unit = 1, level = "2A", pattern = "A-(으)ㄴ데, V-는데", variants = "-는데 | -은데", appliesTo = "AV", source = "import")
+            )
+            val dao = db.diaryDao()
+            val day = dao.insertEntry(DiaryEntry(date = "2026-12-06", createdAt = 0))
+            val pageId = dao.insertPage(DiaryPage(entryId = day, createdAt = 0, updatedAt = 0))
+
+            study.applyCorrection(
+                dao.page(pageId)!!,
+                CorrectionResponse(
+                    sentences = listOf(
+                        SentenceDto(1, "일요일 보내고 있었어요.", "pasado"),
+                        SentenceDto(2, "식딩에 갔어요.", "pasado"),
+                        SentenceDto(3, "하지마 일요일이었는데 못 갔어요.", "pasado"),
+                    ),
+                    corrections = listOf(
+                        CorrectionDto(1, "일요일 보내고 있었어요", "일요일을 보내고 있었어요", "particula", "Falta 을.", itemRef = null),
+                        CorrectionDto(2, "식딩에", "식당에", "ortografia", "Es 식당.", itemRef = null),
+                        CorrectionDto(3, "하지마", "하지만", "ortografia", "Es 하지만.", itemRef = null),
+                        CorrectionDto(3, "일요일이었는데", "일요일이라서", "gramatica", "Usa causa.", itemRef = null),
+                    ),
+                    used = listOf(
+                        UsedItemDto(null, "일요일", "sustantivo", correct = true),
+                        UsedItemDto(null, "보내다", "verbo", correct = true),
+                        UsedItemDto(null, "식당", "sustantivo", correct = false),
+                        UsedItemDto(null, "하지만", "adverbio", correct = true),
+                        UsedItemDto(null, "-는데", "gramatica", correct = false),
+                    ),
+                ),
+                now = 50_000L,
+            )
+
+            val saved = dao.corrections(pageId)
+            val sikdangId = db.studyDao().findWord("식당")!!.id
+            val hajimanId = db.studyDao().findWord("하지만")!!.id
+
+            val cParticle = saved.first { it.original == "일요일 보내고 있었어요" }
+            assertNull("No debe culpar palabras sanas en una omisión de partícula", cParticle.itemId)
+
+            val cSikdang = saved.first { it.original == "식딩에" }
+            assertEquals(ItemType.WORD, cSikdang.itemType)
+            assertEquals(sikdangId, cSikdang.itemId)
+
+            val cHajiman = saved.first { it.original == "하지마" }
+            assertEquals(ItemType.WORD, cHajiman.itemType)
+            assertEquals(hajimanId, cHajiman.itemId)
+
+            val cGrammar = saved.first { it.original == "일요일이었는데" }
+            assertEquals(ItemType.GRAMMAR, cGrammar.itemType)
+            assertEquals(grammarId, cGrammar.itemId)
+
+            val usage = study.itemUsage(ItemRef(ItemType.WORD, sikdangId), "식당")
+            assertEquals(listOf("식딩에 → 식당에"), usage.corrections)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun replaceReviewRecalculaFsrsYEliminaFalsosFallosDeLecturaMala() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder<AppDatabase>().setDriver(BundledSQLiteDriver()).build()
+        try {
+            val catalog = StandardCatalog { name ->
+                if (name == "vocab.tsv") listOf(
+                    "1\t1\t여동생\t\t명사\t",
+                    "2\t1\t월요일\t\t명사\t",
+                    "3\t1\t일요일\t\t명사\t",
+                    "4\t1\t식당\t\t명사\t",
+                ) else emptyList()
+            }
+            val study = StudyRepository(db, catalog)
+            val dao = db.diaryDao()
+            val day1 = dao.insertEntry(DiaryEntry(date = "2026-12-01", createdAt = 1_000))
+            val page1 = dao.insertPage(DiaryPage(entryId = day1, createdAt = 1_000, updatedAt = 1_000))
+            // Página 1 previa: 여동생 usada bien.
+            study.applyCorrection(
+                dao.page(page1)!!,
+                CorrectionResponse(emptyList(), emptyList(), listOf(UsedItemDto(null, "여동생", "sustantivo", correct = true))),
+                now = 1_000L,
+            )
+
+            // Página 2, 1.ª revisión (mala lectura): falsos fallos en 여동생 y 월요일; 식당 marcada bien.
+            val day2 = dao.insertEntry(DiaryEntry(date = "2026-12-06", createdAt = 100_000))
+            val page2 = dao.insertPage(DiaryPage(entryId = day2, createdAt = 100_000, updatedAt = 100_000))
+            study.applyCorrection(
+                dao.page(page2)!!,
+                CorrectionResponse(
+                    emptyList(),
+                    emptyList(),
+                    listOf(
+                        UsedItemDto(null, "여동생", "sustantivo", correct = false),
+                        UsedItemDto(null, "월요일", "sustantivo", correct = false),
+                        UsedItemDto(null, "식당", "sustantivo", correct = true),
+                    ),
+                ),
+                now = 100_000L,
+            )
+            val sisterId = db.studyDao().findWord("여동생")!!.id
+            val mondayId = db.studyDao().findWord("월요일")!!.id
+            val restaurantId = db.studyDao().findWord("식당")!!.id
+            assertEquals(1, db.memoryDao().get(ItemType.WORD, sisterId)!!.lapses)
+            assertEquals(1, db.memoryDao().get(ItemType.WORD, mondayId)!!.lapses)
+
+            // Re-revisión con replaceReview = true y lectura limpia: 여동생 bien, 일요일 bien, 식당 fallo; sin 월요일.
+            study.applyCorrection(
+                dao.page(page2)!!,
+                CorrectionResponse(
+                    emptyList(),
+                    emptyList(),
+                    listOf(
+                        UsedItemDto(null, "여동생", "sustantivo", correct = true),
+                        UsedItemDto(null, "일요일", "sustantivo", correct = true),
+                        UsedItemDto(null, "식당", "sustantivo", correct = false),
+                    ),
+                ),
+                now = 200_000L,
+                replaceReview = true,
+            )
+
+            val sundayId = db.studyDao().findWord("일요일")!!.id
+            assertNull("월요일 no estuvo en la página limpia: su memoria debe desaparecer", db.memoryDao().get(ItemType.WORD, mondayId))
+            val sisterMem = db.memoryDao().get(ItemType.WORD, sisterId)!!
+            assertEquals(2, sisterMem.reps)
+            assertEquals(0, sisterMem.lapses)
+            val restaurantMem = db.memoryDao().get(ItemType.WORD, restaurantId)!!
+            assertEquals(1, restaurantMem.reps)
+            assertEquals(1, restaurantMem.lapses)
+            assertNotNull(db.memoryDao().get(ItemType.WORD, sundayId))
+
+            val pageReviews = study.observePageReviews(page2).first()
+            assertEquals(setOf("여동생", "일요일", "식당"), pageReviews.map { it.label }.toSet())
+            assertTrue(pageReviews.first { it.label == "식당" }.isFailed)
+            assertFalse(pageReviews.first { it.label == "여동생" }.isFailed)
+
+            val recent = study.observeRecentReviews(limit = 10).first()
+            assertEquals(setOf("여동생", "일요일", "식당"), recent.map { it.label }.toSet())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun promptDeCorreccionAclaraOkFalseEItemId() {
+        val prompt = Prompts.correction("", "3A", 3, emptyList(), "오늘은 좋은 날이었어요.", hasImage = false)
+        assertTrue("Debe restringir ok:false al ítem fallado", "SOLO si esa palabra o gramática específica falló" in prompt)
+        assertTrue("Debe explicar item_id en correcciones", "\"item_id\": si el error es de un ítem" in prompt)
     }
 }

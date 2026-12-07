@@ -197,3 +197,28 @@ Este documento guarda **qué** se decidió con Jorge, **por qué** se eligió es
   - Rango/pasos de zoom, barras arrastrables y gestos de rueda: `PageScreen.kt` (`MIN_ZOOM`, `MAX_ZOOM`, `ZOOM_STEP`, `wheelScroll`, `InkVerticalScrollbar`, `InkHorizontalScrollbar`).
   - Transformación vectorial y altura de scroll: `InkCanvas.kt` (`InkScrollState`, `inkContentHeight`, `InkCanvas`).
   - Persistencia PC: `AppSettings.pageZoom` y `DesktopSettings.kt`.
+
+---
+
+## D-12 · Registro fiel de práctica/fallos, reemplazo opcional y visibilidad reciente
+- **Fecha:** 2026-12-07
+- **Contexto:** Al auditar el registro real de repasos en `korean_diary.db` tras revisar una página del diario tres veces (primera vez con texto mal leído por Windows Ink, segunda tras corregir la lectura y tercera tras reescribir), se detectaron cuatro problemas:
+  1. `MemoryDao.failedSince` filtraba solo `kind = 'incorrecto'` y perdía todos los fallos en palabras/gramáticas nuevas (`kind = 'descubierta'` con `rating = 1`), que eran más de la mitad de los errores reales de escritura.
+  2. Las correcciones casi siempre quedaban con `itemId = null` porque el prompt no explicaba `item_id` y `applyCorrectionNow` no las cruzaba contra `usados`, dejando vacía la sección «Te corrigieron» en Estudio.
+  3. Re-revisar una página cuya primera lectura había fallado dejaba congelados falsos fallos (porque `alreadyCounted` saltaba esos ítems), pero reemplazarlos automáticamente en toda re-revisión habría borrado fallos reales al re-revisar una reescritura corregida.
+  4. No existía una vista para inspeccionar qué palabras/gramáticas acababa de registrar el diario/escena ni un orden por uso reciente en Estudio.
+- **Decisión:**
+  - **Prioridad de fallos (`MemoryDao.failedSince`):** incluir `kind = 'incorrecto' OR (kind = 'descubierta' AND rating = 1)` para capturar todos los fallos reales al escribir/hablar (conocidos y nuevos), manteniendo fuera preguntas de Escuchar y Repaso rápido según sus pruebas (`ConversationReviewCountsTest`, `ClozeTest`).
+  - **Precisión del prompt y enlace automático de correcciones:** `Prompts.correction` exige marcar `"ok": false` solo en el ítem que falló (no en palabras correctas de la misma oración) y explica `item_id`; además `StudyRepository.applyCorrectionNow` resuelve `usados` primero y enlaza automáticamente cada corrección sin `item_id` mediante `StudyRepository.matchCorrectionItem` (sin culpar palabras sanas en omisiones de partículas).
+  - **Reemplazo explícito en re-revisión (`replaceReview: Boolean = false`):** por defecto, re-revisar sigue sumando solo lo nuevo (conservando tus fallos reales del primer intento y `ReviewAgainTest`). Cuando la página ya fue revisada, *«¿Esto es lo que escribiste?»* muestra la casilla opcional **«Reemplazar el repaso anterior de esta página»**; al marcarla, borra los `review_events` de esa página, recalcula `memory_states` desde el historial restante (respetando `seed/...`, igual que `StudyProjection`) y registra la nueva revisión. Google Drive propaga los borrados y nuevos eventos al otro dispositivo automáticamente.
+  - **Visibilidad en pantalla (PC y celular):**
+    - Panel plegable **«Repasado · N»** en Diario y Escenas (`PageReviewsPanel` en `PageScreen.kt`), con chips `✓ bien`, `~ sugerido`, `+ nueva`, `✗ fallo` (fallos primero) tocables para abrir el diccionario.
+    - Nuevo orden **`Orden: recientes`** (`lastReviewAt DESC`) en *Estudio › Vocabulario* y *Gramática*.
+    - Bloque **«Practicado recientemente»** en *Estudio › Resumen* (`ProgressScreen.kt`), tocable para abrir el detalle del ítem.
+- **Opciones descartadas:**
+  - *Reemplazar siempre los eventos de la página al re-revisar sin preguntar:* descartado porque re-revisar una página después de corregir los propios errores borraría los fallos reales del primer intento.
+- **Cómo cambiarlo en el futuro:**
+  - Consultas de eventos y `failedSince`: `Daos.kt` (`MemoryDao`).
+  - Recálculo FSRS, `replaceReview` y enlace automático `matchCorrectionItem`: `Repositories.kt` (`StudyRepository`) + pruebas en `ReviewAgainTest.kt`.
+  - Panel en página y casilla de reemplazo: `PageViewModel.kt` y `PageScreen.kt`.
+  - Orden «Recientes» y bloque «Practicado recientemente»: `StudyScreen.kt` y `ProgressScreen.kt`.
