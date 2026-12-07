@@ -59,7 +59,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,7 +82,11 @@ import com.jorge.koreandiary.ai.ReviewLevels
 import com.jorge.koreandiary.ui.AppButton
 import com.jorge.koreandiary.ui.AppOutlinedButton
 import com.jorge.koreandiary.ui.AppTag
+import com.jorge.koreandiary.ui.CorrectionChangeText
+import com.jorge.koreandiary.ui.CorrectionIntegrityNote
 import com.jorge.koreandiary.ui.ExplainRetryRow
+import com.jorge.koreandiary.ui.OfflineWordLookupDialog
+import com.jorge.koreandiary.ui.TappableKoreanText
 import com.jorge.koreandiary.ui.AppTextButton
 import com.jorge.koreandiary.ui.AppToggle
 import com.jorge.koreandiary.ui.LocalPaperStyle
@@ -253,7 +256,7 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
             )
         }
 
-        if (corrections.isNotEmpty()) CorrectionsPanel(corrections, sentenceNumbers, onMarkDone = vm::markRewritten, onDismissNote = vm::dismissNote)
+        if (corrections.isNotEmpty()) CorrectionsPanel(container, corrections, sentenceNumbers, onMarkDone = vm::markRewritten, onDismissNote = vm::dismissNote)
 
         // El aviso nunca tapa la hoja: hasta tres renglones, y la ✕ dice que se quita tocándolo.
         state.message?.let { msg ->
@@ -778,6 +781,7 @@ private fun AnnotatedTags(tags: List<AnnotatedItem>) {
  */
 @Composable
 private fun CorrectionsPanel(
+    container: AppContainer,
     corrections: List<Correction>,
     sentenceNumbers: List<Int>,
     onMarkDone: (Correction) -> Unit,
@@ -785,6 +789,7 @@ private fun CorrectionsPanel(
 ) {
     val scheme = MaterialTheme.colorScheme
     var expanded by remember { mutableStateOf(true) }
+    var inspectTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     // Las correcciones se desvanecen abajo si hay más (antes la explicación quedaba cortada sin pista).
     val listState = rememberLazyListState()
     val pending = corrections.count { it.status == CorrectionStatus.PENDING }
@@ -794,6 +799,9 @@ private fun CorrectionsPanel(
             corrections.filter { it.status == CorrectionStatus.PENDING || it.status == CorrectionStatus.REWRITTEN }.map { it.sentence }.toSet(),
             corrections.filter { it.status == CorrectionStatus.NATURAL }.map { it.sentence }.toSet(),
         )
+    }
+    inspectTarget?.let { (word, sentence) ->
+        OfflineWordLookupDialog(word, sentence, container) { inspectTarget = null }
     }
     Surface(color = scheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
         Column {
@@ -817,8 +825,14 @@ private fun CorrectionsPanel(
                     if (c.status == CorrectionStatus.SUGGESTION) {
                         Row {
                             Text("+", color = scheme.secondary, fontWeight = FontWeight.Bold, modifier = Modifier.width(18.dp))
-                            Column {
-                                Text(c.suggestion, fontWeight = FontWeight.SemiBold, color = scheme.secondary)
+                            Column(Modifier.weight(1f)) {
+                                TappableKoreanText(
+                                    c.suggestion,
+                                    onWord = { inspectTarget = it to c.suggestion },
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.secondary,
+                                )
+                                CorrectionIntegrityNote(c.suggestion, container, onInspectWord = { w, s -> inspectTarget = w to s })
                                 Text("Mejora de tu nivel · ${c.explanation}", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                             }
                         }
@@ -829,18 +843,16 @@ private fun CorrectionsPanel(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("≈", color = scheme.secondary, fontWeight = FontWeight.Bold, modifier = Modifier.width(18.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(
-                                    androidx.compose.ui.text.buildAnnotatedString {
-                                        append(c.original)
-                                        pushStyle(androidx.compose.ui.text.SpanStyle(color = scheme.onSurfaceVariant))
-                                        append("  ·  si querías: ")
-                                        pop()
-                                        pushStyle(androidx.compose.ui.text.SpanStyle(color = scheme.secondary, fontWeight = FontWeight.SemiBold))
-                                        append(c.suggestion)
-                                        pop()
-                                    },
-                                    color = scheme.onSurface,
+                                CorrectionChangeText(
+                                    original = c.original,
+                                    separator = "  ·  si querías: ",
+                                    suggestion = c.suggestion,
+                                    originalColor = scheme.onSurface,
+                                    suggestionColor = scheme.secondary,
+                                    strikeOriginal = false,
+                                    onWord = { inspectTarget = it to c.suggestion },
                                 )
+                                CorrectionIntegrityNote(c.suggestion, container, onInspectWord = { w, s -> inspectTarget = w to s })
                                 Text("Sentido · ${c.explanation}", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                             }
                             AppTextButton(onClick = { onDismissNote(c) }) { Text("Descartar") }
@@ -853,7 +865,13 @@ private fun CorrectionsPanel(
                             Text("~", color = scheme.secondary, fontWeight = FontWeight.Bold, modifier = Modifier.width(18.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(c.original, color = scheme.onSurfaceVariant)
-                                Text(c.suggestion, fontWeight = FontWeight.SemiBold, color = scheme.secondary)
+                                TappableKoreanText(
+                                    c.suggestion,
+                                    onWord = { inspectTarget = it to c.suggestion },
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.secondary,
+                                )
+                                CorrectionIntegrityNote(c.suggestion, container, onInspectWord = { w, s -> inspectTarget = w to s })
                                 Text("Más natural · ${c.explanation}", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                             }
                             AppTextButton(onClick = { onDismissNote(c) }) { Text("Descartar") }
@@ -869,19 +887,16 @@ private fun CorrectionsPanel(
                             modifier = Modifier.width(18.dp),
                         )
                         Column(Modifier.weight(1f)) {
-                            Text(
-                                androidx.compose.ui.text.buildAnnotatedString {
-                                    pushStyle(androidx.compose.ui.text.SpanStyle(color = scheme.error, textDecoration = TextDecoration.LineThrough))
-                                    append(c.original)
-                                    pop()
-                                    pushStyle(androidx.compose.ui.text.SpanStyle(color = scheme.onSurfaceVariant))
-                                    append("  →  ")
-                                    pop()
-                                    pushStyle(androidx.compose.ui.text.SpanStyle(color = scheme.tertiary, fontWeight = FontWeight.SemiBold))
-                                    append(c.suggestion)
-                                    pop()
-                                },
+                            CorrectionChangeText(
+                                original = c.original,
+                                separator = "  →  ",
+                                suggestion = c.suggestion,
+                                originalColor = scheme.error,
+                                suggestionColor = scheme.tertiary,
+                                strikeOriginal = true,
+                                onWord = { inspectTarget = it to c.suggestion },
                             )
+                            CorrectionIntegrityNote(c.suggestion, container, onInspectWord = { w, s -> inspectTarget = w to s })
                             Text("${CorrectionType.label(c.type)} · ${c.explanation}", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                         }
                         // Si "Verificar" no la detecta aunque esté bien reescrita, se marca a mano.

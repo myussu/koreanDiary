@@ -30,9 +30,11 @@ import com.jorge.koreandiary.data.standard.StdGrammar
 import com.jorge.koreandiary.data.standard.StdWord
 import com.jorge.koreandiary.dictionary.DictEntry
 import com.jorge.koreandiary.dictionary.KoreanDictionary
+import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.SentenceAnalyzer
 import com.jorge.koreandiary.dictionary.SentenceLemmas
 import com.jorge.koreandiary.dictionary.PeruSpanish
+import com.jorge.koreandiary.pronunciation.SoundAlike
 import com.jorge.koreandiary.progress.LevelCoverage
 import com.jorge.koreandiary.progress.LevelEstimate
 import com.jorge.koreandiary.review.Cloze
@@ -648,6 +650,25 @@ class StudyRepository(
         val level = std?.let { "${it.level}급" } ?: "desconocido"
         return WordDraftHint(base, type, meaning, level)
     }
+
+    /** Verifica si [raw] existe como forma base real en el estándar o en el 한국어기초사전. */
+    suspend fun checkWord(raw: String, soundAlike: SoundAlike? = null): LexicalIntegrity.WordCheck =
+        withContext(Dispatchers.Default) {
+            LexicalIntegrity.checkWord(raw, dictionary, catalog, soundAlike)
+        }
+
+    /** Verifica si [raw] coincide con el catálogo estándar o con el 한국어기초사전. */
+    suspend fun checkGrammar(raw: String): LexicalIntegrity.GrammarCheck =
+        withContext(Dispatchers.Default) {
+            LexicalIntegrity.checkGrammar(raw, dictionary, catalog)
+        }
+
+    /** IDs de tus palabras que no aparecen ni en el estándar ni en el 한국어기초사전 (para auditar Estudio). */
+    suspend fun unverifiedWordIds(list: List<Word>): Set<Long> =
+        withContext(Dispatchers.Default) {
+            if (dictionary == null) return@withContext emptySet()
+            list.filter { !LexicalIntegrity.isKnownWord(it.baseForm, dictionary, catalog) }.map { it.id }.toSet()
+        }
 
     /** Agrega una palabra manualmente desde Estudio (autocompleta nivel/significado si faltan). */
     suspend fun addManualWord(baseForm: String, type: String, meaning: String?, level: String?): WordSaveResult {

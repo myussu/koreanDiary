@@ -29,6 +29,7 @@ import com.jorge.koreandiary.data.ExplanationStore
 import com.jorge.koreandiary.data.ItemSource
 import com.jorge.koreandiary.data.db.GrammarPoint
 import com.jorge.koreandiary.dictionary.DictionaryLookup
+import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
 import com.jorge.koreandiary.dictionary.WordLookupResult
 import com.jorge.koreandiary.settings.ExplainChoice
@@ -146,6 +147,8 @@ data class AnkiState(
     val missingTypes: List<String> = emptyList(),
     /** Agregando una palabra a mano: en qué va. */
     val adding: String? = null,
+    /** Palabra escrita a mano que no aparece en el diccionario: pide confirmación antes de llamar a la IA o sumarla. */
+    val manualWarning: LexicalIntegrity.WordCheck? = null,
 ) {
     /** Marcadas y que todavía no están en Anki. */
     val toSend: Int get() = selected.count { it !in inAnki }
@@ -916,7 +919,9 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                     WorkbookCards.sentences(hints, st.review, session.focus, c.dictionary, analyzer, source, month)
             }
             val permitted = miner.droid.permitted()
-            val inAnki = session.ankiSent + miner.alreadyInAnki(words.map { it.card }, sentences.map { it.card })
+            val syncedCards = c.anki.status.value?.cards.orEmpty()
+            val alreadyFromSnapshot = words.filter { it.card.word.trim() in syncedCards }.map { WorkbookCards.key(it.card) }
+            val inAnki = session.ankiSent + alreadyFromSnapshot + miner.alreadyInAnki(words.map { it.card }, sentences.map { it.card })
             val keys = words.map { WorkbookCards.key(it.card) } + sentences.map { WorkbookCards.key(it.card) }
             val preselected = words.filter { it.preselected }.map { WorkbookCards.key(it.card) } +
                 sentences.filter { it.preselected }.map { WorkbookCards.key(it.card) }
@@ -945,16 +950,17 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
     /**
      * Una palabra que la página no trajo (los verbos y adjetivos de un recuadro, como 강하다): se busca en el
      * diccionario y en las oraciones de la página, y el significado en inglés se le pide a la IA de las
-     * explicaciones (sin ella, va sin él). Queda en la sesión y entra marcada.
+     * explicaciones (sin ella, va sin él). Si no aparece en el diccionario ni en el estándar, frena y pide
+     * confirmación ([allowUnverified]) antes de llamar a la IA o sumarla a las tarjetas.
      */
-    fun addManualWord(text: String) {
+    fun addManualWord(text: String, allowUnverified: Boolean = false) {
         val st = _state.value
         val hints = st.hints ?: return
         if (st.session == null || st.anki.adding != null) return
         val typed = text.trim()
         if (typed.isEmpty()) return
         viewModelScope.launch {
-            _state.update { it.copy(anki = it.anki.copy(adding = "Buscando «$typed»…"), message = null) }
+            _state.update { it.copy(anki = it.anki.copy(adding = "Buscando «$typed»…", manualWarning = null), message = null) }
             val settings = c.settings.state.value
             val analyzer = c.kiwi.analyzer()
             val proposal = withContext(Dispatchers.Default) {
@@ -976,15 +982,24 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 }
                 return@launch
             }
+            if (!proposal.verified && !allowUnverified) {
+                val check = withContext(Dispatchers.Default) {
+                    LexicalIntegrity.checkWord(form, c.dictionary, c.catalog, c.soundAlike)
+                }
+                _state.update { it.copy(anki = it.anki.copy(adding = null, manualWarning = check)) }
+                return@launch
+            }
             _state.update { it.copy(anki = it.anki.copy(adding = "Buscando el significado de «$form» en inglés…")) }
             val (english, note) = englishMeaning(form, proposal.card.sentence)
             val current = _state.value.session ?: return@launch
             val updated = current.copy(ankiManual = (current.ankiManual + ManualWord(form, english)).distinctBy { it.form })
             saveSession(updated)
-            _state.update { it.copy(session = updated, anki = it.anki.copy(adding = null), message = note) }
+            _state.update { it.copy(session = updated, anki = it.anki.copy(adding = null, manualWarning = null), message = note) }
             refreshAnki()
         }
     }
+
+    fun dismissManualWarning() = _state.update { it.copy(anki = it.anki.copy(manualWarning = null)) }
 
     /** El significado en inglés para la tarjeta (como las de Maru), y qué decir si no se pudo. */
     private suspend fun englishMeaning(word: String, sentence: String): Pair<String, String?> {

@@ -67,6 +67,7 @@ import com.jorge.koreandiary.data.db.MemoryState
 import com.jorge.koreandiary.data.db.PendingWord
 import com.jorge.koreandiary.data.db.Word
 import com.jorge.koreandiary.data.standard.StdWord
+import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
 import com.jorge.koreandiary.progress.LevelCoverage
 import com.jorge.koreandiary.progress.LevelEstimate
@@ -146,6 +147,7 @@ fun StudyScreen(
     var ankiFilter by rememberSaveable { mutableStateOf(WordAnkiFilter.ALL) }
     var wordDiaryFilter by rememberSaveable { mutableStateOf(DiaryFilter.ALL) }
     var wordTypeFilter by rememberSaveable { mutableStateOf("") }
+    var onlyUnverified by rememberSaveable { mutableStateOf(false) }
     var wordSort by rememberSaveable { mutableStateOf(WordSort.ALPHA) }
 
     // Filtros y orden de Gramática
@@ -209,6 +211,9 @@ fun StudyScreen(
     val report by produceState<LevelReport?>(null, words, grammar, states, settings.standardLevel) {
         value = container.study.levelReport(maxLevel = settings.standardLevel + 1)
     }
+    val unverifiedWordIds by produceState(emptySet<Long>(), words) {
+        value = container.study.unverifiedWordIds(words)
+    }
     val vocabTest = remember(settings.vocabTest) { VocabTest.decode(settings.vocabTest) }
     var testing by rememberSaveable { mutableStateOf(false) }
 
@@ -216,7 +221,7 @@ fun StudyScreen(
     val hasAnkiSnapshot = ankiSnapshot != null
     val q = query.trim().lowercase()
 
-    val shownWords = remember(words, q, ankiFilter, wordDiaryFilter, wordTypeFilter, wordSort, ankiCards, stateMap, now) {
+    val shownWords = remember(words, q, ankiFilter, wordDiaryFilter, wordTypeFilter, onlyUnverified, unverifiedWordIds, wordSort, ankiCards, stateMap, now) {
         words.filter { w ->
             val matchesQ = q.isEmpty() || w.baseForm.contains(q) || w.meaning?.lowercase()?.contains(q) == true
             val info = ankiCards[w.baseForm]
@@ -232,7 +237,8 @@ fun StudyScreen(
             }
             val matchesDiary = matchesDiaryFilter(mem, wordDiaryFilter)
             val matchesType = wordTypeFilter.isEmpty() || w.type == wordTypeFilter
-            matchesQ && matchesAnki && matchesDiary && matchesType
+            val matchesVerified = !onlyUnverified || w.id in unverifiedWordIds
+            matchesQ && matchesAnki && matchesDiary && matchesType && matchesVerified
         }.let { list ->
             when (wordSort) {
                 WordSort.ALPHA -> list.sortedBy { it.baseForm }
@@ -362,6 +368,7 @@ fun StudyScreen(
                         ankiFilter = filter
                         wordDiaryFilter = DiaryFilter.ALL
                         wordTypeFilter = ""
+                        onlyUnverified = false
                         query = ""
                         openCode = null
                         tab = StudyTab.WORDS
@@ -372,6 +379,7 @@ fun StudyScreen(
                             ankiFilter = WordAnkiFilter.ALL
                             wordDiaryFilter = DiaryFilter.ALL
                             wordTypeFilter = ""
+                            onlyUnverified = false
                             tab = StudyTab.WORDS
                         } else {
                             grammarLevelFilter = ""
@@ -399,6 +407,9 @@ fun StudyScreen(
                     onDiaryFilter = { wordDiaryFilter = it },
                     typeFilter = wordTypeFilter,
                     onTypeFilter = { wordTypeFilter = it },
+                    onlyUnverified = onlyUnverified,
+                    onOnlyUnverified = { onlyUnverified = it },
+                    unverifiedWordIds = unverifiedWordIds,
                     sort = wordSort,
                     onSort = { wordSort = it },
                     hasAnkiSnapshot = hasAnkiSnapshot,
@@ -415,6 +426,7 @@ fun StudyScreen(
                         ankiFilter = WordAnkiFilter.ALL
                         wordDiaryFilter = DiaryFilter.ALL
                         wordTypeFilter = ""
+                        onlyUnverified = false
                     },
                 )
 
@@ -633,6 +645,9 @@ private fun ColumnScope.WordsTab(
     onDiaryFilter: (DiaryFilter) -> Unit,
     typeFilter: String,
     onTypeFilter: (String) -> Unit,
+    onlyUnverified: Boolean,
+    onOnlyUnverified: (Boolean) -> Unit,
+    unverifiedWordIds: Set<Long>,
     sort: WordSort,
     onSort: (WordSort) -> Unit,
     hasAnkiSnapshot: Boolean,
@@ -646,7 +661,7 @@ private fun ColumnScope.WordsTab(
     onEdit: (Word) -> Unit,
     onClearFilters: () -> Unit,
 ) {
-    val filtered = query.isNotBlank() || ankiFilter != WordAnkiFilter.ALL || diaryFilter != DiaryFilter.ALL || typeFilter.isNotEmpty()
+    val filtered = query.isNotBlank() || ankiFilter != WordAnkiFilter.ALL || diaryFilter != DiaryFilter.ALL || typeFilter.isNotEmpty() || onlyUnverified
     val selectedWord = remember(open, shownWords) {
         if (open?.type == ItemType.WORD) shownWords.firstOrNull { it.id == open.id } else null
     }
@@ -660,6 +675,13 @@ private fun ColumnScope.WordsTab(
     )
 
     ScrollRow(Modifier.padding(bottom = 4.dp)) {
+        // Auditoría rápida: palabras en tu lista que no aparecen en el diccionario ni en el estándar.
+        if (unverifiedWordIds.isNotEmpty() || onlyUnverified) {
+            AppToggle(
+                "Sin diccionario (${unverifiedWordIds.size})",
+                onlyUnverified,
+            ) { onOnlyUnverified(!onlyUnverified) }
+        }
         // Filtro Anki
         WordAnkiFilter.entries.forEach { f ->
             if (!hasAnkiSnapshot && f != WordAnkiFilter.ALL) return@forEach
@@ -707,6 +729,7 @@ private fun ColumnScope.WordsTab(
                 val isOpen = open == ref
                 val info = ankiCards[w.baseForm]
                 val mem = stateMap[ItemType.WORD to w.id]
+                val verified = w.id !in unverifiedWordIds
                 ItemRow(
                     title = w.baseForm,
                     subtitle = listOfNotNull(
@@ -720,12 +743,18 @@ private fun ColumnScope.WordsTab(
                     now = now,
                     selected = wide && isOpen,
                     expanded = !wide && isOpen,
-                    badge = { AnkiBadge(info, hasAnkiSnapshot) },
+                    badge = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (!verified) UnverifiedBadge()
+                            AnkiBadge(info, hasAnkiSnapshot)
+                        }
+                    },
                     onClick = { onSelect(if (isOpen && !wide) null else ref.code) },
                 ) {
                     WordDetailPane(
                         container = container,
                         word = w,
+                        verified = verified,
                         memory = mem,
                         ankiInfo = info,
                         hasAnkiSnapshot = hasAnkiSnapshot,
@@ -752,6 +781,7 @@ private fun ColumnScope.WordsTab(
                         WordDetailPane(
                             container = container,
                             word = selectedWord,
+                            verified = selectedWord.id !in unverifiedWordIds,
                             memory = stateMap[ItemType.WORD to selectedWord.id],
                             ankiInfo = ankiCards[selectedWord.baseForm],
                             hasAnkiSnapshot = hasAnkiSnapshot,
@@ -944,6 +974,7 @@ private fun GrammarListItem(
 private fun WordDetailPane(
     container: AppContainer,
     word: Word,
+    verified: Boolean,
     memory: MemoryState?,
     ankiInfo: AnkiCardInfo?,
     hasAnkiSnapshot: Boolean,
@@ -960,14 +991,30 @@ private fun WordDetailPane(
     val usage by produceState<ItemUsage?>(null, ref) { value = container.study.itemUsage(ref, word.baseForm) }
     var sendingAnki by remember(word.id) { mutableStateOf(false) }
     var ankiMessage by remember(word.id) { mutableStateOf<String?>(null) }
+    var unverifiedAnkiCheck by remember(word.id) { mutableStateOf<LexicalIntegrity.WordCheck?>(null) }
     var confirmingRemove by remember(word.id) { mutableStateOf(false) }
     var removing by remember(word.id) { mutableStateOf(false) }
+
+    fun sendNow() {
+        sendingAnki = true
+        ankiMessage = null
+        unverifiedAnkiCheck = null
+        scope.launch {
+            try {
+                val res = container.anki.sendWord(word, targetDeck, usage?.sentences?.firstOrNull())
+                ankiMessage = res.message
+            } finally {
+                sendingAnki = false
+            }
+        }
+    }
 
     Column(Modifier.padding(top = 6.dp, start = if (showHeader) 0.dp else 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (showHeader) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(word.baseForm, style = MaterialTheme.typography.headlineSmall)
                 SpeakButton(word.baseForm, voice)
+                if (!verified) UnverifiedBadge()
                 AnkiBadge(ankiInfo, hasAnkiSnapshot)
             }
             val meta = listOfNotNull(
@@ -978,6 +1025,14 @@ private fun WordDetailPane(
                 sourceLabel(word.source),
             ).joinToString(" · ")
             if (meta.isNotBlank()) Text(meta, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+        }
+
+        if (!verified) {
+            Text(
+                "No aparece en el diccionario 한국어기초사전 ni en el estándar. Verifica que esté bien escrita antes de estudiarla o mandarla a Anki.",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.error,
+            )
         }
 
         MemorySummaryLine(memory, now)
@@ -997,14 +1052,11 @@ private fun WordDetailPane(
                     enabled = !sendingAnki,
                     modifier = Modifier.testTag("palabra_mandar_anki"),
                     onClick = {
-                        sendingAnki = true
-                        ankiMessage = null
-                        scope.launch {
-                            try {
-                                val res = container.anki.sendWord(word, targetDeck, usage?.sentences?.firstOrNull())
-                                ankiMessage = res.message
-                            } finally {
-                                sendingAnki = false
+                        if (verified) {
+                            sendNow()
+                        } else {
+                            scope.launch {
+                                unverifiedAnkiCheck = container.study.checkWord(word.baseForm, container.soundAlike)
                             }
                         }
                     },
@@ -1012,6 +1064,27 @@ private fun WordDetailPane(
             }
             AppTextButton(onClick = onEdit, modifier = Modifier.testTag("palabra_corregir")) { Text("Editar") }
             AppTextButton(onClick = { confirmingRemove = true }, modifier = Modifier.testTag("palabra_quitar")) { Text("Quitar de mi lista") }
+        }
+
+        unverifiedAnkiCheck?.let { check ->
+            Column(
+                Modifier.fillMaxWidth().border(1.dp, scheme.error).padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val hint = (check.baseFormSuggestions + check.soundSuggestions.map { it.entry.form }).distinct()
+                Text(
+                    "«${word.baseForm}» no aparece en el diccionario 한국어기초사전. " +
+                        if (hint.isNotEmpty()) "¿Quisiste decir ${hint.joinToString(" o ") { "«$it»" }}? Conviene corregirla con «Editar» antes de mandarla a Anki."
+                        else "Verifica que esté bien escrita antes de crear la tarjeta en Anki.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.error,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    AppButton(onClick = { unverifiedAnkiCheck = null; onEdit() }) { Text("Editar") }
+                    AppOutlinedButton(enabled = !sendingAnki, onClick = ::sendNow) { Text("Mandar de todos modos") }
+                    AppTextButton(onClick = { unverifiedAnkiCheck = null }) { Text("Cancelar") }
+                }
+            }
         }
 
         ankiMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.secondary) }
@@ -1238,12 +1311,27 @@ private fun ItemUsageSection(usage: ItemUsage?) {
 // ---------------------------------------------------------------- Por revisar
 
 @Composable
+private fun UnverifiedBadge() {
+    val scheme = MaterialTheme.colorScheme
+    Text(
+        "No en dicc.",
+        style = MaterialTheme.typography.labelSmall,
+        color = scheme.error,
+        modifier = Modifier
+            .border(1.dp, scheme.error.copy(alpha = 0.6f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+}
+
+@Composable
 private fun PendingTab(container: AppContainer, pending: List<PendingWord>) {
-    val alike by produceState(emptyMap<Long, SoundAlike.Suggestion>(), pending) {
+    val scheme = MaterialTheme.colorScheme
+    var confirmingRawId by remember { mutableStateOf<Long?>(null) }
+    val checks by produceState(emptyMap<Long, LexicalIntegrity.WordCheck>(), pending) {
         value = withContext(Dispatchers.Default) {
-            pending.mapNotNull { p ->
-                runCatching { container.soundAlike.suggestions(p.baseForm, max = 1).firstOrNull() }.getOrNull()?.let { p.id to it }
-            }.toMap()
+            pending.associate { p ->
+                p.id to LexicalIntegrity.checkWord(p.baseForm, container.dictionary, container.catalog, container.soundAlike, maxSuggestions = 1)
+            }
         }
     }
     LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -1251,32 +1339,99 @@ private fun PendingTab(container: AppContainer, pending: List<PendingWord>) {
             item { EmptyNote("Nada por revisar: aquí caen las palabras que la app no reconoció y las que preguntaste al escuchar.") }
         }
         items(pending, key = { "p${it.id}" }) { p ->
+            val check = checks[p.id]
+            val verified = check?.verified == true
+            val sound = check?.soundSuggestions?.firstOrNull()
+            val baseSuggestion = check?.baseFormSuggestions?.firstOrNull()
+            val hasSuggestion = sound != null || baseSuggestion != null
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(p.baseForm, style = MaterialTheme.typography.titleMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(p.baseForm, style = MaterialTheme.typography.titleMedium)
+                        if (check != null && !verified) UnverifiedBadge()
+                    }
                     Text(listOfNotNull(p.type, p.meaning).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                 }
-                AppTextButton(onClick = { container.appScope.launch { container.study.rejectPendingWord(p) } }) { Text("Descartar") }
-                AppButton(onClick = { container.appScope.launch { container.study.approvePendingWord(p, System.currentTimeMillis()) } }) { Text("Agregar") }
+                AppTextButton(onClick = {
+                    if (confirmingRawId == p.id) confirmingRawId = null
+                    container.appScope.launch { container.study.rejectPendingWord(p) }
+                }) { Text("Descartar") }
+                val onApproveRaw: () -> Unit = {
+                    if (verified) {
+                        container.appScope.launch { container.study.approvePendingWord(p, System.currentTimeMillis()) }
+                    } else {
+                        confirmingRawId = p.id
+                    }
+                }
+                if (hasSuggestion) {
+                    AppTextButton(onClick = onApproveRaw) { Text("Agregar") }
+                } else if (verified) {
+                    AppButton(onClick = onApproveRaw) { Text("Agregar") }
+                } else {
+                    AppOutlinedButton(onClick = onApproveRaw) { Text("Agregar") }
+                }
             }
-            alike[p.id]?.let { s ->
-                val form = s.entry.form
+            if (baseSuggestion != null) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        (if (s.same) "Suena igual que «$form»" else "Suena casi como «$form»") + ": ¿quisiste escribir esa?",
+                        "Forma base en el diccionario: «$baseSuggestion».",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = scheme.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AppButton(
+                        onClick = {
+                            confirmingRawId = null
+                            container.appScope.launch {
+                                val dict = withContext(Dispatchers.Default) { container.dictionary.entries(baseSuggestion).firstOrNull { !it.grammar } }
+                                val meaning = p.meaning ?: withContext(Dispatchers.Default) { SentenceBreakdown.gloss(container.dictionary, baseSuggestion) }
+                                container.study.approvePendingWord(
+                                    p.copy(baseForm = baseSuggestion, type = dict?.wordType ?: p.type, meaning = meaning),
+                                    System.currentTimeMillis(),
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag("revisar_usar"),
+                    ) { Text("Usar «$baseSuggestion»") }
+                }
+            } else if (sound != null) {
+                val form = sound.entry.form
+                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        (if (sound.same) "Suena igual que «$form»" else "Suena casi como «$form»") + ": ¿quisiste escribir esa?",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.primary,
                         modifier = Modifier.weight(1f).testTag("revisar_suena"),
                     )
-                    AppOutlinedButton(
+                    AppButton(
                         onClick = {
+                            confirmingRawId = null
                             container.appScope.launch {
                                 val meaning = p.meaning ?: withContext(Dispatchers.Default) { SentenceBreakdown.gloss(container.dictionary, form) }
-                                container.study.approvePendingWord(p.copy(baseForm = form, type = s.entry.wordType, meaning = meaning), System.currentTimeMillis())
+                                container.study.approvePendingWord(p.copy(baseForm = form, type = sound.entry.wordType, meaning = meaning), System.currentTimeMillis())
                             }
                         },
                         modifier = Modifier.testTag("revisar_usar"),
                     ) { Text("Usar «$form»") }
+                }
+            }
+            if (confirmingRawId == p.id) {
+                Column(
+                    Modifier.fillMaxWidth().padding(bottom = 8.dp).border(1.dp, scheme.error).padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        "«${p.baseForm}» no aparece en el diccionario 한국어기초사전 ni en el estándar. ¿Seguro que está bien escrita y quieres agregarla así?",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.error,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AppOutlinedButton(onClick = {
+                            confirmingRawId = null
+                            container.appScope.launch { container.study.approvePendingWord(p, System.currentTimeMillis()) }
+                        }) { Text("Agregar igual") }
+                        AppTextButton(onClick = { confirmingRawId = null }) { Text("Cancelar") }
+                    }
                 }
             }
             HorizontalDivider()

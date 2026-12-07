@@ -81,6 +81,7 @@ import com.jorge.koreandiary.ui.AppOutlinedButton
 import com.jorge.koreandiary.ui.AppTag
 import com.jorge.koreandiary.ui.AppTextButton
 import com.jorge.koreandiary.ui.AppToggle
+import com.jorge.koreandiary.ui.CorrectionIntegrityNote
 import com.jorge.koreandiary.ui.DrillCard
 import com.jorge.koreandiary.workbook.WorkbookPractice
 import com.jorge.koreandiary.workbook.WorkbookStore
@@ -342,6 +343,7 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
             )
             hints.exercises.forEach { ex ->
                 ExerciseCard(
+                    container,
                     ex,
                     reviewByNumber[ex.number],
                     state.knownGrammar,
@@ -415,7 +417,7 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                 }
                 // Respuestas que la IA no pudo asociar a un ejercicio de las pistas.
                 state.review?.items?.filter { it.number !in hints.exercises.map { e -> e.number } }?.forEach { item ->
-                    Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { ReviewBlock(item, onWord = vm::lookupWord) } }
+                    Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { ReviewBlock(container, item, onWord = vm::lookupWord) } }
                 }
 
                 // Practicar las correcciones en voz alta, como en la conversación.
@@ -453,6 +455,7 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                     enabled = state.busy == null,
                     onToggle = vm::toggleAnki,
                     onAddWord = vm::addManualWord,
+                    onDismissManualWarning = vm::dismissManualWarning,
                     onRereadHints = { vm.request(WorkbookStage.HINTS) },
                     onRereview = { vm.request(WorkbookStage.REVIEW) },
                     onPermission = { ankiPermission.launch(AnkiDroid.PERMISSION) },
@@ -779,6 +782,7 @@ private fun LessonPicker(
 
 @Composable
 private fun ExerciseCard(
+    container: AppContainer,
     ex: WorkbookExercise,
     review: WorkbookReviewItem?,
     known: Set<String>,
@@ -808,15 +812,18 @@ private fun ExerciseCard(
             }
             if (ex.answer.isNotBlank()) {
                 AppTextButton(onClick = { showAnswer = !showAnswer }) { Text(if (showAnswer) "Ocultar respuesta" else "Ver respuesta") }
-                if (showAnswer) TappableKorean(ex.answer, onWord = { onWord(it, ex.answer) }, fontSize = 17.sp, color = scheme.tertiary)
+                if (showAnswer) {
+                    TappableKorean(ex.answer, onWord = { onWord(it, ex.answer) }, fontSize = 17.sp, color = scheme.tertiary)
+                    CorrectionIntegrityNote(ex.answer, container, onInspectWord = onWord)
+                }
             }
-            review?.let { ReviewBlock(it, onWord) }
+            review?.let { ReviewBlock(container, it, onWord) }
         }
     }
 }
 
 @Composable
-private fun ReviewBlock(item: WorkbookReviewItem, onWord: (String, String) -> Unit) {
+private fun ReviewBlock(container: AppContainer, item: WorkbookReviewItem, onWord: (String, String) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val (label, color) = when (item.status) {
         ReviewStatus.OK -> "✓ Bien" to scheme.tertiary
@@ -829,8 +836,14 @@ private fun ReviewBlock(item: WorkbookReviewItem, onWord: (String, String) -> Un
     ) {
         Text("TU RESPUESTA ${item.number} · $label", style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.Medium)
         if (item.written.isNotBlank()) TappableKorean(item.written, onWord = { onWord(it, item.written) }, fontSize = 17.sp)
-        item.corrected?.let { c -> TappableKorean("→ $c", onWord = { onWord(it, c) }, fontSize = 17.sp, color = scheme.tertiary, fontWeight = FontWeight.SemiBold) }
-        item.natural?.let { n -> TappableKorean("Natural: $n", onWord = { onWord(it, n) }, fontSize = 16.sp, color = scheme.secondary) }
+        item.corrected?.let { c ->
+            TappableKorean("→ $c", onWord = { onWord(it, c) }, fontSize = 17.sp, color = scheme.tertiary, fontWeight = FontWeight.SemiBold)
+            CorrectionIntegrityNote(c, container, onInspectWord = onWord)
+        }
+        item.natural?.let { n ->
+            TappableKorean("Natural: $n", onWord = { onWord(it, n) }, fontSize = 16.sp, color = scheme.secondary)
+            CorrectionIntegrityNote(n, container, onInspectWord = onWord)
+        }
         if (item.explanation.isNotBlank()) Text(item.explanation, style = MaterialTheme.typography.bodySmall)
     }
 }

@@ -6,6 +6,7 @@ import com.jorge.koreandiary.ai.ReviewStatus
 import com.jorge.koreandiary.data.standard.StandardCatalog
 import com.jorge.koreandiary.dictionary.GrammarMatch
 import com.jorge.koreandiary.dictionary.KoreanDictionary
+import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.SentenceAnalyzer
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
 import com.jorge.koreandiary.review.ClozeKind
@@ -22,8 +23,8 @@ enum class SentenceOrigin(val label: String) {
     HINT("Ejemplo de pista"),
 }
 
-/** Una palabra propuesta para Anki. */
-data class WordProposal(val card: WordCard, val preselected: Boolean)
+/** Una palabra propuesta para Anki. [verified]: existe en el estándar o en el 한국어기초사전. */
+data class WordProposal(val card: WordCard, val preselected: Boolean, val verified: Boolean = true)
 
 /** Una oración propuesta para Anki. */
 data class SentenceProposal(val card: SentenceCard, val origin: SentenceOrigin, val preselected: Boolean)
@@ -65,7 +66,7 @@ object WorkbookCards {
         return WordCard(
             word = base,
             surface = if (cleanSentence.isEmpty()) base else surfaceIn(cleanSentence, base, verb, dictionary, analyzer),
-            meaningEn = gloss,
+            meaningEn = "",
             meaningEs = gloss,
             pronunciation = entry?.let { e -> runCatching { dictionary.detail(e)?.pronunciation }.getOrNull() }.orEmpty(),
             pos = pos.orEmpty(),
@@ -99,9 +100,12 @@ object WorkbookCards {
             sentencesOf(extra?.sentence.orEmpty(), extra?.sentenceEnglish.orEmpty()),
             form, verb, dictionary, analyzer, allowSingleFallback = true,
         ) ?: ("" to "")
+        val verified = LexicalIntegrity.isKnownWord(form, dictionary, catalog)
         WordProposal(
             wordCard(form, v.kind, v.meaning, extra?.english.orEmpty(), sentence, translation, dictionary, catalog, analyzer, source, month),
-            preselected = true,
+            // Si la lectura de la página no aparece en el diccionario ni en el estándar, no entra premarcada para Anki.
+            preselected = verified,
+            verified = verified,
         )
     }
 
@@ -134,7 +138,12 @@ object WorkbookCards {
         val (sentence, translation) = firstMentioning(
             pageSentences(hints, review), form, verb, dictionary, analyzer, allowSingleFallback = false,
         ) ?: ("" to "")
-        return WordProposal(wordCard(form, null, null, english, sentence, translation, dictionary, catalog, analyzer, source, month), preselected = true)
+        val verified = LexicalIntegrity.isKnownWord(form, dictionary, catalog)
+        return WordProposal(
+            wordCard(form, null, null, english, sentence, translation, dictionary, catalog, analyzer, source, month),
+            preselected = true,
+            verified = verified,
+        )
     }
 
     /** Las oraciones de la página, cada una con su traducción: tus respuestas, las modelo, los ejemplos y las de las palabras. */

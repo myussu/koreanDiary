@@ -33,6 +33,7 @@ import com.jorge.koreandiary.data.WordDraftHint
 import com.jorge.koreandiary.data.WordSaveResult
 import com.jorge.koreandiary.data.db.GrammarPoint
 import com.jorge.koreandiary.data.db.Word
+import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -61,19 +62,23 @@ internal fun AddOrEditWordDialog(
     var meaning by rememberSaveable(initial?.id) { mutableStateOf(initial?.meaning.orEmpty()) }
     var level by rememberSaveable(initial?.id) { mutableStateOf(initial?.level?.takeUnless { it == "desconocido" }.orEmpty()) }
     var hint by remember { mutableStateOf<WordDraftHint?>(null) }
+    var wordCheck by remember { mutableStateOf<LexicalIntegrity.WordCheck?>(null) }
+    var confirmUnverified by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
 
-    // Al escribir coreano al agregar una palabra, ofrece autocompletar desde el diccionario integrado.
+    // Al escribir coreano verifica contra el diccionario integrado y ofrece autocompletar o sugerencias.
     LaunchedEffect(baseForm, initial?.id) {
-        if (initial != null) return@LaunchedEffect
+        confirmUnverified = false
         val q = baseForm.trim()
-        if (q.isEmpty() || !q.any { it in '가'..'힣' }) {
+        if (q.isEmpty() || q.any { it.isWhitespace() } || !q.any { it in '가'..'힣' }) {
             hint = null
+            wordCheck = null
             return@LaunchedEffect
         }
         delay(220)
-        hint = container.study.lookupWordDraft(q)
+        hint = if (initial == null || q != initial.baseForm) container.study.lookupWordDraft(q) else null
+        wordCheck = container.study.checkWord(q, container.soundAlike)
     }
 
     AlertDialog(
@@ -86,7 +91,7 @@ internal fun AddOrEditWordDialog(
             ) {
                 OutlinedTextField(
                     value = baseForm,
-                    onValueChange = { baseForm = it; error = null },
+                    onValueChange = { baseForm = it; error = null; confirmUnverified = false },
                     label = { Text("Palabra en coreano (forma base)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("editor_palabra_forma"),
@@ -111,6 +116,53 @@ internal fun AddOrEditWordDialog(
                         )
                         h.meaning?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                         Text("Toca para rellenar los campos", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                    }
+                }
+                wordCheck?.takeIf { !it.verified && it.form == baseForm.trim() }?.let { check ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, scheme.error)
+                            .padding(8.dp)
+                            .testTag("editor_palabra_aviso"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val headline = when {
+                            check.baseFormSuggestions.isNotEmpty() ->
+                                "«${check.form}» parece una forma conjugada o con partícula. Conviene guardar la forma base:"
+                            check.soundSuggestions.isNotEmpty() ->
+                                "«${check.form}» no aparece en el diccionario 한국어기초사전 ni en el estándar. ¿Quisiste escribir otra palabra?"
+                            else ->
+                                "«${check.form}» no aparece en el diccionario 한국어기초사전 ni en el estándar. Verifica la escritura antes de guardarla."
+                        }
+                        Text(headline, style = MaterialTheme.typography.bodySmall, color = scheme.error)
+                        if (check.baseFormSuggestions.isNotEmpty()) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                check.baseFormSuggestions.forEach { base ->
+                                    AppButton(onClick = { baseForm = base; error = null; confirmUnverified = false }) {
+                                        Text("Usar «$base»")
+                                    }
+                                }
+                            }
+                        } else if (check.soundSuggestions.isNotEmpty()) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                check.soundSuggestions.forEach { s ->
+                                    AppButton(onClick = {
+                                        baseForm = s.entry.form
+                                        type = s.entry.wordType
+                                        error = null
+                                        confirmUnverified = false
+                                    }) { Text("Usar «${s.entry.form}»") }
+                                }
+                            }
+                        }
+                        if (confirmUnverified) {
+                            Text(
+                                "Si es un término propio o de ficción y estás seguro de cómo se escribe, pulsa «Guardar de todos modos».",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 Text("Tipo", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
@@ -142,9 +194,23 @@ internal fun AddOrEditWordDialog(
                 modifier = Modifier.testTag("editor_palabra_guardar"),
                 onClick = {
                     if (saving) return@AppButton
+                    val clean = baseForm.trim()
+                    if (clean.isEmpty() || clean.any { it.isWhitespace() } || !clean.any { it in '가'..'힣' }) {
+                        error = "Escribe la palabra en coreano, sin espacios."
+                        return@AppButton
+                    }
                     saving = true
                     scope.launch {
                         try {
+                            val formChanged = initial == null || clean != initial.baseForm
+                            if (formChanged && !confirmUnverified) {
+                                val check = container.study.checkWord(clean, container.soundAlike)
+                                if (!check.verified) {
+                                    wordCheck = check
+                                    confirmUnverified = true
+                                    return@launch
+                                }
+                            }
                             val result = container.appScope.async {
                                 if (initial == null) {
                                     container.study.addManualWord(baseForm, type, meaning, level)
@@ -154,7 +220,7 @@ internal fun AddOrEditWordDialog(
                             }.await()
                             when (result) {
                                 is WordSaveResult.Saved -> onSaved(result.word)
-                                WordSaveResult.Exists -> error = "Ya tienes «${baseForm.trim()}» en tu lista."
+                                WordSaveResult.Exists -> error = "Ya tienes «$clean» en tu lista."
                                 WordSaveResult.Invalid -> error = "Escribe la palabra en coreano, sin espacios."
                             }
                         } finally {
@@ -162,7 +228,15 @@ internal fun AddOrEditWordDialog(
                         }
                     }
                 },
-            ) { Text(if (saving) "Guardando…" else "Guardar") }
+            ) {
+                Text(
+                    when {
+                        saving -> "Guardando…"
+                        confirmUnverified -> "Guardar de todos modos"
+                        else -> "Guardar"
+                    }
+                )
+            }
         },
         dismissButton = { AppTextButton(onClick = onDismiss, enabled = !saving) { Text("Cancelar") } },
     )
@@ -185,8 +259,21 @@ internal fun AddOrEditGrammarDialog(
     var meaning by rememberSaveable(initial?.id) { mutableStateOf(initial?.meaning.orEmpty()) }
     var variants by rememberSaveable(initial?.id) { mutableStateOf(initial?.variants.orEmpty()) }
     var example by rememberSaveable(initial?.id) { mutableStateOf(initial?.example.orEmpty()) }
+    var grammarCheck by remember { mutableStateOf<LexicalIntegrity.GrammarCheck?>(null) }
+    var confirmUnverified by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pattern, initial?.id) {
+        confirmUnverified = false
+        val q = pattern.trim()
+        if (q.isEmpty() || !q.any { it in '가'..'힣' || it in 'ㄱ'..'ㆎ' }) {
+            grammarCheck = null
+            return@LaunchedEffect
+        }
+        delay(220)
+        grammarCheck = container.study.checkGrammar(q)
+    }
 
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
@@ -198,11 +285,34 @@ internal fun AddOrEditGrammarDialog(
             ) {
                 OutlinedTextField(
                     value = pattern,
-                    onValueChange = { pattern = it; error = null },
+                    onValueChange = { pattern = it; error = null; confirmUnverified = false },
                     label = { Text("Patrón (ej. V-자마자)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("editor_gramatica_patron"),
                 )
+                grammarCheck?.takeIf { !it.verified && it.pattern == pattern.trim() }?.let { check ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, scheme.error)
+                            .padding(8.dp)
+                            .testTag("editor_gramatica_aviso"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            "«${check.pattern}» no coincide con el catálogo estándar ni con el diccionario 한국어기초사전. Revisa la escritura antes de guardar.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.error,
+                        )
+                        if (confirmUnverified) {
+                            Text(
+                                "Si es una forma propia de tu libro y estás seguro de cómo se escribe, pulsa «Guardar de todos modos».",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
                         value = level,
@@ -249,9 +359,23 @@ internal fun AddOrEditGrammarDialog(
                 modifier = Modifier.testTag("editor_gramatica_guardar"),
                 onClick = {
                     if (saving) return@AppButton
+                    val clean = pattern.trim()
+                    if (clean.isEmpty() || !clean.any { it in '가'..'힣' || it in 'ㄱ'..'ㆎ' }) {
+                        error = "Escribe un patrón de gramática en coreano."
+                        return@AppButton
+                    }
                     saving = true
                     scope.launch {
                         try {
+                            val patternChanged = initial == null || clean != initial.pattern
+                            if (patternChanged && !confirmUnverified) {
+                                val check = container.study.checkGrammar(clean)
+                                if (!check.verified) {
+                                    grammarCheck = check
+                                    confirmUnverified = true
+                                    return@launch
+                                }
+                            }
                             val unit = unitText.trim().toIntOrNull()
                             val result = container.appScope.async {
                                 if (initial == null) {
@@ -262,7 +386,7 @@ internal fun AddOrEditGrammarDialog(
                             }.await()
                             when (result) {
                                 is GrammarSaveResult.Saved -> onSaved(result.point)
-                                GrammarSaveResult.Exists -> error = "Ya tienes «${pattern.trim()}» en tu lista."
+                                GrammarSaveResult.Exists -> error = "Ya tienes «$clean» en tu lista."
                                 GrammarSaveResult.Invalid -> error = "Escribe un patrón de gramática en coreano."
                             }
                         } finally {
@@ -270,7 +394,15 @@ internal fun AddOrEditGrammarDialog(
                         }
                     }
                 },
-            ) { Text(if (saving) "Guardando…" else "Guardar") }
+            ) {
+                Text(
+                    when {
+                        saving -> "Guardando…"
+                        confirmUnverified -> "Guardar de todos modos"
+                        else -> "Guardar"
+                    }
+                )
+            }
         },
         dismissButton = { AppTextButton(onClick = onDismiss, enabled = !saving) { Text("Cancelar") } },
     )

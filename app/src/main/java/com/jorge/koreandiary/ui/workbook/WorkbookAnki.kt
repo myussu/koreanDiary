@@ -3,6 +3,8 @@ package com.jorge.koreandiary.ui.workbook
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -41,6 +43,7 @@ import com.jorge.koreandiary.ui.AppTextButton
  * corregidas; las respuestas modelo y los ejemplos de las pistas, si los quieres), en el formato de Maru y con
  * audio. Se mandan a AnkiDroid, que las sube a AnkiWeb al sincronizar.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AnkiSection(
     state: AnkiState,
@@ -52,7 +55,8 @@ internal fun AnkiSection(
     staleReview: Boolean,
     enabled: Boolean,
     onToggle: (String) -> Unit,
-    onAddWord: (String) -> Unit,
+    onAddWord: (String, Boolean) -> Unit,
+    onDismissManualWarning: () -> Unit,
     onRereadHints: () -> Unit,
     onRereview: () -> Unit,
     onPermission: () -> Unit,
@@ -144,11 +148,35 @@ internal fun AnkiSection(
             )
             AppOutlinedButton(
                 onClick = {
-                    onAddWord(manual)
+                    onAddWord(manual, false)
                     manual = ""
                 },
                 enabled = !busy && state.adding == null && manual.isNotBlank(),
             ) { Text("Agregar") }
+        }
+        state.manualWarning?.let { warn ->
+            Column(
+                Modifier.fillMaxWidth().border(1.dp, scheme.error).padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    "«${warn.form}» no aparece en el diccionario 한국어기초사전 ni en el estándar. Verifica la escritura antes de crear una tarjeta en Anki.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.error,
+                )
+                val candidates = (warn.baseFormSuggestions + warn.soundSuggestions.map { it.entry.form }).distinct()
+                if (candidates.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        candidates.forEach { suggested ->
+                            AppButton(onClick = { onAddWord(suggested, false) }, enabled = !busy) { Text("Usar «$suggested»") }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AppTextButton(onClick = { onAddWord(warn.form, true) }, enabled = !busy) { Text("Agregar «${warn.form}» igual") }
+                    AppTextButton(onClick = onDismissManualWarning, enabled = !busy) { Text("Cancelar") }
+                }
+            }
         }
         state.adding?.let {
             LinearProgressIndicator(Modifier.fillMaxWidth(), color = scheme.primary, trackColor = scheme.surfaceContainerHighest)
@@ -230,6 +258,13 @@ private fun WordRow(p: WordProposal, checked: Boolean, inAnki: Boolean, enabled:
         if (card.sentence.isNotBlank()) Text(highlight(card.sentence, card.surface, scheme.primary), fontSize = 15.sp)
         if (card.sentence.isNotBlank() && card.translation.isNotBlank()) {
             Text(card.translation, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
+        if (!p.verified && !inAnki) {
+            Text(
+                "No aparece en el diccionario: verifica que esté bien escrita antes de marcarla.",
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.error,
+            )
         }
         if (inAnki) Text("ya en Anki", style = MaterialTheme.typography.labelSmall, color = scheme.secondary)
     }
