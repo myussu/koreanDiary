@@ -86,10 +86,14 @@ object GrammarMatch {
         if (tail.isEmpty() && finalReq == 0 && rest.isEmpty()) return null
         val infix = ending && f.length > 2 && f.endsWith("-")
         var conjugableTail = infix && tail.isNotEmpty()
-        // «-어지다», «-고 싶어 하다» o la partícula «이다»: el 다 es el de un verbo y va conjugado
-        // (밝혀졌다, 학생입니다). No en «-란다» o «-단다», donde 다 es parte de la terminación.
-        val beforeDa = tail.dropLast(1).lastOrNull()?.let(Hangul::parts)
-        if ((expression || !ending) && rest.isEmpty() && tail.length >= 2 && tail.endsWith("다") && beforeDa != null && beforeDa.final == 0) {
+        // «-어지다» o la partícula «이다»: el 다 es el de un verbo/cópula y va conjugado (밝혀졌다, 학생입니다).
+        // No en terminaciones como «-으려다», «-답니다», «-란다», «-단다» ni partículas como «보다» o «마다»,
+        // donde 다 es literal y no se conjuga.
+        val conjugableSingleWord = rest.isEmpty() && tail.length >= 2 && (
+            (expression && ending && CONJUGABLE_VERBAL_TAILS.any { tail.endsWith(it) }) ||
+                (!ending && (tail == "이다" || tail.endsWith("하다") || tail.endsWith("되다")))
+            )
+        if (conjugableSingleWord) {
             tail = tail.dropLast(1)
             conjugableTail = true
         }
@@ -197,6 +201,7 @@ object GrammarMatch {
         return j
     }
 
+    private val CONJUGABLE_VERBAL_TAILS = listOf("지다", "하다", "되다", "이다")
     private val DAGA = Regex("""다가(?= )""")
     private const val FINAL_SS = 20
     /** Vocales en que termina una forma en -아/-어: 가, 해, 먹어, 와, 줘, 돼, 써, 가르쳐. */

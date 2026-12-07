@@ -156,7 +156,7 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
     LaunchedEffect(vm) {
         vm.shareIntents.collect {
             runCatching { context.startActivity(it) }
-                .onFailure { vm.showMessage("No se encontró ninguna app para compartir.") }
+                .onFailure { vm.showMessage("No se encontró ninguna app para compartir.", vm.state.value.awaitingPaste ?: WorkbookStage.HINTS) }
         }
     }
 
@@ -314,10 +314,13 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                 ) { Text(label) }
             }
         }
+        val ankiShowsMessage = state.hints != null &&
+            (state.hints!!.vocab.isNotEmpty() || state.hints!!.exercises.isNotEmpty()) &&
+            state.anki.ready && state.anki.installed
         StageFeedback(
             stage = WorkbookStage.HINTS,
             state = state,
-            showGeneralMessage = state.hints.let { it == null || (it.vocab.isEmpty() && it.exercises.isEmpty()) },
+            showGeneralMessage = !ankiShowsMessage,
             vm = vm,
             onPaste = { pasteFromClipboard(WorkbookStage.HINTS) },
         )
@@ -450,6 +453,7 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                     onDismissMessage = vm::dismissMessage,
                     onToggle = vm::toggleAnki,
                     onEditSentence = vm::editAnkiSentence,
+                    onResetSentence = vm::resetAnkiSentence,
                     onAddWord = vm::addManualWord,
                     onDismissManualWarning = vm::dismissManualWarning,
                     onRereadHints = { vm.request(WorkbookStage.HINTS) },
@@ -843,6 +847,7 @@ private fun ReviewBlock(container: AppContainer, item: WorkbookReviewItem, onWor
         val full = item.fullSentence.trim()
         if (full.isNotEmpty() && WorkbookCards.normalized(full) != WorkbookCards.normalized(item.answerSentence)) {
             TappableKorean("Oración: $full", onWord = { onWord(it, full) }, fontSize = 16.sp, color = scheme.onSurfaceVariant)
+            CorrectionIntegrityNote(full, container, onInspectWord = onWord)
         }
         if (item.explanation.isNotBlank()) Text(item.explanation, style = MaterialTheme.typography.bodySmall)
     }

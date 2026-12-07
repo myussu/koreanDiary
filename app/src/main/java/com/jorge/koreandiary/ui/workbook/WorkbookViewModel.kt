@@ -914,7 +914,10 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 val page = WorkbookCards.words(hints, c.dictionary, c.catalog, analyzer, source, month)
                 // Las que agregaste a mano, después de las de la página.
                 val manual = session.ankiManual.mapNotNull { m ->
-                    WorkbookCards.manualWord(m.form, m.english, hints, st.review, c.dictionary, c.catalog, analyzer, source, month)
+                    WorkbookCards.manualWord(
+                        m.form, m.english, hints, st.review, c.dictionary, c.catalog, analyzer, source, month,
+                        edits = session.ankiSentenceEdits,
+                    )
                 }
                 (page + manual).distinctBy { WorkbookCards.key(it.card) } to
                     WorkbookCards.sentences(hints, st.review, session.focus, c.dictionary, analyzer, source, month, session.ankiSentenceEdits)
@@ -961,13 +964,14 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         val typed = text.trim()
         if (typed.isEmpty()) return
         viewModelScope.launch {
-            _state.update { it.copy(anki = it.anki.copy(adding = "Buscando «$typed»…", manualWarning = null), message = null) }
+            _state.update { it.copy(anki = it.anki.copy(adding = "Buscando «$typed»…", manualWarning = null), message = null, messageStage = null) }
             val settings = c.settings.state.value
             val analyzer = c.kiwi.analyzer()
             val proposal = withContext(Dispatchers.Default) {
                 WorkbookCards.manualWord(
                     typed, "", hints, _state.value.review, c.dictionary, c.catalog, analyzer,
                     WorkbookCards.source(settings.level, hints.unit), YearMonth.now().toString(),
+                    edits = _state.value.session?.ankiSentenceEdits.orEmpty(),
                 )
             }
             if (proposal == null) {
@@ -979,7 +983,11 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             if (_state.value.anki.words.any { WorkbookCards.key(it.card) == key }) {
                 _state.update {
                     val a = it.anki
-                    it.copy(anki = a.copy(adding = null, selected = if (key in a.inAnki) a.selected else a.selected + key), message = "«$form» ya está en la lista.")
+                    it.copy(
+                        anki = a.copy(adding = null, selected = if (key in a.inAnki) a.selected else a.selected + key),
+                        message = "«$form» ya está en la lista.",
+                        messageStage = null,
+                    )
                 }
                 return@launch
             }
@@ -995,7 +1003,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             val current = _state.value.session ?: return@launch
             val updated = current.copy(ankiManual = (current.ankiManual + ManualWord(form, english)).distinctBy { it.form })
             saveSession(updated)
-            _state.update { it.copy(session = updated, anki = it.anki.copy(adding = null, manualWarning = null), message = note) }
+            _state.update { it.copy(session = updated, anki = it.anki.copy(adding = null, manualWarning = null), message = note, messageStage = null) }
             refreshAnki()
         }
     }
@@ -1027,18 +1035,41 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         else st.copy(anki = a.copy(selected = if (key in a.selected) a.selected - key else a.selected + key))
     }
 
+    private var sentenceEditJob: Job? = null
+
     /** Edita a mano una oración propuesta antes de mandarla a Anki y la guarda en la sesión. */
     fun editAnkiSentence(rawKey: String, currentKey: String, sentence: String, translation: String) {
         val cleanSentence = sentence.trim()
-        if (cleanSentence.isEmpty()) return
+        if (cleanSentence.isEmpty() || _state.value.anki.sending != null) return
         val cleanTranslation = translation.trim()
-        val current = _state.value.session ?: return
-        val newKey = "s:" + WorkbookCards.normalized(cleanSentence)
-        val updated = current.copy(ankiSentenceEdits = current.ankiSentenceEdits + (rawKey to SentenceEdit(cleanSentence, cleanTranslation)))
-        viewModelScope.launch {
+        val previous = sentenceEditJob
+        sentenceEditJob = viewModelScope.launch {
+            previous?.join()
+            val current = _state.value.session ?: return@launch
+            if (_state.value.anki.sending != null) return@launch
+            val newKey = "s:" + WorkbookCards.normalized(cleanSentence)
+            val updated = current.copy(ankiSentenceEdits = current.ankiSentenceEdits + (rawKey to SentenceEdit(cleanSentence, cleanTranslation)))
             saveSession(updated)
             _state.update { s ->
                 val keptSelection = (s.anki.selected - currentKey) + newKey
+                s.copy(session = updated, anki = s.anki.copy(selected = keptSelection))
+            }
+            refreshAnki()
+        }
+    }
+
+    /** Quita la edición manual de una oración para volver al texto original de la página o revisión. */
+    fun resetAnkiSentence(rawKey: String, currentKey: String) {
+        if (_state.value.anki.sending != null) return
+        val previous = sentenceEditJob
+        sentenceEditJob = viewModelScope.launch {
+            previous?.join()
+            val current = _state.value.session ?: return@launch
+            if (_state.value.anki.sending != null || rawKey !in current.ankiSentenceEdits) return@launch
+            val updated = current.copy(ankiSentenceEdits = current.ankiSentenceEdits - rawKey)
+            saveSession(updated)
+            _state.update { s ->
+                val keptSelection = if (currentKey in s.anki.selected) (s.anki.selected - currentKey) + rawKey else s.anki.selected
                 s.copy(session = updated, anki = s.anki.copy(selected = keptSelection))
             }
             refreshAnki()
@@ -1051,7 +1082,10 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             refreshAnki()
         } else {
             _state.update {
-                it.copy(message = "Sin ese permiso la app no puede escribir en AnkiDroid. Si lo negaste dos veces, dalo en los ajustes de Android: Apps › esta app › Permisos.")
+                it.copy(
+                    message = "Sin ese permiso la app no puede escribir en AnkiDroid. Si lo negaste dos veces, dalo en los ajustes de Android: Apps › esta app › Permisos.",
+                    messageStage = null,
+                )
             }
         }
     }
@@ -1081,7 +1115,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         val sentences = a.sentences.map { it.card }.filter { WorkbookCards.key(it).let { k -> k in a.selected && k !in a.inAnki } }
         if (words.isEmpty() && sentences.isEmpty()) return
         viewModelScope.launch {
-            _state.update { it.copy(anki = it.anki.copy(sending = "Preparando…", missingTypes = emptyList()), message = null) }
+            _state.update { it.copy(anki = it.anki.copy(sending = "Preparando…", missingTypes = emptyList()), message = null, messageStage = null) }
             try {
                 val outcome = miner.send(words, sentences, a.wordDeck, a.sentenceDeck, createMissing) { step ->
                     _state.update { it.copy(anki = it.anki.copy(sending = step)) }
@@ -1105,6 +1139,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                                     selected = it.anki.selected - outcome.keys,
                                 ),
                                 message = outcome.message,
+                                messageStage = null,
                             )
                         }
                     }
@@ -1113,7 +1148,11 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 throw e
             } catch (e: Exception) {
                 _state.update {
-                    it.copy(anki = it.anki.copy(sending = null), message = "No se pudo mandar a AnkiDroid: ${e.message ?: e.javaClass.simpleName}")
+                    it.copy(
+                        anki = it.anki.copy(sending = null),
+                        message = "No se pudo mandar a AnkiDroid: ${e.message ?: e.javaClass.simpleName}",
+                        messageStage = null,
+                    )
                 }
             }
         }

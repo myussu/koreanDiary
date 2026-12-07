@@ -204,4 +204,26 @@ class WorkbookPracticeTest {
         assertEquals("밥을 먹으니까 기분이 좋아요.", drills[1].target)
         assertEquals("먹으니까", drills[1].fix)
     }
+
+    @Test
+    fun partialMarkedCorrectionOnlyDrillsChangedPart() {
+        val review = WorkbookReview(
+            listOf(
+                WorkbookReviewItem(
+                    number = "1",
+                    written = "① 가느라고 ② 먹느라고",
+                    status = ReviewStatus.FIX,
+                    corrected = "② 먹으니까",
+                    natural = null,
+                    explanation = "Usa -으니까 en ②.",
+                    fullSentence = "① 학교에 가느라고 바빴어요. ② 밥을 먹으니까 기분이 좋아요.",
+                ),
+            ),
+            emptyList(),
+        )
+        val drills = WorkbookPractice.drill(review)
+        assertEquals(1, drills.size)
+        assertEquals("밥을 먹으니까 기분이 좋아요.", drills[0].target)
+        assertEquals("먹으니까", drills[0].fix)
+    }
 }

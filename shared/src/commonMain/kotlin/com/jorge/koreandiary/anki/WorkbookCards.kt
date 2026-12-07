@@ -33,6 +33,7 @@ data class SentenceProposal(
     val origin: SentenceOrigin,
     val preselected: Boolean,
     val rawKey: String = WorkbookCards.key(card),
+    val edited: Boolean = false,
 )
 
 /** Edición manual de una oración antes de mandarla a Anki. */
@@ -134,6 +135,7 @@ object WorkbookCards {
         analyzer: SentenceAnalyzer?,
         source: String,
         month: String,
+        edits: Map<String, SentenceEdit> = emptyMap(),
     ): WordProposal? {
         val typed = written.trim().trim('.', ',', '!', '?')
         if (typed.isEmpty()) return null
@@ -145,7 +147,7 @@ object WorkbookCards {
         val verb = isVerb(form, null, dictionary)
         // En palabras agregadas a mano nunca adjuntar una oración ajena aunque la página solo tenga una.
         val (sentence, translation) = firstMentioning(
-            pageSentences(hints, review), form, verb, dictionary, analyzer, allowSingleFallback = false,
+            pageSentences(hints, review, edits), form, verb, dictionary, analyzer, allowSingleFallback = false,
         ) ?: ("" to "")
         val verified = LexicalIntegrity.isKnownWord(form, dictionary, catalog)
         return WordProposal(
@@ -156,11 +158,21 @@ object WorkbookCards {
     }
 
     /** Las oraciones de la página, cada una con su traducción: tus respuestas, las modelo, los ejemplos y las de las palabras. */
-    private fun pageSentences(hints: WorkbookHints, review: WorkbookReview?): List<Pair<String, String>> =
-        review?.items.orEmpty().flatMap { sentencesOf(it.finalSentence, it.translation) } +
+    private fun pageSentences(
+        hints: WorkbookHints,
+        review: WorkbookReview?,
+        edits: Map<String, SentenceEdit> = emptyMap(),
+    ): List<Pair<String, String>> =
+        (review?.items.orEmpty().flatMap { sentencesOf(it.finalSentence, it.translation) } +
             hints.exercises.flatMap { sentencesOf(it.answer, it.answerEnglish) } +
             hints.exercises.flatMap { e -> e.hints.flatMap { sentencesOf(it.example, it.english) } } +
-            hints.vocabExtras.values.flatMap { sentencesOf(it.sentence.orEmpty(), it.sentenceEnglish.orEmpty()) }
+            hints.vocabExtras.values.flatMap { sentencesOf(it.sentence.orEmpty(), it.sentenceEnglish.orEmpty()) })
+            .map { (sentence, translation) ->
+                val edit = edits["s:" + normalized(sentence)]
+                val editedSentence = edit?.sentence?.trim().orEmpty()
+                if (editedSentence.isNotEmpty()) editedSentence to edit!!.translation.trim()
+                else sentence to translation
+            }
 
     /** Cada oración de [text] con su traducción ([SentenceParts]). */
     private fun sentencesOf(text: String, translation: String): List<Pair<String, String>> {
@@ -274,6 +286,7 @@ object WorkbookCards {
                     origin = origin,
                     preselected = preselected,
                     rawKey = rawKey,
+                    edited = edit != null,
                 )
             }
         }
@@ -286,8 +299,11 @@ object WorkbookCards {
             addParts(final, item.translation, SentenceOrigin.ANSWER, preselected = true) { i, parts ->
                 // Lo que se corrigió en esta oración, como en la revisión: qué escribiste y por qué cambió.
                 val mine = SentenceParts.counterpart(written, parts, i)
-                val goodAnswer = SentenceParts.counterpart(answers, parts, i) ?: parts[i].text
-                if (item.status != ReviewStatus.OK && item.explanation.isNotBlank() && mine != null && normalized(mine) != normalized(goodAnswer)) {
+                val matchedAnswer = SentenceParts.counterpart(answers, parts, i)
+                // Si la IA numeró en "c"/"nat" solo el inciso corregido (p. ej. solo ①), los demás incisos estaban bien.
+                val omittedCorrectMark = matchedAnswer == null && parts[i].mark != null && answers.any { it.mark != null }
+                val goodAnswer = matchedAnswer ?: parts[i].text
+                if (!omittedCorrectMark && item.status != ReviewStatus.OK && item.explanation.isNotBlank() && mine != null && normalized(mine) != normalized(goodAnswer)) {
                     listOf(GrammarNote("", "Escribiste «$mine». ${item.explanation.trim()}"))
                 } else emptyList()
             }
@@ -307,28 +323,25 @@ object WorkbookCards {
     private fun matchesGrammar(sentence: String, form: String, dictionary: KoreanDictionary?): Boolean {
         val trimmed = form.trim()
         if (trimmed.isEmpty()) return false
-        val direct = runCatching {
-            GrammarMatch.find(sentence, trimmed) != null || GrammarMatch.find(sentence, trimmed, expression = true) != null
-        }.getOrDefault(false)
-        if (direct) return true
         if (dictionary != null) {
             val family = runCatching { DictionaryExplain.grammarFamily(dictionary, trimmed) }.getOrDefault(emptyList())
-            val fromDict = family.any { e ->
-                when {
-                    !e.grammar -> sentence.contains(e.form)
-                    !GrammarMatch.locatable(e.form) -> false
-                    else -> runCatching { GrammarMatch.find(sentence, e.form, expression = e.pos == "품사 없음") != null }.getOrDefault(false)
+            if (family.isNotEmpty()) {
+                return family.any { e ->
+                    when {
+                        !e.grammar -> sentence.contains(e.form)
+                        !GrammarMatch.locatable(e.form) -> false
+                        else -> runCatching { GrammarMatch.find(sentence, e.form, expression = e.pos == "품사 없음") != null }.getOrDefault(false)
+                    }
                 }
             }
-            if (fromDict) return true
         }
+        val direct = runCatching { GrammarMatch.find(sentence, trimmed) != null }.getOrDefault(false)
+        if (direct) return true
         val hasDash = '-' in trimmed || '~' in trimmed
         val candidates = runCatching { DictionaryExplain.grammarCandidates(trimmed) }.getOrDefault(emptyList())
             .filter { c -> if (hasDash) c.startsWith("-") || ' ' in c else true }
         return candidates.any { c ->
-            runCatching {
-                GrammarMatch.find(sentence, c) != null || GrammarMatch.find(sentence, c, expression = true) != null
-            }.getOrDefault(false)
+            runCatching { GrammarMatch.find(sentence, c) != null }.getOrDefault(false)
         }
     }
 
@@ -365,7 +378,8 @@ object WorkbookCards {
     fun sentenceDuplicateCandidates(sentence: String): List<String> {
         val clean = sentence.trim()
         val norm = normalized(clean)
-        return listOf(clean, norm, "$norm.", "$norm?", "$norm!", "$norm。")
+        val variants = if (norm.isEmpty()) listOf(clean) else listOf(clean, norm, "$norm.", "$norm?", "$norm!", "$norm。")
+        return variants
             .map { MaruCards.esc(it) }
             .filter { it.isNotEmpty() }
             .distinct()

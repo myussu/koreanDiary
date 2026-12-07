@@ -62,9 +62,12 @@ object WorkbookPractice {
         parts.indices.mapNotNull { i ->
             val good = parts[i].text
             val written = SentenceParts.counterpart(mine, parts, i).orEmpty()
-            val answer = SentenceParts.counterpart(answers, parts, i) ?: good
+            val matchedAnswer = SentenceParts.counterpart(answers, parts, i)
+            // Si la IA numeró en "c"/"nat" solo el inciso con error, los demás incisos no requieren práctica.
+            val omittedCorrectMark = matchedAnswer == null && parts[i].mark != null && answers.any { it.mark != null }
+            val answer = matchedAnswer ?: good
             when {
-                Drill.normalize(written) == Drill.normalize(answer) -> null
+                omittedCorrectMark || Drill.normalize(written) == Drill.normalize(answer) -> null
                 item.status == ReviewStatus.NATURAL ->
                     DrillItem(target = good, fix = good, original = written, explanation = item.explanation.trim(), natural = true)
                 else -> DrillItem(

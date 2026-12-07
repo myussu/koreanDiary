@@ -60,6 +60,7 @@ internal fun AnkiSection(
     onDismissMessage: () -> Unit,
     onToggle: (String) -> Unit,
     onEditSentence: (String, String, String, String) -> Unit,
+    onResetSentence: (String, String) -> Unit,
     onAddWord: (String, Boolean) -> Unit,
     onDismissManualWarning: () -> Unit,
     onRereadHints: () -> Unit,
@@ -78,8 +79,8 @@ internal fun AnkiSection(
     val editingProposal = editingKey?.let { k -> state.sentences.firstOrNull { WorkbookCards.key(it.card) == k } }
     editingProposal?.let { proposal ->
         val currentKey = WorkbookCards.key(proposal.card)
-        var sentenceText by rememberSaveable(currentKey) { mutableStateOf(proposal.card.sentence) }
-        var translationText by rememberSaveable(currentKey) { mutableStateOf(proposal.card.translation) }
+        var sentenceText by rememberSaveable(proposal.rawKey, currentKey, proposal.card.translation) { mutableStateOf(proposal.card.sentence) }
+        var translationText by rememberSaveable(proposal.rawKey, currentKey, proposal.card.translation) { mutableStateOf(proposal.card.translation) }
         AlertDialog(
             onDismissRequest = { editingKey = null },
             title = { Text("Editar oración") },
@@ -113,7 +114,14 @@ internal fun AnkiSection(
                 ) { Text("Guardar") }
             },
             dismissButton = {
-                AppTextButton(onClick = { editingKey = null }) { Text("Cancelar") }
+                Row {
+                    if (proposal.edited) {
+                        AppTextButton(onClick = { onResetSentence(proposal.rawKey, currentKey); editingKey = null }) {
+                            Text("Restablecer")
+                        }
+                    }
+                    AppTextButton(onClick = { editingKey = null }) { Text("Cancelar") }
+                }
             },
         )
     }
@@ -349,8 +357,21 @@ private fun SentenceRow(
                 if (p.card.translation.isNotBlank()) {
                     Text(p.card.translation, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 }
+                val grammarHeads = p.card.grammar.map { it.head.trim() }.filter { it.isNotEmpty() }.distinct()
+                if (grammarHeads.isNotEmpty()) {
+                    Text(
+                        "Gramática: ${grammarHeads.joinToString(" · ")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.primary,
+                    )
+                }
+                val meta = listOfNotNull(
+                    p.origin.label,
+                    if (p.edited) "editada" else null,
+                    if (inAnki) "ya en Anki" else null,
+                ).joinToString(" · ")
                 Text(
-                    p.origin.label + if (inAnki) " · ya en Anki" else "",
+                    meta,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (inAnki) scheme.secondary else scheme.onSurfaceVariant,
                 )
