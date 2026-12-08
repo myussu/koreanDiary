@@ -147,6 +147,73 @@ class AnkiConnectClientTest {
         }
     }
 
+    @Test
+    fun upgradesExistingMaruModelV2ToV3AndSendsUsageField() = runBlocking {
+        val modelFields = CopyOnWriteArrayList(MaruCards.WORD_FIELDS.filter { it != "Usage" })
+        var modelCss = "/* maru-model-v2 */\n.card {}"
+        var templatesUpdated = false
+        val addedNotes = CopyOnWriteArrayList<JSONObject>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val req = JSONObject(ex.requestBody.readBytes().toString(Charsets.UTF_8))
+            val action = req.getString("action")
+            val params = req.optJSONObject("params") ?: JSONObject()
+            val result: Any = when (action) {
+                "deckNames" -> JSONArray(listOf("Coreano::4A::Words"))
+                "modelNames" -> JSONArray(listOf(MaruCards.WORD_MODEL))
+                "modelFieldNames" -> JSONArray(modelFields.toList())
+                "modelFieldAdd" -> {
+                    modelFields += params.getString("fieldName")
+                    JSONObject.NULL
+                }
+                "modelStyling" -> JSONObject().put("css", modelCss)
+                "updateModelTemplates" -> {
+                    templatesUpdated = true
+                    JSONObject.NULL
+                }
+                "updateModelStyling" -> {
+                    modelCss = params.getJSONObject("model").getString("css")
+                    JSONObject.NULL
+                }
+                "findCards" -> JSONArray()
+                "addNote" -> {
+                    addedNotes += params.getJSONObject("note")
+                    1234L
+                }
+                else -> JSONObject.NULL
+            }
+            val respBytes = JSONObject().put("result", result).put("error", JSONObject.NULL).toString().toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+            ex.sendResponseHeaders(200, respBytes.size.toLong())
+            ex.responseBody.use { it.write(respBytes) }
+        }
+        server.start()
+        try {
+            val client = AnkiConnectClient("http://127.0.0.1:${server.address.port}")
+            val sent = client.sendWord(
+                WordCard(
+                    word = "줄이다",
+                    meaningEn = "to reduce",
+                    meaningEs = "reducir",
+                    pos = "verb",
+                    usage = "Causativo de 줄다 (disminuir · to decrease) · N을/를 줄이다",
+                    tags = listOf("diario", "pos::verb", "verb::causative"),
+                ),
+                "Coreano::4A::Words",
+            )
+            assertTrue(sent.sent)
+            assertTrue("Debe agregar el campo Usage al modelo v2", "Usage" in modelFields)
+            assertTrue("Debe actualizar plantillas a v3", templatesUpdated)
+            assertTrue("Debe actualizar CSS a maru-model-v3", modelCss.contains("maru-model-v3 "))
+            assertEquals(1, addedNotes.size)
+            val fields = addedNotes[0].getJSONObject("fields")
+            assertEquals("verb", fields.getString("POS"))
+            assertEquals("Causativo de 줄다 (disminuir · to decrease) · N을/를 줄이다", fields.getString("Usage"))
+        } finally {
+            server.stop(0)
+        }
+    }
+
     private fun note(id: Long, model: String, fields: Map<String, String>): JSONObject {
         val f = JSONObject()
         fields.entries.forEachIndexed { idx, (k, v) ->

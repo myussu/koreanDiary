@@ -17,6 +17,8 @@ data class WordCard(
     val pronunciation: String = "",
     /** La categoría en inglés, como la escribe Maru: noun, verb, adjective… */
     val pos: String = "",
+    /** Voz verbal y patrón de partículas (`Causativo de 줄다 (disminuir) · N을/를 줄이다`), campo `Usage` de v3. */
+    val usage: String = "",
     val level: String = "",
     val sentence: String = "",
     /** La traducción de la oración, en inglés. */
@@ -61,16 +63,19 @@ data class NoteTypeSpec(val name: String, val fields: List<String>, val template
  * sus dos tipos de nota, «Maru Korean» y «Maru Korean Sentence», con los mismos campos, el mismo HTML y
  * las mismas etiquetas (`pos::…`, `added::AAAA-MM`, `sentence`). Lo minado del workbook queda igual que lo
  * minado en la PC y Maru lo reconoce como suyo (por ejemplo, «Add missing sounds» busca por tipo de nota).
- * Copiado de `crates/maru-srs/src/anki.rs` (MODEL_VERSION 2) y `anki_sentence.rs` (SENTENCE_MODEL_VERSION 2).
+ * Sincronizado con `crates/maru-srs/src/anki.rs` (MODEL_VERSION 3) y `anki_sentence.rs` (SENTENCE_MODEL_VERSION 2).
  */
 object MaruCards {
     const val WORD_MODEL = "Maru Korean"
+    const val WORD_MODEL_VERSION = 3
     const val SENTENCE_MODEL = "Maru Korean Sentence"
 
     val WORD_FIELDS = listOf(
         "Word", "Meaning", "Pronunciation", "POS", "Level", "Sentence", "Translation", "Examples",
-        "WordAudio", "SentenceAudio", "Source", "Reverse", "MeaningEs",
+        "WordAudio", "SentenceAudio", "Source", "Reverse", "MeaningEs", "Usage",
     )
+    /** Campos agregados después de la v1 de Maru (v2: `MeaningEs`, v3: `Usage`): se pueden añadir in situ. */
+    val WORD_ADDED_FIELDS = listOf("MeaningEs", "Usage")
     val SENTENCE_FIELDS = listOf("Sentence", "Translation", "SentenceAudio", "Words", "Source", "Grammar")
 
     fun esc(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -100,6 +105,7 @@ object MaruCards {
             // Sin tarjeta inversa, como las notas de Maru que ya tiene Jorge.
             "Reverse" to "",
             "MeaningEs" to esc(card.meaningEs.trim()),
+            "Usage" to esc(card.usage.trim()),
         )
     }
 
@@ -179,7 +185,7 @@ object MaruCards {
     // ───────────────────────────── los tipos de nota ─────────────────────────────
 
     private val WORD_CSS = listOf(
-        "/* maru-model-v2 */",
+        "/* maru-model-v$WORD_MODEL_VERSION */",
         ".card { font-family: -apple-system, 'Segoe UI', 'Malgun Gothic', sans-serif; font-size: 20px; text-align: center; color: #1f2430; background: #fff; }",
         ".nightMode .card { color: #e6e8ee; background: #1d2026; }",
         ".ko { font-family: 'Malgun Gothic', 'Noto Sans KR', 'Apple SD Gothic Neo', sans-serif; }",
@@ -189,6 +195,8 @@ object MaruCards {
         ".pron { color: #b45309; font-size: 0.85em; }",
         ".pos, .level { display: inline-block; font-size: 0.65em; padding: 0 0.6em; margin: 0 0.15em; border-radius: 1em; background: #e8ebf3; color: #50566a; }",
         ".nightMode .pos, .nightMode .level { background: #2c313c; color: #aab1c5; }",
+        ".usage { margin-top: 0.45em; font-size: 0.8em; color: #3b4252; }",
+        ".nightMode .usage { color: #c5cbe0; }",
         ".ctx { margin-top: 1em; font-size: 1.05em; }",
         ".tr { font-style: italic; opacity: 0.75; font-size: 0.85em; }",
         ".ex { margin-top: 0.8em; font-size: 0.85em; opacity: 0.9; }",
@@ -210,6 +218,7 @@ object MaruCards {
                 "{{#MeaningEs}}<div class=\"meaning es\">{{MeaningEs}}</div>{{/MeaningEs}}",
                 "{{#Pronunciation}}<div class=\"pron\">[{{Pronunciation}}]</div>{{/Pronunciation}}",
                 "{{#POS}}<span class=\"pos\">{{POS}}</span>{{/POS}}",
+                "{{#Usage}}<div class=\"usage ko\">{{Usage}}</div>{{/Usage}}",
                 "{{#Sentence}}<div class=\"ctx ko\">{{Sentence}}</div><div class=\"tr\">{{Translation}}</div>{{SentenceAudio}}{{/Sentence}}",
                 "{{#Examples}}<div class=\"ex ko\">{{Examples}}</div>{{/Examples}}",
                 "{{#Source}}<div class=\"src\">{{Source}}</div>{{/Source}}",
@@ -223,6 +232,7 @@ object MaruCards {
                 "<hr id=answer>",
                 "<div class=\"ko big\">{{Word}}</div>{{WordAudio}}",
                 "{{#Pronunciation}}<div class=\"pron\">[{{Pronunciation}}]</div>{{/Pronunciation}}",
+                "{{#Usage}}<div class=\"usage ko\">{{Usage}}</div>{{/Usage}}",
                 "{{#Sentence}}<div class=\"ctx ko\">{{Sentence}}</div><div class=\"tr\">{{Translation}}</div>{{SentenceAudio}}{{/Sentence}}",
                 "{{#Examples}}<div class=\"ex ko\">{{Examples}}</div>{{/Examples}}",
                 "{{#Source}}<div class=\"src\">{{Source}}</div>{{/Source}}",

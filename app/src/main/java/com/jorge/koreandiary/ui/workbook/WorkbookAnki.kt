@@ -319,6 +319,7 @@ private fun WordRow(p: WordProposal, checked: Boolean, inAnki: Boolean, enabled:
         }
         val meaning = listOf(card.meaningEn, card.meaningEs).filter { it.isNotBlank() }.joinToString(" · ")
         if (meaning.isNotEmpty()) Text(meaning, style = MaterialTheme.typography.bodySmall)
+        if (card.usage.isNotBlank()) Text(card.usage, style = MaterialTheme.typography.bodySmall, color = scheme.primary)
         if (card.sentence.isNotBlank()) Text(highlight(card.sentence, card.surface, scheme.primary), fontSize = 15.sp)
         if (card.sentence.isNotBlank() && card.translation.isNotBlank()) {
             Text(card.translation, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)

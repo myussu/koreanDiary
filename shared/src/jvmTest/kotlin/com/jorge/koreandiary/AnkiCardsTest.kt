@@ -102,11 +102,20 @@ class AnkiCardsTest {
     }
 
     @Test
-    fun theNoteTypesAreMarusVersionTwo() {
-        assertTrue(MaruCards.WORD_NOTE_TYPE.css.startsWith("/* maru-model-v2 */\n"))
+    fun theNoteTypesAreMarusVersionThree() {
+        assertEquals(3, MaruCards.WORD_MODEL_VERSION)
+        assertEquals(14, MaruCards.WORD_FIELDS.size)
+        assertEquals("Usage", MaruCards.WORD_FIELDS.last())
+        assertEquals(listOf("MeaningEs", "Usage"), MaruCards.WORD_ADDED_FIELDS)
+        assertTrue(MaruCards.WORD_NOTE_TYPE.css.startsWith("/* maru-model-v3 */\n"))
+        assertTrue(MaruCards.WORD_NOTE_TYPE.css.contains(".usage {"))
         assertTrue(MaruCards.SENTENCE_NOTE_TYPE.css.contains("maru-sentence-v2 "))
         assertEquals(listOf("Korean → English", "English → Korean"), MaruCards.WORD_NOTE_TYPE.templates.map { it.name })
+        assertTrue(MaruCards.WORD_NOTE_TYPE.templates[0].back.contains("{{#Usage}}<div class=\"usage ko\">{{Usage}}</div>{{/Usage}}"))
+        assertFalse(MaruCards.WORD_NOTE_TYPE.templates[0].front.contains("Usage"))
         assertTrue(MaruCards.WORD_NOTE_TYPE.templates[1].front.startsWith("{{#Reverse}}"))
+        assertFalse("Usage no debe ir en el anverso de la tarjeta inversa", MaruCards.WORD_NOTE_TYPE.templates[1].front.contains("Usage"))
+        assertTrue(MaruCards.WORD_NOTE_TYPE.templates[1].back.contains("{{#Usage}}<div class=\"usage ko\">{{Usage}}</div>{{/Usage}}"))
         assertEquals(listOf("Sentence"), MaruCards.SENTENCE_NOTE_TYPE.templates.map { it.name })
     }
 
@@ -456,5 +465,47 @@ class AnkiCardsTest {
         assertEquals("너무 긴장됐는데 잘했나 봐요.", matched.sentence)
         assertEquals("긴장됐는데", matched.surface)
         assertEquals("너무 <b>긴장됐는데</b> 잘했나 봐요.", MaruCards.wordFields(matched)["Sentence"])
+        assertEquals("Intransitivo · N이/가 긴장되다", matched.usage)
+        assertEquals("verb", matched.pos)
+        assertTrue("pos::verb" in matched.tags)
+        assertFalse(matched.tags.any { it.startsWith("verb::") })
+    }
+
+    @Test
+    fun causativeAndPassiveVerbsPopulateUsageAndVerbTagKeepingPosClean() {
+        val julidaHints = WorkbookParser.parseHints(
+            """{"ejercicios": [], "vocab": [
+                {"f": "줄이다", "t": "v", "s": "reducir", "en": "to reduce", "o": "비용을 줄였어요.", "ot": "I reduced costs."},
+                {"f": "닫히다", "t": "v", "s": "cerrarse", "en": "to be closed", "o": "문이 닫혔어요.", "ot": "The door closed."}
+            ]}"""
+        )
+        val proposals = WorkbookCards.words(julidaHints, KiwiFixtures.dictionary, catalog = null, analyzer = null, source = "Workbook 4A", month = "2026-12")
+        val julida = proposals[0].card
+        assertEquals("verb", julida.pos)
+        assertTrue("pos::verb" in julida.tags)
+        assertTrue("verb::causative" in julida.tags)
+        assertTrue(julida.usage, julida.usage.startsWith("Causativo de 줄다 (") && julida.usage.endsWith(" · N을/를 줄이다"))
+        assertEquals(julida.usage, MaruCards.wordFields(julida)["Usage"])
+
+        val dathida = proposals[1].card
+        assertEquals("verb", dathida.pos)
+        assertTrue("pos::verb" in dathida.tags)
+        assertTrue("verb::passive" in dathida.tags)
+        assertTrue(dathida.usage, dathida.usage.startsWith("Pasivo de 닫다 (") && dathida.usage.endsWith(" · N이/가 닫히다"))
+
+        val studyJulida = WorkbookCards.studyWordCard(
+            form = "줄이다",
+            kind = "verbo",
+            meaningEs = "reducir",
+            level = "1급",
+            sentence = "비용을 줄였어요.",
+            dictionary = KiwiFixtures.dictionary,
+            catalog = null,
+            analyzer = null,
+            month = "2026-12",
+        )
+        assertEquals("verb", studyJulida.pos)
+        assertTrue("verb::causative" in studyJulida.tags)
+        assertEquals(julida.usage, studyJulida.usage)
     }
 }

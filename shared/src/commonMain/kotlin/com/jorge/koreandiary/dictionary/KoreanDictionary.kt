@@ -99,6 +99,8 @@ class KoreanDictionary(private val open: (String) -> List<String>) {
     private val idiomsByHead: Map<Int, List<DictIdiom>> by lazy { loadIdioms().groupBy { it.headId } }
 
     private val hanjaIndex: Map<String, HanjaInfo> by lazy { loadHanja() }
+    /** Glosas cortas en inglés para verbos/adjetivos base (`verb_en.tsv`, opcional: `forma\thomónimo\tinglés`). */
+    private val verbEnglish: Map<Pair<String, Int>, String> by lazy { loadVerbEnglish() }
     /** Las últimas partes leídas del detalle (como mucho [MAX_SHARDS]). */
     private val shards: MutableMap<Int, Map<Int, DictDetail>> = java.util.Collections.synchronizedMap(
         object : java.util.LinkedHashMap<Int, Map<Int, DictDetail>>(8, 0.75f, true) {
@@ -177,6 +179,23 @@ class KoreanDictionary(private val open: (String) -> List<String>) {
         return out
     }
 
+    private fun loadVerbEnglish(): Map<Pair<String, Int>, String> {
+        val out = HashMap<Pair<String, Int>, String>(2_048)
+        for (line in optional("verb_en.tsv")) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            val p = trimmed.split('\t')
+            if (p.size < 3) continue
+            val form = p[0].trim()
+            val homonym = p[1].trim().toIntOrNull() ?: 0
+            val gloss = p[2].trim()
+            if (form.isEmpty() || gloss.isEmpty()) continue
+            out.putIfAbsent(form to homonym, gloss)
+            out.putIfAbsent(form to -1, gloss)
+        }
+        return out
+    }
+
     /** Las entradas con esta forma exacta (homónimos incluidos), primero las más comunes. */
     fun entries(form: String): List<DictEntry> = index.byForm[form.trim()].orEmpty().sortedWith(COMMON_FIRST)
 
@@ -219,6 +238,10 @@ class KoreanDictionary(private val open: (String) -> List<String>) {
 
     /** Lo que se sabe de un hanja (學): su 훈음 y las palabras que lo llevan. null si no está. */
     fun hanja(hanja: String): HanjaInfo? = hanjaIndex[hanja]
+
+    /** Glosa corta en inglés de un verbo/adjetivo si `verb_en.tsv` está presente; null si no. */
+    fun englishGloss(form: String, homonym: Int = 0): String? =
+        verbEnglish[form to homonym] ?: verbEnglish[form to 0] ?: verbEnglish[form to -1]
 
     /** Sentidos, origen y relacionadas de una entrada. null si su archivo no está. */
     fun detail(entry: DictEntry): DictDetail? = detail(entry.id)

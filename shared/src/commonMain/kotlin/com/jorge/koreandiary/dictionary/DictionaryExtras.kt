@@ -11,8 +11,10 @@ data class DictionaryExtras(
     val related: List<RelatedGroup>,
     val hanja: List<HanjaFamily>,
     val idioms: List<IdiomGloss>,
+    /** Voz verbal y patrón de partículas (`Causativo de 줄다 (disminuir) · N을/를 줄이다`), solo para verbos. */
+    val verbUsage: String? = null,
 ) {
-    val isEmpty: Boolean get() = pronunciation == null && related.isEmpty() && hanja.isEmpty() && idioms.isEmpty()
+    val isEmpty: Boolean get() = pronunciation == null && verbUsage == null && related.isEmpty() && hanja.isEmpty() && idioms.isEmpty()
 }
 
 /** Las palabras relacionadas de un tipo: «Parecidas: 기쁘다 (alegre) · 즐겁다 (divertido)». */
@@ -71,6 +73,7 @@ object DictionaryExtrasOf {
             related = related(senses, entry.form),
             hanja = detail.origin?.let { hanja(dictionary, it, entry) }.orEmpty(),
             idioms = dictionary.idiomsOf(entry).take(MAX_IDIOMS).map { IdiomGloss(it.form, shortGloss(it.gloss), it.proverb) },
+            verbUsage = VerbUsage.analyzeEntry(dictionary, entry, detail)?.cardText,
         )
 
     /** Las relaciones de los sentidos, agrupadas por tipo y sin repetir formas. */

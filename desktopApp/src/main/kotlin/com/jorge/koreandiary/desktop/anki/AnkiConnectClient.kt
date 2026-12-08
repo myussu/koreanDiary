@@ -138,9 +138,7 @@ class AnkiConnectClient(
             invoke("createDeck", JSONObject().put("deck", targetDeck))
         }
         val models = stringList(invoke("modelNames"))
-        if (MaruCards.WORD_MODEL !in models) {
-            createMaruWordModel()
-        }
+        val (availableFields, modelWarning) = ensureMaruWordModel(models)
 
         // Comprobar si ya existe en alguno de tus mazos propios de Coreano o como madura en Evita.
         val existingDeck = findWordInOwnDecks(word)
@@ -154,7 +152,9 @@ class AnkiConnectClient(
         }
 
         val fields = JSONObject().apply {
-            MaruCards.wordFields(card).forEach { (k, v) -> put(k, v) }
+            MaruCards.wordFields(card).forEach { (k, v) ->
+                if (availableFields.isEmpty() || k in availableFields) put(k, v)
+            }
         }
         val note = JSONObject()
             .put("deckName", targetDeck)
@@ -169,10 +169,11 @@ class AnkiConnectClient(
                     .put("duplicateScopeOptions", JSONObject().put("deckName", targetDeck).put("checkChildren", false)),
             )
         invoke("addNote", JSONObject().put("note", note))
+        val msg = listOfNotNull("Agregada a «$targetDeck» en Anki.", modelWarning).joinToString(" ")
         AnkiSendResult(
             sent = true,
             deck = AnkiDecks.shortSubdeck(targetDeck),
-            message = "Agregada a «$targetDeck» en Anki.",
+            message = msg,
         )
     }
 
@@ -192,6 +193,60 @@ class AnkiConnectClient(
             if (AnkiDecks.acceptsCard(deck, stage, suspended)) evitaDeck = AnkiDecks.shortSubdeck(deck)
         }
         return evitaDeck
+    }
+
+    /**
+     * Garantiza que `Maru Korean` existe y está en la versión actual ([MaruCards.WORD_MODEL_VERSION]):
+     * si falta, lo crea; si es una versión anterior de Maru (v1/v2), agrega los campos nuevos de
+     * [MaruCards.WORD_ADDED_FIELDS] (`MeaningEs`, `Usage`) y actualiza plantillas y CSS sin tocar notas.
+     */
+    private fun ensureMaruWordModel(existingModels: List<String>): Pair<Set<String>, String?> {
+        val spec = MaruCards.WORD_NOTE_TYPE
+        if (spec.name !in existingModels) {
+            createMaruWordModel()
+            return spec.fields.toSet() to null
+        }
+        val have = stringList(invoke("modelFieldNames", JSONObject().put("modelName", spec.name))).toMutableList()
+        if (have.isEmpty()) return emptySet<String>() to null
+        val missing = spec.fields.filter { it !in have }
+        val (addable, unexpected) = missing.partition { it in MaruCards.WORD_ADDED_FIELDS }
+        if (unexpected.isNotEmpty()) {
+            // Tipo de nota personalizado con otros campos: no se sobrescribe.
+            return have.toSet() to null
+        }
+        for (field in addable) {
+            try {
+                invoke(
+                    "modelFieldAdd",
+                    JSONObject()
+                        .put("modelName", spec.name)
+                        .put("fieldName", field)
+                        .put("index", have.size),
+                )
+                have += field
+            } catch (e: Exception) {
+                val raw = e.message.orEmpty()
+                val hint = if (raw.contains("close the affected editor", ignoreCase = true)) {
+                    "No se pudo agregar el campo «$field» a «${spec.name}» porque el editor o explorador de Anki está abierto; ciérralo y vuelve a enviar una tarjeta."
+                } else {
+                    "No se pudo agregar el campo «$field» a «${spec.name}» (${raw.ifBlank { "error de AnkiConnect" }})."
+                }
+                return have.toSet() to hint
+            }
+        }
+        val styling = invoke("modelStyling", JSONObject().put("modelName", spec.name)) as? JSONObject
+        val css = styling?.optString("css").orEmpty()
+        val stamp = "maru-model-v${MaruCards.WORD_MODEL_VERSION} "
+        if (!css.contains(stamp)) {
+            val byName = JSONObject().apply {
+                spec.templates.forEach { t ->
+                    put(t.name, JSONObject().put("Front", t.front).put("Back", t.back))
+                }
+            }
+            invoke("updateModelTemplates", JSONObject().put("model", JSONObject().put("name", spec.name).put("templates", byName)))
+            invoke("updateModelStyling", JSONObject().put("model", JSONObject().put("name", spec.name).put("css", spec.css)))
+        }
+        return have.toSet() to null
     }
 
     private fun createMaruWordModel() {

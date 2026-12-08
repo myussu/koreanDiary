@@ -146,9 +146,11 @@ class AnkiMiner(private val c: AppContainer) {
             if (addedWords == newWords.size) newWords.forEach { add(WorkbookCards.key(it)) }
             if (addedSentences == newSentences.size) newSentences.forEach { add(WorkbookCards.key(it)) }
         }
+        val missingUsageField = wt != null && "Usage" !in wt.fields && newWords.any { it.usage.isNotBlank() }
         val note = listOfNotNull(
             audio.note,
             if (lostAudio > 0) "AnkiDroid no aceptó $lostAudio audios: esas tarjetas van sin sonido." else null,
+            if (missingUsageField) "AnkiDroid aún tiene el formato anterior de «Maru Korean»: sincroniza Anki en tu PC para activar el campo Usage." else null,
         ).joinToString(" ").ifEmpty { null }
         Outcome.Sent(addedWords, addedSentences, alreadyKeys.size, sentKeys, note)
     }

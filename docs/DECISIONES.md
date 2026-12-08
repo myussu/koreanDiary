@@ -271,3 +271,23 @@ Este documento guarda **qué** se decidió con Jorge, **por qué** se eligió es
 - La gramática agregada a mano participa en las sugerencias. Las escenas excluyen las formas ya ofrecidas como laguna aunque otra acepción tenga distinto identificador. Fuera del catálogo, solo los niveles escritos de `1급` a `6급` se consideran niveles del estándar.
 
 La implementación está en `Fsrs.kt`, `SuggestionEngine.kt`, `Repositories.kt`, `Daos.kt`, `NewPage.kt` y `PageViewModel.kt`.
+
+---
+
+## D-16 · Voz verbal, verbo base y patrón de partículas en `Maru Korean` v3 y KoreanDiary
+- **Fecha:** 2026-12-08
+- **Contexto:** Al revisar en Anki verbos causativos/pasivos enviados desde Workbook (como `줄이다 = to reduce`), la traducción sola no indicaba de qué verbo base derivan (`줄다`) ni qué partículas exigen (`N을/를 줄이다` frente a `N이/가 줄다`), generando confusión con pares transitivo/intransitivo y verbos dobles (`보이다`, `들리다`). Además, Maru (`koreanOCR`) usa el campo `Examples` de `Maru Korean` para oraciones extra con audio, por lo que mezclar notas gramaticales ahí habría chocado con las tarjetas de PC.
+- **Decisión:**
+  - **Contrato compartido `Maru Korean` v3 (`MODEL_VERSION = 3`):** se añade un 14.º campo **`Usage`** al final (`ADDED_FIELDS = ["MeaningEs", "Usage"]`), renderizado solo en los reversos (`{{#Usage}}<div class="usage ko">{{Usage}}</div>{{/Usage}}` debajo de `POS` / `Pronunciation`) con CSS `.usage` claro/oscuro. `POS` queda limpio (`verb`) y `pos::verb` intacto; los causativos y pasivos suman las etiquetas `verb::causative` / `verb::passive`.
+  - **Clasificador offline determinista (`VerbUsage.kt`):** extrae desde el 한국어기초사전 ya empacado (`DictDetail.related` `가봐라`/`파생어` + `DictSense.patterns`, sin IA ni migración de Room):
+    - Causativos y pasivos directos (~350 pares `가봐라 → 동사/형용사`, incluyendo pasivos con objeto retenido como `빼앗기다`/`긁히다`/`눌리다`),
+    - Pasivos productivos `X되다` ← `X하다` solo cuando `X하다` es transitivo con objeto estricto (`준비되다` sí; `긴장되다` queda intransitivo),
+    - Pareja derivada en el verbo base (`Intransitivo · N이/가 줄다 · causativo: 줄이다`) y régimen de partículas en verbos normales (`Transitivo · N을/를 끄다`, `Intransitivo · N이/가 꺼지다`),
+    - Desambiguación de verbos dobles (`보이다`, `들리다`) por homónimo elegido, significado y pistas de partículas (`을/를`, `에게`) en la oración,
+    - Formato bilingüe opcional priorizando español (`(disminuir · to decrease)`) cuando existe `app/src/main/assets/dictionary/verb_en.tsv`.
+  - **Migración y visibilidad:** `AnkiConnectClient` (Desktop) actualiza `Maru Korean` v1/v2 → v3 in situ igual que Maru (`modelFieldAdd`, `updateModelTemplates`, `updateModelStyling`); en Android `AnkiMiner` avisa si AnkiDroid sigue en v2 antes de sincronizar desde PC. La nota `Usage` se muestra además en *Diccionario / «Más sobre esto»* (`DictionaryExtras`), *Estudio › Vocabulario* (`WordDetailPane`) y vista previa de *Workbook › Tarjetas para Anki* (`WorkbookAnki`).
+  - **Puente hacia Maru (`koreanOCR`):** `tools/export_verb_usage.py` exporta los 10.878 verbos del diccionario offline al TSV de 8 columnas (`build/verb_usage.tsv`) que Maru importa en `nikl.db` con `maru dict verbs`, y `tools/import_verb_en_from_nikl.py` permite extraer opcionalmente `verb_en.tsv` desde el `nikl.db` local de Maru.
+- **Cómo cambiarlo en el futuro:**
+  - Analizador y formato: `VerbUsage.kt`, `KoreanDictionary.kt` (`verb_en.tsv`) y `VerbUsageTest.kt`.
+  - Tarjetas y migración v3: `MaruCards.kt`, `WorkbookCards.kt`, `AnkiConnectClient.kt`, `AnkiMiner.kt`.
+  - UI y scripts puente: `DictionaryExtras.kt`, `DictionaryExtrasView.kt`, `StudyScreen.kt`, `WorkbookAnki.kt`, `tools/export_verb_usage.py`, `tools/import_verb_en_from_nikl.py`.

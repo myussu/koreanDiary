@@ -10,6 +10,7 @@ import com.jorge.koreandiary.dictionary.KoreanDictionary
 import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.SentenceAnalyzer
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
+import com.jorge.koreandiary.dictionary.VerbUsage
 import com.jorge.koreandiary.review.Cloze
 import com.jorge.koreandiary.review.ClozeKind
 import com.jorge.koreandiary.review.DictionaryCloze
@@ -78,6 +79,9 @@ object WorkbookCards {
         val cardLevel = level.takeUnless { it.isBlank() || it == "desconocido" }
             ?: catalog?.let { runCatching { it.word(base) }.getOrNull() }?.let { "${it.level}급" }
             ?: entry?.level?.let(::dictionaryLevel).orEmpty()
+        val verbUsage = if (pos == "verb" || entry?.pos == "동사") {
+            dictionary?.let { runCatching { VerbUsage.analyze(it, base, sentence = cleanSentence, meaningEs = gloss) }.getOrNull() }
+        } else null
         return WordCard(
             word = base,
             surface = if (cleanSentence.isEmpty()) base else surfaceIn(cleanSentence, base, verb, dictionary, analyzer),
@@ -85,11 +89,12 @@ object WorkbookCards {
             meaningEs = gloss,
             pronunciation = entry?.let { e -> runCatching { dictionary.detail(e)?.pronunciation }.getOrNull() }.orEmpty(),
             pos = pos.orEmpty(),
+            usage = verbUsage?.cardText.orEmpty(),
             level = cardLevel,
             sentence = cleanSentence,
             translation = "",
             source = "KoreanDiary · Estudio",
-            tags = MaruCards.tags(listOfNotNull(TAG, STUDY_TAG, pos?.let(MaruCards::posTag), "added::$month")),
+            tags = MaruCards.tags(listOfNotNull(TAG, STUDY_TAG, pos?.let(MaruCards::posTag), verbUsage?.ankiTag, "added::$month")),
         )
     }
 
@@ -216,20 +221,29 @@ object WorkbookCards {
         val entry = dictionary?.entries(form)?.firstOrNull { !it.grammar }
         val pos = englishPos(entry?.pos) ?: kind?.let(::englishKind)
         val verb = entry?.isVerb == true || kind == "verbo" || kind == "adjetivo"
+        // Del diccionario primero (datos fijos, no de la IA); si no la tiene, lo que dijo la IA.
+        val glossEs = dictionary?.let { runCatching { SentenceBreakdown.gloss(it, form) }.getOrNull() } ?: aiMeaning?.trim().orEmpty()
+        val verbUsage = if (pos == "verb" || entry?.pos == "동사") {
+            dictionary?.let {
+                runCatching {
+                    VerbUsage.analyze(it, form, sentence = sentence, meaningEn = english, meaningEs = glossEs)
+                }.getOrNull()
+            }
+        } else null
         return WordCard(
             word = form,
             surface = if (sentence.isEmpty()) form else surfaceIn(sentence, form, verb, dictionary, analyzer),
             meaningEn = english.trim(),
-            // Del diccionario primero (datos fijos, no de la IA); si no la tiene, lo que dijo la IA.
-            meaningEs = dictionary?.let { runCatching { SentenceBreakdown.gloss(it, form) }.getOrNull() } ?: aiMeaning?.trim().orEmpty(),
+            meaningEs = glossEs,
             pronunciation = entry?.let { e -> runCatching { dictionary.detail(e)?.pronunciation }.getOrNull() }.orEmpty(),
             pos = pos.orEmpty(),
+            usage = verbUsage?.cardText.orEmpty(),
             level = catalog?.let { runCatching { it.word(form) }.getOrNull() }?.let { "${it.level}급" }
                 ?: entry?.level?.let(::dictionaryLevel).orEmpty(),
             sentence = sentence,
             translation = if (sentence.isEmpty()) "" else translation.trim(),
             source = source,
-            tags = MaruCards.tags(listOfNotNull(TAG, WORKBOOK_TAG, pos?.let(MaruCards::posTag), "added::$month")),
+            tags = MaruCards.tags(listOfNotNull(TAG, WORKBOOK_TAG, pos?.let(MaruCards::posTag), verbUsage?.ankiTag, "added::$month")),
         )
     }
 

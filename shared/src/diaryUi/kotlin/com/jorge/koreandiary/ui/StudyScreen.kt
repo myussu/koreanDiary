@@ -69,6 +69,7 @@ import com.jorge.koreandiary.data.db.Word
 import com.jorge.koreandiary.data.standard.StdWord
 import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
+import com.jorge.koreandiary.dictionary.VerbUsage
 import com.jorge.koreandiary.progress.LevelCoverage
 import com.jorge.koreandiary.progress.LevelEstimate
 import com.jorge.koreandiary.progress.VocabTest
@@ -997,6 +998,22 @@ private fun WordDetailPane(
             container.study.itemUsage(ref, word.baseForm, analyzer = container.kiwi.loadedOrNull())
         }
     }
+    val verbUsage by produceState<String?>(null, word.id, word.baseForm, word.type, word.meaning, usage?.sentences?.firstOrNull()) {
+        value = if (word.type != "verbo") {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                runCatching {
+                    VerbUsage.analyze(
+                        dictionary = container.dictionary,
+                        form = word.baseForm,
+                        sentence = usage?.sentences?.firstOrNull(),
+                        meaningEs = word.meaning,
+                    )?.cardText
+                }.getOrNull()
+            }
+        }
+    }
     var sendingAnki by remember(word.id) { mutableStateOf(false) }
     var ankiMessage by remember(word.id) { mutableStateOf<String?>(null) }
     var unverifiedAnkiCheck by remember(word.id) { mutableStateOf<LexicalIntegrity.WordCheck?>(null) }
@@ -1044,6 +1061,10 @@ private fun WordDetailPane(
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.error,
             )
+        }
+
+        verbUsage?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.primary)
         }
 
         MemorySummaryLine(memory, now)

@@ -36,6 +36,9 @@ fun DictionaryExtrasView(extras: DictionaryExtras, modifier: Modifier = Modifier
         extras.pronunciation?.let {
             Text("Se pronuncia [$it]", style = MaterialTheme.typography.bodySmall, color = scheme.secondary)
         }
+        extras.verbUsage?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.primary)
+        }
         extras.related.forEach { group ->
             Text(group.text, style = MaterialTheme.typography.bodySmall)
         }

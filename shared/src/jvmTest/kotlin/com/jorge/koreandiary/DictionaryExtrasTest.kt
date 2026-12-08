@@ -69,6 +69,8 @@ class DictionaryExtrasTest {
         assertEquals("가치", lookup!!.entries.first().extras?.pronunciation)
         val explained = DictionaryExplain.explain(dictionary, "학교", isGrammar = false)
         assertTrue(explained?.extras?.hanja.orEmpty().any { it.hanja == "學" })
+        assertNull(explained?.extras?.verbUsage)
+        assertTrue(extras("줄이다", "동사").verbUsage.orEmpty().startsWith("Causativo de 줄다"))
     }
 
     @Test
