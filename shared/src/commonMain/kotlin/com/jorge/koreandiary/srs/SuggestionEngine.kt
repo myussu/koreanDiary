@@ -34,11 +34,9 @@ data class Suggestions(
 /**
  * Elige qué sugerir al abrir una página, sin IA: solo con el estado FSRS.
  *
- * Prioridad:
- *  1. Ítems vencidos (ya pasó su fecha ideal), primero los de menor probabilidad de recordar.
- *  2. Algunos ítems nunca vistos, para ir sumando de a poco.
- *  3. Si falta, los que están más cerca de vencer.
- * Se excluye lo repasado en las últimas 12 horas.
+ * Reserva un mínimo de `newWordsPerPage` plazas (dos por defecto) si hay suficientes palabras nunca usadas. Las vencidas de menor retención ocupan
+ * las demás plazas. Si quedan huecos, entran más palabras nunca usadas antes que las próximas
+ * a vencer. Se excluye lo repasado en las últimas 12 horas reales.
  */
 class SuggestionEngine(
     private val studyDao: StudyDao,
@@ -55,21 +53,22 @@ class SuggestionEngine(
         newWordsPerPage: Int = 2,
         gapWordCount: Int = 1,
         gapGrammarCount: Int = 1,
-        /** Etapa en tus mazos propios de Anki (`Coreano` sin Evita), para Filosofía A en palabras nunca usadas. */
+        /** Etapas de Anki para ordenar las palabras nunca usadas según la decisión D-04. */
         ankiStages: Map<String, AnkiStage> = emptyMap(),
         random: Random = Random.Default,
+        dueCutoff: Long = now,
     ): Suggestions {
         val allWords = studyDao.allWords().sortedBy { it.baseForm }
         val wordStates = memoryDao.allOfType(ItemType.WORD).associateBy { it.itemId }
         val unseenOrder = withContext(Dispatchers.Default) {
             rankUnseenWords(allWords.filter { it.id !in wordStates }, standardLevel, ankiStages, random)
         }
-        val wordIds = pick(allWords.map { it.id }, wordStates, now, wordCount, newWordsPerPage, random, unseenOrder)
+        val wordIds = pick(allWords.map { it.id }, wordStates, now, wordCount, newWordsPerPage, random, unseenOrder, dueCutoff)
         val words = balanceByType(studyDao.wordsByIds(wordIds), wordIds)
 
         val grammarStates = memoryDao.allOfType(ItemType.GRAMMAR).associateBy { it.itemId }
         val grammarPool = studyDao.grammarIdsForLevels(grammarLevels)
-        val grammarIds = pick(grammarPool, grammarStates, now, grammarCount, newPerPage = 1, random = random)
+        val grammarIds = pick(grammarPool, grammarStates, now, grammarCount, newPerPage = 1, random = random, dueCutoff = dueCutoff)
         val grammar = studyDao.grammarByIds(grammarIds).sortedBy { grammarIds.indexOf(it.id) }
 
         val myWordForms = allWords.map { it.baseForm }.toSet()
@@ -99,7 +98,7 @@ class SuggestionEngine(
         val targetMax = (standardLevel + 1).coerceIn(1, 6)
         fun stdLevelOf(w: Word): Int? =
             catalog.word(w.baseForm)?.level
-                ?: w.level.firstOrNull { it.isDigit() }?.digitToInt()?.takeIf { it in 1..6 }
+                ?: STANDARD_LEVEL.matchEntire(w.level.trim())?.groupValues?.get(1)?.toIntOrNull()
 
         fun tier(w: Word): Int {
             val std = stdLevelOf(w)
@@ -125,11 +124,17 @@ class SuggestionEngine(
      * Gramáticas nuevas para una escena: un paso por encima de lo que ya sabes (ver [pickNewGrammar]).
      * [exclude]: ids del catálogo que ya salen como sugerencia en la misma página.
      */
-    suspend fun newGrammarForScene(standardLevel: Int, count: Int = SCENE_NEW_GRAMMAR, exclude: Set<Int> = emptySet(), random: Random = Random.Default): List<StdGrammar> {
+    suspend fun newGrammarForScene(
+        standardLevel: Int,
+        count: Int = SCENE_NEW_GRAMMAR,
+        exclude: Set<Int> = emptySet(),
+        random: Random = Random.Default,
+        excludeForms: Set<String> = emptySet(),
+    ): List<StdGrammar> {
         val myGrammar = studyDao.allGrammar()
         return withContext(Dispatchers.Default) {
             val myKeys = myGrammar.flatMap { GrammarKeys.keys(listOf(it.pattern) + it.variants.split(" | ")) }.toSet()
-            pickNewGrammar(catalog.grammar, myKeys, standardLevel, count, exclude, random)
+            pickNewGrammar(catalog.grammar, myKeys, standardLevel, count, exclude, random, excludeForms)
         }
     }
 
@@ -161,6 +166,8 @@ class SuggestionEngine(
     }
 
     companion object {
+        private val STANDARD_LEVEL = Regex("^([1-6])급$")
+
         /** Gramáticas nuevas por escena, aparte de las sugerencias normales (decidido con Jorge). */
         const val SCENE_NEW_GRAMMAR = 2
 
@@ -176,11 +183,16 @@ class SuggestionEngine(
             count: Int,
             exclude: Set<Int> = emptySet(),
             random: kotlin.random.Random = kotlin.random.Random.Default,
+            excludeForms: Set<String> = emptySet(),
         ): List<StdGrammar> {
             val from = level.coerceIn(1, 6)
             val levels = from..(from + 1).coerceAtMost(6)
+            val excludedKeys = myKeys + GrammarKeys.keys(excludeForms.toList())
             return catalog
-                .filter { g -> g.level in levels && g.id !in exclude && (g.primaryKeys + g.relatedKeys).none { it in myKeys } }
+                .filter { g ->
+                    g.level in levels && g.id !in exclude && g.form !in excludeForms &&
+                        (g.primaryKeys + g.relatedKeys).none { it in excludedKeys }
+                }
                 .distinctBy { it.form }
                 .shuffled(random)
                 .sortedBy { it.level }
@@ -196,6 +208,7 @@ class SuggestionEngine(
         newPerPage: Int,
         random: Random,
         preorderedUnseen: List<Long>? = null,
+        dueCutoff: Long = now,
     ): List<Long> {
         if (pool.isEmpty() || count <= 0) return emptyList()
         val recentCutoff = now - 12 * 60 * 60 * 1000L
@@ -203,11 +216,11 @@ class SuggestionEngine(
         val unseen = preorderedUnseen ?: pool.filter { it !in states }.shuffled(random)
 
         fun recall(s: MemoryState) = Fsrs.retrievabilityAt(
-            Fsrs.Memory(s.stability, s.difficulty, s.lastReviewAt, s.reps, s.lapses), now,
+            Fsrs.Memory(s.stability, s.difficulty, s.lastReviewAt, s.reps, s.lapses), dueCutoff,
         )
 
-        val due = seen.filter { it.dueAt <= now }.sortedBy { recall(it) }.map { it.itemId }
-        val notDue = seen.filter { it.dueAt > now }.sortedBy { it.dueAt }.map { it.itemId }
+        val due = seen.filter { it.dueAt <= dueCutoff }.sortedBy { recall(it) }.map { it.itemId }
+        val notDue = seen.filter { it.dueAt > dueCutoff }.sortedBy { it.dueAt }.map { it.itemId }
 
         val result = mutableListOf<Long>()
         val newQuota = minOf(newPerPage, unseen.size, count)

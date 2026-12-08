@@ -53,6 +53,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import com.jorge.koreandiary.sync.SharedSelection
+import com.jorge.koreandiary.scene.SceneData
 import java.time.LocalDate
 import kotlin.random.Random
 
@@ -354,8 +356,10 @@ class StudyRepository(
 
     suspend fun approvePendingWord(p: PendingWord, now: Long): Unit = db.withWriteTransaction {
         if (study.findWord(p.baseForm) == null) {
-            val id = study.insertWord(Word(baseForm = p.baseForm, type = p.type, meaning = p.meaning, source = ItemSource.DIARY))
-            review(ItemRef(ItemType.WORD, id), Fsrs.Rating.GOOD, EventKind.DISCOVERED, now, p.pageId)
+            val source = if (p.pageId == null) ItemSource.IMPORT else ItemSource.DIARY
+            val level = standardWord(p.baseForm)?.let { "${it.level}급" } ?: "desconocido"
+            val id = study.insertWord(Word(baseForm = p.baseForm, type = p.type, meaning = p.meaning, level = level, source = source))
+            if (p.pageId != null) review(ItemRef(ItemType.WORD, id), Fsrs.Rating.GOOD, EventKind.DISCOVERED, now, p.pageId)
         }
         study.deletePendingWord(p.id)
     }
@@ -427,10 +431,20 @@ class StudyRepository(
 
         if (replaceReview && !firstReview) {
             val oldEvents = memory.eventsForPage(page.id)
-            if (oldEvents.isNotEmpty()) {
-                val affectedBefore = oldEvents.filter { it.rating != null }.map { ItemRef(it.itemType, it.itemId) }.distinct()
-                memory.deleteEventsForPage(page.id)
-                affectedBefore.forEach { recalculateMemory(it) }
+            val affectedBefore = oldEvents.filter { it.rating != null }.map { ItemRef(it.itemType, it.itemId) }.distinct()
+            memory.deleteEventsForPage(page.id)
+            study.deletePendingWordsForPage(page.id)
+            affectedBefore.forEach { recalculateMemory(it) }
+            for (ref in affectedBefore) {
+                if (memory.get(ref.type, ref.id) != null || memory.eventCountForItem(ref.type, ref.id) > 0) continue
+                val source = when (ref.type) {
+                    ItemType.WORD -> study.wordsByIds(listOf(ref.id)).firstOrNull()?.source
+                    ItemType.GRAMMAR -> study.grammarByIds(listOf(ref.id)).firstOrNull()?.source
+                    else -> null
+                }
+                if (source != ItemSource.DIARY && source != ItemSource.GAP) continue
+                diary.unlinkCorrections(ref.type, ref.id)
+                if (ref.type == ItemType.WORD) study.deleteWord(ref.id) else db.syncDao().deleteGrammar(ref.id)
             }
         }
 
@@ -451,7 +465,9 @@ class StudyRepository(
         val textBySentence = response.sentences.associate { it.number to it.text }
         response.sentences.forEach { diary.insertSentence(Sentence(pageId = page.id, number = it.number, text = it.text, tense = it.tense)) }
         response.corrections.forEach { c ->
-            val explicit = c.itemRef?.let { ItemRef.parse(it) }?.takeUnless { it.isStandard }?.takeIf { inMyList(it) }
+            val explicit = c.itemRef?.let(ItemRef::parse)?.takeUnless { it.isStandard }?.takeIf {
+                refMatches(it, listOf(c.original, c.suggestion), inSentence = true)
+            }
             val ref = explicit ?: matchCorrectionItem(c, linkCandidates)
             diary.insertCorrection(
                 Correction(
@@ -626,17 +642,19 @@ class StudyRepository(
         var again = 0
         var pending = 0
         val myGrammar = study.allGrammar()
-        for (a in asked.distinctBy { it.itemRef ?: it.form.trim() }) {
+        val counted = mutableSetOf<ItemRef>()
+        for (a in asked) {
             val form = a.form.trim()
             if (form.isEmpty()) continue
             // Un id que la IA devuelve y no está en tu lista no se califica: se busca por su forma.
-            val explicit = a.itemRef?.let { ItemRef.parse(it) }?.takeUnless { it.isStandard }?.takeIf { inMyList(it) }
+            val explicit = a.itemRef?.let(ItemRef::parse)?.takeUnless { it.isStandard }?.takeIf { refMatches(it, listOf(form)) }
             val ref = explicit ?: if (a.isGrammar) {
                 findMine(form, myGrammar)?.let { ItemRef(ItemType.GRAMMAR, it.id) }
             } else {
                 study.findWord(form)?.let { ItemRef(ItemType.WORD, it.id) }
             }
             if (ref != null) {
+                if (!counted.add(ref)) continue
                 review(ref, Fsrs.Rating.AGAIN, EventKind.ASKED, now, pageId = null)
                 again++
             } else if (!a.isGrammar && study.findPendingWord(form) == null && form.all { it in '가'..'힣' }) {
@@ -647,11 +665,31 @@ class StudyRepository(
         ListenSummary(again, pending)
     }
 
-    /** ¿El ítem (una palabra o una gramática tuya) sigue en tu lista? */
-    private suspend fun inMyList(ref: ItemRef): Boolean = when (ref.type) {
-        ItemType.WORD -> study.wordsByIds(listOf(ref.id)).isNotEmpty()
-        else -> study.grammarByIds(listOf(ref.id)).isNotEmpty()
+    private fun wordMatches(base: String, text: String, inSentence: Boolean = false): Boolean {
+        if (base == text) return true
+        if (inSentence && TargetHelp.stemIn(base, text)) return true
+        val dict = dictionary
+        if (dict != null) {
+            val tokens = if (inSentence) HANGUL_TOKEN.findAll(text).map { it.value } else sequenceOf(text)
+            if (tokens.any { token -> dict.baseForms(token).any { it.form == base } }) return true
+        }
+        return !inSentence && base.length > 1 && base.endsWith("다") && Cloze.conjugated(Cloze.stem(base), text)
     }
+
+    /** Contrasta un identificador de la lista con la pregunta de Escuchar o ambos textos de una corrección. */
+    private suspend fun refMatches(ref: ItemRef, texts: List<String>, inSentence: Boolean = false): Boolean =
+        when (ref.type) {
+            ItemType.WORD -> study.wordsByIds(listOf(ref.id)).firstOrNull()?.let { word ->
+                texts.any { wordMatches(word.baseForm, it, inSentence) }
+            } == true
+            ItemType.GRAMMAR -> study.grammarByIds(listOf(ref.id)).firstOrNull()?.let { grammar ->
+                val forms = listOf(grammar.pattern) + grammar.variants.split(" | ")
+                GrammarKeys.matches(forms, texts) || (inSentence && texts.any { text ->
+                    forms.any { WorkbookCards.matchesGrammar(text, it, dictionary) }
+                })
+            } == true
+            else -> false
+        }
 
     /**
      * Lo que tiene prioridad entre los candidatos (de «Actualizar» y de los objetivos de la
@@ -1274,33 +1312,44 @@ class StudyRepository(
         now: Long,
         onPending: () -> Unit,
     ): Resolved? {
-        val explicit = u.itemRef?.let { ItemRef.parse(it) }
-        // 1. La IA lo identificó con un id de la lista.
-        if (explicit != null && !explicit.isStandard) {
-            when (explicit.type) {
-                ItemType.WORD -> study.wordsByIds(listOf(explicit.id)).firstOrNull()?.let { w ->
-                    return Resolved(explicit, isNew = false, wasSuggested = explicit in suggested, form = w.baseForm)
-                }
-                else -> study.grammarByIds(listOf(explicit.id)).firstOrNull()?.let { g ->
-                    return Resolved(explicit, isNew = false, wasSuggested = explicit in suggested, form = g.pattern, variants = g.variants.split(" | "))
-                }
-            }
-        }
-        val stdWord = if (explicit?.type == ItemType.STD_WORD) standardWordById(explicit.id) else null
-        val stdGrammar = if (explicit?.type == ItemType.STD_GRAMMAR) standardGrammarById(explicit.id) else null
-        val wasSuggested = explicit != null && explicit in suggested
+        val form = u.form.trim()
+        val explicit = u.itemRef?.let(ItemRef::parse)
+        fun acceptsWord(base: String) = form.isEmpty() || wordMatches(base, form)
+        fun acceptsGrammar(forms: List<String>) = form.isEmpty() || GrammarKeys.matches(forms, listOf(form))
+        val word = if (explicit?.type == ItemType.WORD) {
+            study.wordsByIds(listOf(explicit.id)).firstOrNull()?.takeIf { acceptsWord(it.baseForm) }
+        } else null
+        val grammar = if (explicit?.type == ItemType.GRAMMAR) {
+            myGrammar.find { it.id == explicit.id && acceptsGrammar(listOf(it.pattern) + it.variants.split(" | ")) }
+        } else null
+        val stdWord = if (explicit?.type == ItemType.STD_WORD) {
+            standardWordById(explicit.id)?.takeIf { acceptsWord(it.word) }
+        } else null
+        val stdGrammar = if (explicit?.type == ItemType.STD_GRAMMAR) {
+            standardGrammarById(explicit.id)?.takeIf { acceptsGrammar(listOf(it.form) + it.related) }
+        } else null
+        if (form.isEmpty() && word == null && grammar == null && stdWord == null && stdGrammar == null) return null
 
-        // 2. Gramática: tu base primero (por claves), luego el estándar.
-        if (stdGrammar != null || (stdWord == null && u.isGrammar)) {
-            val forms = listOfNotNull(stdGrammar?.form, u.form.takeIf { stdGrammar == null }) + (stdGrammar?.related ?: emptyList())
-            myGrammar.firstOrNull { g -> GrammarKeys.matches(listOf(g.pattern) + g.variants.split(" | "), forms) }?.let {
-                return Resolved(ItemRef(ItemType.GRAMMAR, it.id), isNew = false, wasSuggested = wasSuggested, form = it.pattern, variants = it.variants.split(" | "))
+        if (grammar != null || stdGrammar != null || (word == null && stdWord == null && u.isGrammar)) {
+            val std = stdGrammar ?: standardGrammar(grammar?.pattern ?: form)
+            val directForms = if (stdGrammar == null) listOf(form) else listOf(stdGrammar.form) + stdGrammar.related
+            val forms = directForms + listOfNotNull(std?.form) + std?.related.orEmpty()
+            fun findByForms(keys: List<String>) = myGrammar.firstOrNull {
+                GrammarKeys.matches(listOf(it.pattern) + it.variants.split(" | "), keys)
             }
-            val std = stdGrammar ?: standardGrammar(u.form)
-            if (std != null) {
-                myGrammar.firstOrNull { g -> GrammarKeys.matches(listOf(g.pattern) + g.variants.split(" | "), listOf(std.form) + std.related) }?.let {
-                    return Resolved(ItemRef(ItemType.GRAMMAR, it.id), isNew = false, wasSuggested = wasSuggested, form = it.pattern, variants = it.variants.split(" | "))
+            val mine = grammar ?: findByForms(directForms) ?: std?.let { findByForms(listOf(it.form) + it.related) }
+            val resolvedForms = forms + listOfNotNull(mine?.pattern) + mine?.variants?.split(" | ").orEmpty()
+            val wasSuggested = suggested.any { ref ->
+                when (ref.type) {
+                    ItemType.GRAMMAR -> ref.id == mine?.id
+                    ItemType.STD_GRAMMAR -> ref.id == std?.id?.toLong() || standardGrammarById(ref.id)?.let {
+                        GrammarKeys.matches(listOf(it.form) + it.related, resolvedForms)
+                    } == true
+                    else -> false
                 }
+            }
+            if (mine != null) {
+                return Resolved(ItemRef(ItemType.GRAMMAR, mine.id), false, wasSuggested, mine.pattern, mine.variants.split(" | "))
             }
             if (std == null && !looksLikeGrammar(u.form)) return null
             val point = GrammarPoint(
@@ -1321,9 +1370,12 @@ class StudyRepository(
         }
 
         // 3. Palabra: tu base, luego el estándar (para el nivel), luego validación simple.
-        val base = (stdWord?.word ?: u.form).trim()
-        study.findWord(base)?.let { return Resolved(ItemRef(ItemType.WORD, it.id), isNew = false, wasSuggested = wasSuggested, form = it.baseForm) }
+        val base = word?.baseForm ?: stdWord?.word ?: form
         val std = stdWord ?: standardWord(base)
+        val mine = word ?: study.findWord(base)
+        val wasSuggested = (std != null && ItemRef(ItemType.STD_WORD, std.id.toLong()) in suggested) ||
+            (mine != null && ItemRef(ItemType.WORD, mine.id) in suggested)
+        if (mine != null) return Resolved(ItemRef(ItemType.WORD, mine.id), false, wasSuggested, mine.baseForm)
         val dict = if (std == null) dictionaryWord(base) else null
         // Lo que no está en el estándar ni en el 한국어기초사전 va a «Por revisar»: puede ser una palabra
         // mal escrita o mal leída (así entró «이난», pedido por Jorge el 2026-11-21). Sin diccionario
@@ -1410,6 +1462,7 @@ class StudyRepository(
             else -> "La $n.ª"
         }
 
+        private val HANGUL_TOKEN = Regex("[가-힣]+")
         private val GRAMMAR_ERROR_TYPES = setOf("gramatica", "particula", "conjugacion")
 
         /**
@@ -1521,10 +1574,34 @@ class DiaryRepository(private val db: AppDatabase) {
     /** Días con páginas que cuentan para la racha (ver `COUNTS_FOR_STREAK` en Daos.kt). */
     val pagesPerDay = diary.observePagesPerDay()
 
-    suspend fun newPage(now: Long, suggestedItems: String, kind: String = PageKind.DIARY, sceneJson: String? = null): Long = db.withWriteTransaction {
-        val today = LocalDate.now().toString()
+    suspend fun hasPageToday(kind: String, date: String = LocalDate.now().toString()): Boolean =
+        diary.hasPageForDateAndKind(date, kind)
+
+    /** Solo la primera página local de cada tipo comparte selección o semilla con el otro equipo. */
+    suspend fun newPageWithSelection(
+        now: Long,
+        today: LocalDate,
+        kind: String,
+        linked: Boolean,
+        sharedSelection: suspend () -> SharedSelection?,
+        generate: suspend (Random) -> SharedSelection,
+    ): Long {
+        val date = today.toString()
+        val first = !hasPageToday(kind, date)
+        val shared = if (first && linked) sharedSelection() else null
+        val chosen = shared ?: generate(
+            if (first && linked) Random(today.toEpochDay() * 31 + kind.hashCode()) else Random.Default
+        )
+        val scene = if (kind == PageKind.SCENE) SceneData(newGrammar = chosen.newGrammar).toJson() else null
+        return db.withWriteTransaction { insertPage(now, chosen.items, kind, scene, date) }
+    }
+
+    suspend fun newPage(now: Long, suggestedItems: String, kind: String = PageKind.DIARY, sceneJson: String? = null): Long =
+        db.withWriteTransaction { insertPage(now, suggestedItems, kind, sceneJson, LocalDate.now().toString()) }
+
+    private suspend fun insertPage(now: Long, suggestedItems: String, kind: String, sceneJson: String?, today: String): Long {
         val entryId = diary.entryForDate(today)?.id ?: diary.insertEntry(DiaryEntry(date = today, createdAt = now))
-        diary.insertPage(
+        return diary.insertPage(
             DiaryPage(entryId = entryId, suggestedItems = suggestedItems, createdAt = now, updatedAt = now, kind = kind, sceneJson = sceneJson)
         )
     }

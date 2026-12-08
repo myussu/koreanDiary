@@ -11,6 +11,13 @@ class FsrsTest {
     private val t0 = 1_700_000_000_000L
 
     @Test
+    fun reconocerUnaSugerenciaElMismoDiaConservaLaEstabilidad() {
+        val previa = Fsrs.review(null, Rating.GOOD, t0).memory
+        assertTrue(Fsrs.review(previa, Rating.HARD, t0 + 1000).memory.stability >= previa.stability)
+        assertTrue(Fsrs.review(previa, Rating.AGAIN, t0 + 1000).memory.stability < previa.stability)
+    }
+
+    @Test
     fun firstGoodReviewUsesInitialStability() {
         val result = Fsrs.review(null, Rating.GOOD, t0)
         assertEquals(Fsrs.DEFAULT_WEIGHTS[2], result.memory.stability, 1e-9)

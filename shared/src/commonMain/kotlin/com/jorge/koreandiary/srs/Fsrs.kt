@@ -116,10 +116,13 @@ object Fsrs {
         return min(longTerm, shortTermCap)
     }
 
-    /** Repaso el mismo día: la estabilidad cambia poco. */
+    /**
+     * A diferencia de FSRS-6 estándar, [Rating.HARD] el mismo día conserva como mínimo la
+     * estabilidad previa porque usar bien una sugerencia demuestra reconocimiento correcto.
+     */
     private fun shortTermStability(s: Double, g: Int): Double {
         var increase = exp(w[17] * (g - 3 + w[18])) * s.pow(-w[19])
-        if (g >= 3) increase = max(increase, 1.0)
+        if (g >= 2) increase = max(increase, 1.0)
         return s * increase
     }
 }

@@ -8,6 +8,10 @@ import com.jorge.koreandiary.ai.Prompts
 import com.jorge.koreandiary.ai.SentenceDto
 import com.jorge.koreandiary.ai.UsedItemDto
 import com.jorge.koreandiary.data.DiaryRepository
+import com.jorge.koreandiary.data.ItemSource
+import com.jorge.koreandiary.data.db.EventKind
+import com.jorge.koreandiary.data.db.StudyChange
+import com.jorge.koreandiary.data.db.PendingWord
 import com.jorge.koreandiary.data.ItemRef
 import com.jorge.koreandiary.data.StudyRepository
 import com.jorge.koreandiary.data.db.AppDatabase
@@ -33,6 +37,155 @@ import org.junit.Test
  * gramática nueva de la escena que usas en las líneas de después también entra a tu lista.
  */
 class ReviewAgainTest {
+
+    @Test
+    fun lagunasSinIdConservanSuOrigenYReconocimiento() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder<AppDatabase>().setDriver(BundledSQLiteDriver()).build()
+        try {
+            val catalog = StandardCatalog { name ->
+                if (name == "vocab.tsv") listOf("1\t2\t학교\t\t명사\t") else listOf(
+                    "102\t2\t표현\t-거든\t\t", "118\t3\t표현\t-거든\t\t",
+                )
+            }
+            val repo = StudyRepository(db, catalog)
+            val diary = DiaryRepository(db)
+            val used = listOf(UsedItemDto(null, "학교", "sustantivo", true), UsedItemDto(null, "-거든", "gramatica", true))
+            repeat(2) { intento ->
+                val id = diary.newPage(100L, "${ItemType.STD_WORD}:1,${ItemType.STD_GRAMMAR}:118")
+                val result = repo.applyCorrection(diary.page(id)!!, CorrectionResponse(emptyList(), emptyList(), used), 200L)
+                assertEquals(if (intento == 0) 1 else 0, result.newWords)
+                assertEquals(if (intento == 0) 1 else 0, result.newGrammar)
+                assertEquals(listOf(2, 2), db.memoryDao().eventsForPage(id).map { it.rating })
+            }
+            assertEquals(ItemSource.GAP, db.studyDao().allWords().single().source)
+            assertEquals(ItemSource.GAP, db.studyDao().allGrammar().single().source)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun referenciasIntercambiadasSeResuelvenPorElCoreano() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder<AppDatabase>().setDriver(BundledSQLiteDriver()).build()
+        try {
+            val dao = db.studyDao()
+            val gato = dao.insertWord(Word(baseForm = "고양이", type = "sustantivo", source = ItemSource.IMPORT))
+            val escuela = dao.insertWord(Word(baseForm = "학교", type = "sustantivo", source = ItemSource.IMPORT))
+            val universidad = dao.insertWord(Word(baseForm = "대학교", type = "sustantivo", source = ItemSource.IMPORT))
+            val estudiar = dao.insertWord(Word(baseForm = "공부하다", type = "verbo", source = ItemSource.IMPORT))
+            val estudio = dao.insertWord(Word(baseForm = "공부", type = "sustantivo", source = ItemSource.IMPORT))
+            val repo = StudyRepository(db, StandardCatalog { emptyList() })
+            val diary = DiaryRepository(db)
+            val id = diary.newPage(100, "")
+            val usado = UsedItemDto("w$gato", "학교", "sustantivo", false)
+            val subcadena = UsedItemDto("w$escuela", "대학교", "sustantivo", true)
+            val sustantivoVsVerbo = UsedItemDto("w$estudiar", "공부", "sustantivo", true)
+            val correccion = CorrectionDto(1, "학고", "학교", "ortografia", "Corrige la consonante.", "w$gato")
+            repo.applyCorrection(
+                diary.page(id)!!,
+                CorrectionResponse(emptyList(), listOf(correccion), listOf(usado, subcadena, sustantivoVsVerbo)),
+                200,
+            )
+            assertEquals(escuela, db.diaryDao().corrections(id).single().itemId)
+            assertEquals(setOf(escuela, universidad, estudio), db.memoryDao().eventsForPage(id).map { it.itemId }.toSet())
+            assertEquals(0, db.memoryDao().eventCountForItem(ItemType.WORD, estudiar))
+            repo.applyListenQuestions(listOf(usado), 300)
+            assertEquals(2, db.memoryDao().eventCountForItem(ItemType.WORD, escuela))
+            assertEquals(0, db.memoryDao().eventCountForItem(ItemType.WORD, gato))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun referenciasDeCatalogoYGramaticaIntercambiadasNoAcreditanLaSugerencia() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder<AppDatabase>().setDriver(BundledSQLiteDriver()).build()
+        try {
+            val repo = StudyRepository(db, StandardCatalog { name ->
+                if (name == "vocab.tsv") listOf("1\t1\t고양이\t\t명사\t", "2\t1\t학교\t\t명사\t")
+                else listOf("1\t2\t표현\t-거든\t\t", "2\t3\t표현\t-는데\t\t")
+            })
+            val dao = db.studyDao()
+            val previa = dao.insertGrammar(GrammarPoint(unit = null, level = "?", pattern = "-고", variants = "", appliesTo = "", source = ItemSource.MANUAL))
+            val diario = DiaryRepository(db)
+            val id = diario.newPage(100, "${ItemType.STD_WORD}:1,${ItemType.STD_GRAMMAR}:1")
+            val usados = listOf(UsedItemDto("sv1", "학교", "sustantivo", true), UsedItemDto("sg1", "-는데", "gramatica", true),
+                UsedItemDto("g$previa", "-거든", "gramatica", true))
+            repo.applyCorrection(diario.page(id)!!, CorrectionResponse(emptyList(), emptyList(), usados), 200)
+            val notas = repo.observePageReviews(id).first().associate { it.label to it.rating }
+            assertEquals(mapOf("학교" to 3, "-는데" to 3, "-거든" to 2), notas)
+            assertNull(dao.findWord("고양이"))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun aprobarPendientesHeredaNivelYSoloCalificaLaProduccionDelDiario() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder<AppDatabase>().setDriver(BundledSQLiteDriver()).build()
+        try {
+            val repo = StudyRepository(db, StandardCatalog { listOf("1\t3\t학교\t\t명사\t", "2\t2\t식당\t\t명사\t") })
+            val pagina = DiaryRepository(db).newPage(100, "")
+            val dao = db.studyDao()
+            for ((forma, origen) in listOf("학교" to null, "식당" to pagina)) {
+                val pendiente = PendingWord(baseForm = forma, type = "sustantivo", meaning = null, pageId = origen, createdAt = 100)
+                repo.approvePendingWord(pendiente.copy(id = dao.insertPendingWord(pendiente)), 200)
+                assertNull(dao.findPendingWord(forma))
+            }
+            val importada = dao.findWord("학교")!!
+            assertEquals(ItemSource.IMPORT, importada.source)
+            assertEquals("3급", importada.level)
+            assertNull(db.memoryDao().get(ItemType.WORD, importada.id))
+            assertEquals(0, db.memoryDao().eventCountForItem(ItemType.WORD, importada.id))
+            val escrita = dao.findWord("식당")!!
+            assertEquals(ItemSource.DIARY, escrita.source)
+            assertEquals("2급", escrita.level)
+            val evento = db.memoryDao().eventsForPage(pagina).single()
+            assertEquals(escrita.id, evento.itemId)
+            assertEquals(Fsrs.Rating.GOOD.value, evento.rating)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun reemplazarLimpiaGramaticaYPendientesYRespetaAltasPrevias() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder<AppDatabase>().setDriver(BundledSQLiteDriver()).build()
+        try {
+            val dao = db.studyDao()
+            val repo = StudyRepository(db, StandardCatalog { name ->
+                if (name == "grammar.tsv") listOf("1\t3\t표현\t-거든\t\t") else emptyList()
+            })
+            val diary = DiaryRepository(db)
+            val pagina = diary.page(diary.newPage(100, "${ItemType.STD_GRAMMAR}:1"))!!
+            val libro = dao.insertWord(Word(baseForm = "책", type = "sustantivo", source = ItemSource.IMPORT))
+            val manual = dao.insertGrammar(GrammarPoint(unit = null, level = "?", pattern = "-고", variants = "", appliesTo = "", source = ItemSource.MANUAL))
+            val conSemilla = dao.insertWord(Word(baseForm = "바다", type = "sustantivo", source = ItemSource.GAP))
+            db.syncDao().save(listOf(StudyChange("seed/${ItemType.WORD}/바다", "[2,5,1,1,0,1000]", 1, "pc", null, false)))
+            val conEvento = dao.insertWord(Word(baseForm = "하늘", type = "sustantivo", source = ItemSource.DIARY))
+            val otraPagina = diary.page(diary.newPage(100, "${ItemType.WORD}:$conEvento"))!!
+            repo.applyCorrection(otraPagina, CorrectionResponse(emptyList(), emptyList(), emptyList()), 150)
+            val usados = listOf(
+                UsedItemDto(null, "-거든", "gramatica", true), UsedItemDto(null, "이난", "otro", false),
+                UsedItemDto(null, "바다", "sustantivo", true), UsedItemDto(null, "하늘", "sustantivo", true),
+                UsedItemDto("w$libro", "책", "sustantivo", true), UsedItemDto("g$manual", "-고", "gramatica", true),
+            )
+            repo.applyCorrection(pagina, CorrectionResponse(emptyList(), emptyList(), usados), 200)
+            assertNotNull(dao.findPendingWord("이난"))
+            assertEquals(ItemSource.GAP, dao.findGrammar("-거든")!!.source)
+            repo.applyCorrection(pagina, CorrectionResponse(emptyList(), emptyList(), emptyList()), 300, replaceReview = true)
+            assertNull(dao.findPendingWord("이난"))
+            assertNull(dao.findGrammar("-거든"))
+            assertEquals(manual, dao.findGrammar("-고")!!.id)
+            assertEquals(libro, dao.findWord("책")!!.id)
+            assertEquals(conSemilla, dao.findWord("바다")!!.id)
+            assertEquals(1, db.memoryDao().get(ItemType.WORD, conSemilla)!!.reps)
+            assertEquals(conEvento, dao.findWord("하늘")!!.id)
+            assertEquals(EventKind.SUGGESTED_UNUSED, db.memoryDao().eventsForPage(otraPagina.id).single().kind)
+        } finally {
+            db.close()
+        }
+    }
 
     @Test
     fun aSecondReviewCountsOnlyWhatIsNew() = runBlocking {
@@ -297,7 +450,6 @@ class ReviewAgainTest {
             )
             val sisterId = db.studyDao().findWord("여동생")!!.id
             val mondayId = db.studyDao().findWord("월요일")!!.id
-            val restaurantId = db.studyDao().findWord("식당")!!.id
             assertEquals(1, db.memoryDao().get(ItemType.WORD, sisterId)!!.lapses)
             assertEquals(1, db.memoryDao().get(ItemType.WORD, mondayId)!!.lapses)
 
@@ -317,18 +469,20 @@ class ReviewAgainTest {
                 replaceReview = true,
             )
 
+            assertNull(db.studyDao().findWord("월요일"))
             val sundayId = db.studyDao().findWord("일요일")!!.id
             assertNull("월요일 no estuvo en la página limpia: su memoria debe desaparecer", db.memoryDao().get(ItemType.WORD, mondayId))
             val sisterMem = db.memoryDao().get(ItemType.WORD, sisterId)!!
             assertEquals(2, sisterMem.reps)
             assertEquals(0, sisterMem.lapses)
-            val restaurantMem = db.memoryDao().get(ItemType.WORD, restaurantId)!!
+            val restaurantMem = db.memoryDao().get(ItemType.WORD, db.studyDao().findWord("식당")!!.id)!!
             assertEquals(1, restaurantMem.reps)
             assertEquals(1, restaurantMem.lapses)
             assertNotNull(db.memoryDao().get(ItemType.WORD, sundayId))
 
             val pageReviews = study.observePageReviews(page2).first()
             assertEquals(setOf("여동생", "일요일", "식당"), pageReviews.map { it.label }.toSet())
+            assertTrue(pageReviews.first { it.label == "식당" }.isNew)
             assertTrue(pageReviews.first { it.label == "식당" }.isFailed)
             assertFalse(pageReviews.first { it.label == "여동생" }.isFailed)
 

@@ -175,6 +175,14 @@ class SceneTest {
     }
 
     @Test
+    fun unaLagunaExcluyeOtrasAcepcionesDeLaMismaForma() {
+        val catalogo = listOf(g(102, 3, "-거든"), g(118, 3, "-거든"), g(119, 3, "-는데"))
+        val elegidas = SuggestionEngine.pickNewGrammar(catalogo, emptySet(), 3, 2,
+            exclude = setOf(102), excludeForms = setOf("-거든"))
+        assertEquals(listOf(119), elegidas.map { it.id })
+    }
+
+    @Test
     fun newGrammarAtTheTopLevelStaysInRange() {
         val picked = SuggestionEngine.pickNewGrammar(catalog + g(8, 6, "-기 마련이다"), emptySet(), level = 6, count = 2)
         assertEquals(listOf(8), picked.map { it.id })

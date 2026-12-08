@@ -66,6 +66,7 @@ Este documento guarda **qué** se decidió con Jorge, **por qué** se eligió es
      - **Nivel 2:** Cotidianas del estándar **sin Anki** → nunca quedan enterradas por jerga minada.
      - **Nivel 3:** Cotidianas del estándar **Nuevas en Anki** → todavía no las estudiaste ahí, esperan un poco.
      - **Nivel 4:** Palabras **fuera del estándar** (jerga de ficción, términos muy raros o técnicos como `헬레틱`), incluso si están Maduras en Anki → aparecen recién cuando ya cubriste las cotidianas disponibles (o siempre puedes usarlas libremente).
+  - **Opción A.** Las dos plazas de `newWordsPerPage` son el mínimo reservado cuando hay suficientes palabras nunca usadas y muchas vencidas. Si las vencidas dejan plazas libres, se ocupan con más palabras nunca usadas antes de recurrir a las que todavía no vencen.
   - **Proxy de «cotidiano»:** se usa el catálogo oficial del 국립국어원 (`assets/standard/vocab.tsv`, 10.635 palabras en niveles 1–6), ya incluido en la app sin dependencias ni IA.
   - **Determinismo entre equipos:** se ordena por `baseForm` antes de barajar con la semilla diaria (`DriveStudyTest.dailyPicksAreIndependentOfLocalRowNumbers`) para que PC y celular saquen las mismas sugerencias del día independientemente de los IDs internos de SQLite.
 - **Opciones descartadas:**
@@ -255,3 +256,18 @@ Este documento guarda **qué** se decidió con Jorge, **por qué** se eligió es
 - **Cómo cambiarlo en el futuro:**
   - Selección y corrección de oraciones por ítem: `StudyRepository.itemUsage` (`Repositories.kt`), `Cloze.applyCorrections` (`Cloze.kt`) y `TargetHelp.stemIn` (`TargetHelp.kt`).
   - Guardia de tarjeta y UI: `WorkbookCards.studyWordCard` (`WorkbookCards.kt`) y `WordDetailPane` (`StudyScreen.kt`).
+
+---
+
+## D-15 · Calificación de la producción y selección local por página
+
+**8 de diciembre de 2026**
+
+- Usar bien una palabra o estructura vista en una sugerencia, una escena o el cuaderno cuenta como reconocimiento (`HARD`), incluso cuando la IA omite el identificador del catálogo. Si se incorpora a la lista por ese uso, su origen es «laguna». En las primeras 24 horas este acierto conserva al menos la estabilidad previa. Un fallo sigue recibiendo `AGAIN`.
+- Se contrasta el identificador de la IA con la palabra, sus conjugaciones o las variantes gramaticales. Ante una discrepancia, se resuelve la forma escrita o se enlaza la corrección usando los ítems de la página.
+- Reemplazar un repaso retira los pendientes de esa página y recalcula la memoria. Se eliminan las altas de diario o laguna que quedaron sin eventos ni memoria de sincronización. Al registrar la lectura corregida, un descubrimiento genuino vuelve a figurar como «+ nueva».
+- Aprobar una palabra de «Por revisar» conserva el nivel del catálogo. Una palabra de una página recibe un primer acierto. Las de Importar y Escuchar quedan como importadas y disponibles para su primer uso.
+- La primera página local del día de cada tipo puede copiar la selección de Drive o usar la semilla diaria compartida. Las siguientes generan su propia selección. Entran los vencimientos hasta el final del día local y se excluyen los repasos de las últimas 12 horas reales. Para las palabras nunca usadas cuentan las etapas de Anki en vivo y las sincronizadas, conservando la más avanzada.
+- La gramática agregada a mano participa en las sugerencias. Las escenas excluyen las formas ya ofrecidas como laguna aunque otra acepción tenga distinto identificador. Fuera del catálogo, solo los niveles escritos de `1급` a `6급` se consideran niveles del estándar.
+
+La implementación está en `Fsrs.kt`, `SuggestionEngine.kt`, `Repositories.kt`, `Daos.kt`, `NewPage.kt` y `PageViewModel.kt`.

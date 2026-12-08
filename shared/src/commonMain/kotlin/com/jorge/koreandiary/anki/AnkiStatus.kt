@@ -77,6 +77,9 @@ data class AnkiSnapshot(
     fun stageByWord(): Map<String, AnkiStage> = cards.mapValues { it.value.stage }
 
     companion object {
+        fun stagesForSuggestions(local: AnkiSnapshot?, shared: AnkiSnapshot?): Map<String, AnkiStage> =
+            (shared?.merge(local?.cards.orEmpty()) ?: local)?.stageByWord().orEmpty()
+
         fun decode(raw: String?): AnkiSnapshot? {
             if (raw.isNullOrBlank()) return null
             return runCatching {

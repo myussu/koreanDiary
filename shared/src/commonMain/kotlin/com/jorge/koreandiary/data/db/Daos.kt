@@ -76,9 +76,9 @@ interface StudyDao {
     /**
      * Gramática a sugerir: la de los niveles elegidos (p. ej. base y 3A) más toda la que
      * detectaste en tus diarios, que ya sabes que usas, y la que elegiste agregar desde el workbook o
-     * desde «Para agregar» (estándar).
+     * desde «Para agregar» (estándar) o a mano.
      */
-    @Query("SELECT id FROM grammar_points WHERE level IN (:levels) OR source IN ('diario', 'laguna', 'workbook', 'estandar') ORDER BY pattern")
+    @Query("SELECT id FROM grammar_points WHERE level IN (:levels) OR source IN ('diario', 'laguna', 'workbook', 'estandar', 'manual') ORDER BY pattern")
     suspend fun grammarIdsForLevels(levels: List<String>): List<Long>
 
     @Insert
@@ -92,6 +92,9 @@ interface StudyDao {
 
     @Query("DELETE FROM pending_words WHERE id = :id")
     suspend fun deletePendingWord(id: Long)
+
+    @Query("DELETE FROM pending_words WHERE pageId = :pageId")
+    suspend fun deletePendingWordsForPage(pageId: Long)
 }
 
 @Dao
@@ -145,6 +148,9 @@ interface MemoryDao {
     @Query("DELETE FROM review_events WHERE pageId = :pageId")
     suspend fun deleteEventsForPage(pageId: Long)
 
+    @Query("SELECT COUNT(*) FROM review_events WHERE itemType = :itemType AND itemId = :itemId")
+    suspend fun eventCountForItem(itemType: String, itemId: Long): Int
+
     /** Historial calificado de un ítem en orden cronológico (mismo orden que StudyProjection). */
     @Query("SELECT * FROM review_events WHERE itemType = :itemType AND itemId = :itemId AND rating IS NOT NULL ORDER BY at, syncId")
     suspend fun ratedEventsForItem(itemType: String, itemId: Long): List<ReviewEvent>
@@ -166,6 +172,9 @@ data class RatedItem(val itemType: String, val itemId: Long)
 
 @Dao
 interface DiaryDao {
+
+    @Query("SELECT EXISTS(SELECT 1 FROM pages JOIN entries ON pages.entryId = entries.id WHERE entries.date = :date AND pages.kind = :kind)")
+    suspend fun hasPageForDateAndKind(date: String, kind: String): Boolean
     @Insert
     suspend fun insertEntry(entry: DiaryEntry): Long
 

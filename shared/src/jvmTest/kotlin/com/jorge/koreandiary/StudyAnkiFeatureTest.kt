@@ -7,6 +7,12 @@ import com.jorge.koreandiary.anki.AnkiDecks
 import com.jorge.koreandiary.anki.AnkiImportWord
 import com.jorge.koreandiary.anki.AnkiSnapshot
 import com.jorge.koreandiary.anki.AnkiStage
+import com.jorge.koreandiary.data.DiaryRepository
+import com.jorge.koreandiary.data.db.GrammarPoint
+import com.jorge.koreandiary.data.db.PageKind
+import com.jorge.koreandiary.sync.SharedSelection
+import java.time.LocalDate
+import java.time.ZoneId
 import com.jorge.koreandiary.data.GrammarSaveResult
 import com.jorge.koreandiary.data.ItemSource
 import com.jorge.koreandiary.data.StudyRepository
@@ -56,6 +62,96 @@ class StudyAnkiFeatureTest {
     private fun memoryDb(): AppDatabase = Room.inMemoryDatabaseBuilder<AppDatabase>()
         .setDriver(BundledSQLiteDriver())
         .build()
+
+    @Test
+    fun vencimientosLocalesYEnfriamientoRealConRellenoDeNuevas() = runBlocking {
+        val db = memoryDb()
+        try {
+            val dao = db.studyDao()
+            val memoria = db.memoryDao()
+            val motor = SuggestionEngine(dao, memoria, testCatalog())
+            val zona = ZoneId.of("America/Lima")
+            val hoy = LocalDate.of(2026, 12, 8)
+            val ahora = hoy.atTime(9, 0).atZone(zona).toInstant().toEpochMilli()
+            val fin = hoy.plusDays(1).atStartOfDay(zona).toInstant().toEpochMilli() - 1
+            suspend fun palabra(forma: String) = dao.insertWord(Word(baseForm = forma, type = "sustantivo", source = ItemSource.IMPORT))
+            suspend fun repasada(forma: String, horas: Long, vence: Long): Long {
+                val id = palabra(forma)
+                memoria.upsert(MemoryState(ItemType.WORD, id, 2.0, 5.0, ahora - horas * 3_600_000L, vence, 2, 1))
+                return id
+            }
+            val ayer = repasada("식당", 13, fin)
+            repasada("학교", 10, ahora)
+            repasada("의도", 30, fin + 1)
+            val nueva = palabra("바다")
+            val otra = palabra("하늘")
+            suspend fun sugeridas(cantidad: Int) = motor.suggest(
+                ahora, emptyList(), 3, wordCount = cantidad, newWordsPerPage = 1, dueCutoff = fin,
+            ).words.map { it.id }.toSet()
+            assertTrue(ayer in sugeridas(2))
+            assertEquals(setOf(ayer, nueva, otra), sugeridas(3))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun sugiereGramaticaManualYReconoceSoloNivelesEstandarCompletos() = runBlocking {
+        val db = memoryDb()
+        try {
+            val dao = db.studyDao()
+            val motor = SuggestionEngine(dao, db.memoryDao(), testCatalog())
+            val ids = listOf("?" to "-는데", "3급" to "-거든").map { (nivel, forma) ->
+                dao.insertGrammar(GrammarPoint(unit = null, level = nivel, pattern = forma, variants = "", appliesTo = "", source = ItemSource.MANUAL))
+            }.toSet()
+            assertEquals(ids, dao.grammarIdsForLevels(listOf("4A")).toSet())
+            assertEquals(ids, motor.suggest(100, listOf("4A"), 3).grammar.map { it.id }.toSet())
+            val palabras = listOf("4A", "TOPIK 1", " 3급 ").mapIndexed { i, nivel ->
+                Word(id = i + 1L, baseForm = listOf("바다", "하늘", "나비")[i], type = "sustantivo", level = nivel, source = ItemSource.IMPORT)
+            }
+            val etapas = palabras.take(2).associate { it.baseForm to AnkiStage.MATURE }
+            assertEquals(3L, motor.rankUnseenWords(palabras, 3, etapas, Random(1)).first())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun soloLaPrimeraPaginaLocalDeCadaTipoUsaDrive() = runBlocking {
+        val db = memoryDb()
+        try {
+            val diario = DiaryRepository(db)
+            val hoy = LocalDate.of(2026, 12, 8)
+            val primera = diario.newPageWithSelection(1, hoy, PageKind.DIARY, true,
+                sharedSelection = { SharedSelection("word:1", emptyList()) },
+                generate = { error("Ya hay una selección compartida") })
+            assertEquals("word:1", diario.page(primera)!!.suggestedItems)
+            val segunda = diario.newPageWithSelection(2, hoy, PageKind.DIARY, true,
+                sharedSelection = { error("La segunda página debe generar sus sugerencias") }) { azar ->
+                assertTrue(azar === Random.Default)
+                SharedSelection("word:2", emptyList())
+            }
+            assertEquals("word:2", diario.page(segunda)!!.suggestedItems)
+            assertFalse(diario.hasPageToday(PageKind.SCENE, hoy.toString()))
+            diario.newPageWithSelection(3, hoy, PageKind.SCENE, true, sharedSelection = { null }) { azar ->
+                assertEquals(Random(hoy.toEpochDay() * 31 + PageKind.SCENE.hashCode()).nextInt(), azar.nextInt())
+                SharedSelection("", emptyList())
+            }
+            assertFalse(diario.hasPageToday(PageKind.DIARY, hoy.plusDays(1).toString()))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun sugerenciasCombinanAnkiLocalYCompartido() {
+        val local = AnkiSnapshot(2, mapOf("학교" to AnkiCardInfo("학교", "4A", AnkiStage.NEW),
+            "바다" to AnkiCardInfo("바다", "4A", AnkiStage.LEARNING)))
+        val compartido = AnkiSnapshot(1, mapOf("학교" to AnkiCardInfo("학교", "4A", AnkiStage.MATURE)))
+        assertEquals(local.stageByWord(), AnkiSnapshot.stagesForSuggestions(local, null))
+        assertEquals(mapOf("학교" to AnkiStage.MATURE, "바다" to AnkiStage.LEARNING),
+            AnkiSnapshot.stagesForSuggestions(local, compartido))
+    }
 
     @Test
     fun ankiDecksFiltersOnlyOwnCoreanoVocabDecksExcludingEvitaAndOldDecks() {

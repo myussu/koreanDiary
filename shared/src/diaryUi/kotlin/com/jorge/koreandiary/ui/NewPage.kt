@@ -3,28 +3,37 @@ package com.jorge.koreandiary.ui
 import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.data.db.ItemType
 import com.jorge.koreandiary.data.db.PageKind
-import com.jorge.koreandiary.scene.SceneData
-import java.time.LocalDate
-import kotlin.random.Random
+import com.jorge.koreandiary.anki.AnkiSnapshot
+import com.jorge.koreandiary.sync.SharedSelection
+import java.time.ZoneId
+import java.time.Instant
 
 suspend fun newPageWithSuggestions(container: AppContainer, kind: String): Long {
     val s = container.settings.state.value
     val now = System.currentTimeMillis()
-    container.driveSync.selection(kind)?.let { chosen ->
-        val scene = if (kind == PageKind.SCENE) SceneData(newGrammar = chosen.newGrammar).toJson() else null
-        return container.diary.newPage(now, chosen.items, kind, scene)
+    val zone = ZoneId.systemDefault()
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val dueCutoff = endOfLocalDay(now, zone)
+    return container.diary.newPageWithSelection(
+        now, today, kind, container.driveSync.state.value.connected,
+        sharedSelection = { container.driveSync.selection(kind) },
+    ) { random ->
+        val suggestions = container.suggestions.suggest(
+            now, s.grammarLevelList, s.standardLevel,
+            ankiStages = currentAnkiStages(container), random = random, dueCutoff = dueCutoff,
+        )
+        val fresh = if (kind == PageKind.SCENE) container.suggestions.newGrammarForScene(
+            s.standardLevel, exclude = suggestions.gapGrammar.map { it.id }.toSet(),
+            excludeForms = suggestions.gapGrammar.map { it.form }.toSet(), random = random,
+        ) else emptyList()
+        val items = (listOf(suggestions.encode()) + fresh.map { "${ItemType.STD_GRAMMAR}:${it.id}" })
+            .filter { it.isNotEmpty() }.joinToString(",")
+        SharedSelection(items, fresh.map { it.id })
     }
-    // También coincide la primera página del día, aunque los dos la abran antes de intercambiarla.
-    val linked = container.driveSync.state.value.connected
-    val day = LocalDate.now().toEpochDay()
-    val random = if (linked) Random(day * 31 + kind.hashCode()) else Random.Default
-    val reference = if (linked) day * com.jorge.koreandiary.srs.Fsrs.DAY_MS else now
-    val ankiStages = container.driveSync.sharedAnkiStatus()?.stageByWord().orEmpty()
-    val suggestions = container.suggestions.suggest(reference, s.grammarLevelList, s.standardLevel, ankiStages = ankiStages, random = random)
-    if (kind != PageKind.SCENE) return container.diary.newPage(now, suggestions.encode(), kind)
-    val fresh = container.suggestions.newGrammarForScene(s.standardLevel, exclude = suggestions.gapGrammar.map { it.id }.toSet(), random = random)
-    val items = (listOf(suggestions.encode()) + fresh.map { "${ItemType.STD_GRAMMAR}:${it.id}" })
-        .filter { it.isNotEmpty() }
-        .joinToString(",")
-    return container.diary.newPage(now, items, kind, SceneData(newGrammar = fresh.map { it.id }).toJson())
 }
+
+internal fun endOfLocalDay(now: Long, zone: ZoneId = ZoneId.systemDefault()): Long =
+    Instant.ofEpochMilli(now).atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
+
+internal suspend fun currentAnkiStages(container: AppContainer) =
+    AnkiSnapshot.stagesForSuggestions(container.anki.status.value, container.driveSync.sharedAnkiStatus())
