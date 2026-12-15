@@ -39,7 +39,17 @@ class AndroidAnkiBridge(private val c: AppContainer) : AnkiStudyBridge {
         }
     }
 
+    override fun isInstalled(): Boolean = droid.installed()
+
     override fun needsPermission(): Boolean = droid.installed() && !droid.permitted()
+
+    override suspend fun existingKeys(words: List<WordCard>, sentences: List<SentenceCard>): Set<String> {
+        if (droid.installed() && droid.permitted()) {
+            return miner.alreadyInAnki(words, sentences)
+        }
+        val known = _status.value?.cards ?: return emptySet()
+        return words.filter { it.word.trim() in known }.map(WorkbookCards::key).toSet()
+    }
 
     override suspend fun refresh(existingForms: Set<String>): AnkiRefreshResult = withContext(Dispatchers.IO) {
         if (!droid.installed()) {
@@ -125,6 +135,58 @@ class AndroidAnkiBridge(private val c: AppContainer) : AnkiStudyBridge {
             throw e
         } catch (e: Exception) {
             AnkiSendResult(sent = false, message = e.message ?: "No se pudo mandar la tarjeta a AnkiDroid.")
+        }
+    }
+
+    override suspend fun sendBatch(
+        words: List<WordCard>,
+        sentences: List<SentenceCard>,
+        wordDeck: String,
+        sentenceDeck: String,
+        createMissing: Boolean,
+        progress: (String) -> Unit,
+    ): AnkiBatchOutcome {
+        if (!droid.installed()) {
+            return AnkiBatchOutcome.Sent(0, 0, 0, emptySet(), message = "Instala AnkiDroid en este celular para mandar tarjetas.")
+        }
+        if (!droid.permitted()) {
+            return AnkiBatchOutcome.Sent(0, 0, 0, emptySet(), message = "Concede el permiso de AnkiDroid antes de mandar tarjetas.")
+        }
+        return try {
+            when (val outcome = miner.send(words, sentences, wordDeck, sentenceDeck, createMissing, progress)) {
+                is AnkiMiner.Outcome.MissingTypes -> AnkiBatchOutcome.MissingTypes(outcome.names)
+                is AnkiMiner.Outcome.Sent -> {
+                    if (outcome.words > 0) {
+                        val shortDeck = AnkiDecks.shortSubdeck(wordDeck)
+                        val updated = LinkedHashMap(live.value)
+                        words.forEach { w ->
+                            if (WorkbookCards.key(w) in outcome.keys) {
+                                val form = w.word.trim()
+                                updated.putIfAbsent(form, AnkiCardInfo(form, shortDeck, AnkiStage.NEW))
+                            }
+                        }
+                        live.value = updated
+                    }
+                    AnkiBatchOutcome.Sent(
+                        words = outcome.words,
+                        sentences = outcome.sentences,
+                        already = outcome.already,
+                        keys = outcome.keys,
+                        audioNote = outcome.audioNote,
+                        message = outcome.message,
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AnkiBatchOutcome.Sent(
+                words = 0,
+                sentences = 0,
+                already = 0,
+                keys = emptySet(),
+                message = e.message ?: "No se pudieron mandar las tarjetas a AnkiDroid.",
+            )
         }
     }
 }

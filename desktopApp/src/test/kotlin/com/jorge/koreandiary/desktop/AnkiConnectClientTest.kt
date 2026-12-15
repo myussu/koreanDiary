@@ -1,10 +1,26 @@
 package com.jorge.koreandiary.desktop
 
+import com.jorge.koreandiary.anki.AnkiBatchOutcome
 import com.jorge.koreandiary.anki.AnkiStage
+import com.jorge.koreandiary.anki.GrammarNote
 import com.jorge.koreandiary.anki.MaruCards
+import com.jorge.koreandiary.anki.SentenceCard
+import com.jorge.koreandiary.anki.SentenceWord
 import com.jorge.koreandiary.anki.WordCard
+import com.jorge.koreandiary.anki.WorkbookCards
+import com.jorge.koreandiary.data.standard.StandardCatalog
 import com.jorge.koreandiary.desktop.anki.AnkiConnectClient
+import com.jorge.koreandiary.desktop.anki.DesktopAnkiAudio
+import com.jorge.koreandiary.desktop.anki.DesktopAnkiBridge
+import com.jorge.koreandiary.dictionary.KoreanDictionary
+import com.jorge.koreandiary.kiwi.KiwiService
+import com.jorge.koreandiary.listen.PcmAudio
+import com.jorge.koreandiary.settings.AppSettings
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -14,7 +30,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetSocketAddress
+import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 class AnkiConnectClientTest {
 
@@ -211,6 +229,240 @@ class AnkiConnectClientTest {
             assertEquals("Causativo de 줄다 (disminuir · to decrease) · N을/를 줄이다", fields.getString("Usage"))
         } finally {
             server.stop(0)
+        }
+    }
+
+    @Test
+    fun storesMediaCreatesMaruSentenceModelSendsAudioAndDetectsSentenceDuplicates() = runBlocking {
+        val createdDecks = CopyOnWriteArrayList<String>()
+        val createdModels = CopyOnWriteArrayList<String>()
+        val storedMedia = CopyOnWriteArrayList<String>()
+        val addedNotes = CopyOnWriteArrayList<JSONObject>()
+        val storedSentenceNotes = CopyOnWriteArrayList<Pair<Long, String>>()
+        val nextNoteId = AtomicInteger(700)
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val req = JSONObject(ex.requestBody.readBytes().toString(Charsets.UTF_8))
+            val action = req.getString("action")
+            val params = req.optJSONObject("params") ?: JSONObject()
+            val result: Any = when (action) {
+                "deckNames" -> JSONArray(listOf("Coreano::3A::Words") + createdDecks)
+                "createDeck" -> {
+                    createdDecks += params.getString("deck")
+                    1L
+                }
+                "modelNames" -> JSONArray(listOf(MaruCards.WORD_MODEL) + createdModels)
+                "modelFieldNames" -> {
+                    if (params.getString("modelName") == MaruCards.SENTENCE_MODEL) JSONArray(MaruCards.SENTENCE_FIELDS)
+                    else JSONArray(MaruCards.WORD_FIELDS)
+                }
+                "modelStyling" -> JSONObject().put("css", "/* maru-model-v3 */\n/* maru-sentence-v2 */")
+                "createModel" -> {
+                    createdModels += params.getString("modelName")
+                    JSONObject()
+                }
+                "storeMediaFile" -> {
+                    val name = params.getString("filename")
+                    storedMedia += name
+                    name
+                }
+                "findCards" -> JSONArray()
+                "findNotes" -> {
+                    // Simula la búsqueda por subcadena real de Anki (`Sentence:"..."`).
+                    val q = params.getString("query")
+                    val terms = Regex("""Sentence:"([^"]+)"""").findAll(q).map { it.groupValues[1] }.toList()
+                    val matchedIds = storedSentenceNotes
+                        .filter { (_, stored) -> terms.any { term -> stored.contains(term) } }
+                        .map { it.first }
+                    JSONArray(matchedIds)
+                }
+                "notesInfo" -> {
+                    val ids = params.getJSONArray("notes")
+                    val wanted = (0 until ids.length()).map { ids.getLong(it) }.toSet()
+                    JSONArray().apply {
+                        storedSentenceNotes.filter { it.first in wanted }.forEach { (id, text) ->
+                            put(note(id, MaruCards.SENTENCE_MODEL, mapOf("Sentence" to text)))
+                        }
+                    }
+                }
+                "addNote" -> {
+                    val n = params.getJSONObject("note")
+                    addedNotes += n
+                    val id = nextNoteId.incrementAndGet().toLong()
+                    if (n.getString("modelName") == MaruCards.SENTENCE_MODEL) {
+                        storedSentenceNotes += id to n.getJSONObject("fields").getString("Sentence")
+                    }
+                    id
+                }
+                else -> JSONObject.NULL
+            }
+            val respBytes = JSONObject().put("result", result).put("error", JSONObject.NULL).toString().toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+            ex.sendResponseHeaders(200, respBytes.size.toLong())
+            ex.responseBody.use { it.write(respBytes) }
+        }
+        server.start()
+        try {
+            val client = AnkiConnectClient("http://127.0.0.1:${server.address.port}")
+            val tag = client.storeMediaFile("diario_abc.wav", ByteArray(64) { 1 })
+            assertEquals("[sound:diario_abc.wav]", tag)
+            assertEquals(listOf("diario_abc.wav"), storedMedia.toList())
+
+            val sentenceCard = SentenceCard(
+                sentence = "일이 밀려서 약속을 미뤘어요.",
+                translation = "Work piled up, so I postponed my plans.",
+                words = listOf(SentenceWord("미루다", "미뤘어요", "미루다 + -었- + -어요", meaningEs = "postergar")),
+                grammar = listOf(GrammarNote("-아서/어서", "causa")),
+                source = "Conversación · Planes",
+                tags = listOf("diario", "sentence", "diario::conversacion"),
+            )
+            val sent = client.sendSentence(sentenceCard, "Coreano::3 Conversation::Sentences", sentenceAudio = tag)
+            assertTrue(sent.sent)
+            assertTrue("Debe crear el tipo de nota Maru Korean Sentence", MaruCards.SENTENCE_MODEL in createdModels)
+            assertTrue("Coreano::3 Conversation::Sentences" in createdDecks)
+            val fields = addedNotes[0].getJSONObject("fields")
+            assertEquals(tag, fields.getString("SentenceAudio"))
+            assertTrue(fields.getString("Words").contains("미뤘어요"))
+            assertTrue(fields.getString("Grammar").contains("-아서/어서"))
+
+            // Misma oración sin punto final -> debe detectarla como duplicada.
+            val noDot = sentenceCard.copy(sentence = "일이 밀려서 약속을 미뤘어요")
+            val dup = client.sendSentence(noDot, "Coreano::3 Conversation::Sentences")
+            assertFalse(dup.sent)
+            assertTrue(dup.alreadyExists)
+            assertTrue(WorkbookCards.key(noDot) in client.existingKeys(emptyList(), listOf(noDot)))
+
+            // Subcadena de la oración ya guardada -> NO debe dar falso positivo de duplicado.
+            val shorter = sentenceCard.copy(sentence = "약속을 미뤘어요.")
+            assertFalse(
+                "Una oración más corta contenida en otra existente no es duplicado",
+                WorkbookCards.key(shorter) in client.existingKeys(emptyList(), listOf(shorter)),
+            )
+            val sentShorter = client.sendSentence(shorter, "Coreano::3 Conversation::Sentences")
+            assertTrue("Debe permitir enviar una oración distinta aunque sea subcadena", sentShorter.sent)
+
+            // Palabra con audio de palabra y de oración.
+            val wordSent = client.sendWord(
+                WordCard(word = "미루다", sentence = "일이 밀려서 약속을 미뤘어요.", surface = "미뤘어요", meaningEn = "to postpone"),
+                "Coreano::3 Conversation::Words",
+                wordAudio = "[sound:w.wav]",
+                sentenceAudio = tag,
+            )
+            assertTrue(wordSent.sent)
+            val wordFields = addedNotes[2].getJSONObject("fields")
+            assertEquals("[sound:w.wav]", wordFields.getString("WordAudio"))
+            assertEquals(tag, wordFields.getString("SentenceAudio"))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun desktopAnkiBridgePreservesPartialBatchProgressOnMidBatchError() = runBlocking {
+        val addCalls = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val req = JSONObject(ex.requestBody.readBytes().toString(Charsets.UTF_8))
+            val action = req.getString("action")
+            val params = req.optJSONObject("params") ?: JSONObject()
+            val pair: Pair<Any, Any> = when (action) {
+                "deckNames" -> JSONArray(listOf("Coreano::3 Conversation::Words")) to JSONObject.NULL
+                "modelNames" -> JSONArray(listOf(MaruCards.WORD_MODEL, MaruCards.SENTENCE_MODEL)) to JSONObject.NULL
+                "modelFieldNames" -> JSONArray(MaruCards.WORD_FIELDS) to JSONObject.NULL
+                "modelStyling" -> JSONObject().put("css", "/* maru-model-v3 */") to JSONObject.NULL
+                "findCards" -> JSONArray() to JSONObject.NULL
+                "addNote" -> {
+                    if (addCalls.incrementAndGet() == 1) 101L to JSONObject.NULL
+                    else JSONObject.NULL to "Anki se cerró durante el envío"
+                }
+                else -> JSONObject.NULL to JSONObject.NULL
+            }
+            val (result, error) = pair
+            val respBytes = JSONObject().put("result", result).put("error", error).toString().toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+            ex.sendResponseHeaders(200, respBytes.size.toLong())
+            ex.responseBody.use { it.write(respBytes) }
+        }
+        server.start()
+        val tmpDir = Files.createTempDirectory("desktop_anki_bridge_partial").toFile()
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val statusFile = tmpDir.resolve("anki-status.json")
+            val client = AnkiConnectClient("http://127.0.0.1:${server.address.port}")
+            val bridge = DesktopAnkiBridge(
+                statusFile = statusFile,
+                dictionary = KoreanDictionary { emptyList() },
+                catalog = StandardCatalog { emptyList() },
+                kiwi = KiwiService(tmpDir, testScope),
+                onSnapshotChanged = {},
+                client = client,
+                audio = null,
+            )
+            val w1 = WordCard(word = "약속", meaningEn = "appointment")
+            val w2 = WordCard(word = "미루다", meaningEn = "to postpone")
+            val outcome = bridge.sendBatch(
+                words = listOf(w1, w2),
+                sentences = emptyList(),
+                wordDeck = "Coreano::3 Conversation::Words",
+                sentenceDeck = "Coreano::3 Conversation::Sentences",
+            ) as AnkiBatchOutcome.Sent
+
+            assertEquals("Debe conservar el conteo de la palabra que sí entró", 1, outcome.words)
+            assertTrue("Debe conservar la clave enviada antes del error", WorkbookCards.key(w1) in outcome.keys)
+            assertFalse(WorkbookCards.key(w2) in outcome.keys)
+            assertTrue("Debe informar que el resto se interrumpió", outcome.message.contains("Se interrumpió el resto"))
+            assertTrue("Debe actualizar el snapshot local con la palabra enviada", bridge.status.value?.cards?.containsKey("약속") == true)
+        } finally {
+            testScope.cancel()
+            server.stop(0)
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun desktopAnkiAudioCachesGeminiWavAndFallsBackSilentlyWhenUnavailable() = runBlocking {
+        val dir = Files.createTempDirectory("desktop_anki_audio").toFile()
+        try {
+            val calls = AtomicInteger(0)
+            // PCM no silencioso de ~100 ms a 24 kHz (4800 bytes)
+            val samplePcm = PcmAudio(ByteArray(4800) { i -> if (i % 2 == 0) 0 else 40 }, rate = 24000)
+            val audio = DesktopAnkiAudio(
+                cacheDir = dir,
+                settings = { AppSettings(fixedAi = false, voiceName = "Kore") },
+                geminiKey = { "fake-key" },
+                allowFixedResponses = false,
+                synthesizeGemini = { _, _, _, _ ->
+                    calls.incrementAndGet()
+                    samplePcm
+                },
+                isWindows = false,
+            )
+
+            val first = audio.sounds(listOf("미루다"))
+            assertEquals(1, calls.get())
+            assertTrue(first.files["미루다"]?.isFile == true)
+            assertTrue((first.files["미루다"]?.length() ?: 0L) > 44L)
+            assertNull(first.note)
+
+            // Segunda llamada al mismo texto -> sale de caché sin llamar a Gemini otra vez.
+            val second = audio.sounds(listOf("미루다"))
+            assertEquals(1, calls.get())
+            assertEquals(first.files["미루다"], second.files["미루다"])
+
+            // Sin clave de Gemini ni Windows -> degrada limpio a sin sonido con aviso claro.
+            val silent = DesktopAnkiAudio(
+                cacheDir = dir,
+                settings = { AppSettings(fixedAi = false) },
+                geminiKey = { null },
+                allowFixedResponses = false,
+                isWindows = false,
+            )
+            val res = silent.sounds(listOf("새단어"))
+            assertTrue(res.files.isEmpty())
+            assertTrue(res.note?.contains("sin audio") == true)
+        } finally {
+            dir.deleteRecursively()
         }
     }
 

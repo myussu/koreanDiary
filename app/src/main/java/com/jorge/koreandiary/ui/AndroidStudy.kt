@@ -108,3 +108,13 @@ internal fun rememberAnkiPermissionRequester(onResult: (Boolean) -> Unit): () ->
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission(), onResult)
     return { launcher.launch(com.jorge.koreandiary.anki.AnkiDroid.PERMISSION) }
 }
+
+/** Abre la sincronización de AnkiDroid; null en escritorio donde Anki ya corre en la PC. */
+@Composable
+internal fun rememberAnkiSyncLauncher(onError: (String) -> Unit): (() -> Unit)? {
+    val context = LocalContext.current
+    return {
+        runCatching { context.startActivity(com.jorge.koreandiary.anki.AnkiDroid.syncIntent()) }
+            .onFailure { onError("No se pudo abrir la sincronización de AnkiDroid.") }
+    }
+}

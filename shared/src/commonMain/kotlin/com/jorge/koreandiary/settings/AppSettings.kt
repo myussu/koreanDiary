@@ -104,6 +104,10 @@ data class AppSettings(
     val ankiWordDeck: String = "",
     /** Mazo de Anki para las oraciones; "" = `Coreano::<nivel>::Sentences`. */
     val ankiSentenceDeck: String = "",
+    /** Mazo de Anki para palabras de conversaciones externas; "" = usa [ankiDeck]. */
+    val ankiConvWordDeck: String = "",
+    /** Mazo de Anki para oraciones de conversaciones externas; "" = usa [ankiDeck]. */
+    val ankiConvSentenceDeck: String = "",
     /** Conversación: modelo de la Live API de Gemini (usa la misma clave que Gemini). */
     val voiceModel: String = "gemini-3.8-live",
     /** Voz prediseñada de Gemini (Kore, Puck, Charon...). */
@@ -157,6 +161,10 @@ data class AppSettings(
         (if (words) ankiWordDeck else ankiSentenceDeck).trim().ifEmpty {
             "Coreano::" + level.trim().ifEmpty { "3A" } + if (words) "::Words" else "::Sentences"
         }
+
+    /** Mazo de Anki para conversaciones externas: el elegido aquí o el de [ankiDeck]. */
+    fun ankiConversationDeck(words: Boolean): String =
+        (if (words) ankiConvWordDeck else ankiConvSentenceDeck).trim().ifEmpty { ankiDeck(words) }
 
     /** Nivel 1–6 del estándar del 국립국어원 a partir del nivel del libro ("3A" → 3). */
     val standardLevel: Int get() = level.firstOrNull { it.isDigit() }?.digitToInt()?.coerceIn(1, 6) ?: 3

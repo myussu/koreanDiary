@@ -139,6 +139,8 @@ object Features {
                 phone("La revisión cuenta para tu repaso, solo con los objetivos de la sesión: usado sin ayuda = bien; con «Pista», «¿Cómo digo?» o si lo abriste = difícil; corregido = otra vez. Una sola vez por sesión."),
                 phone("Entre los objetivos pueden venir hasta 2 con prioridad (la lección reciente del workbook o lo que fallaste hace poco); la IA los usa solo si encajan con el tema."),
                 phone("Si sales de la app o apagas la pantalla, la conversación espera un minuto; si no vuelves, termina y se guarda."),
+                both("«Chat externo» (tercera pestaña en Hablar y escuchar en el celular; botón en el inicio de la PC): practica en Gemini, ChatGPT o Claude con tu suscripción usando «Copiar prompt para empezar» (opcional, con tu perfil, diario de hoy y objetivos FSRS) y «Copiar prompt de resumen»."),
+                both("Al pegar el JSON del chat externo («Leer respuesta»), revisas con casillas qué entra a Estudio (usadas: bien, con ayuda = difícil, fallo = otra vez; consultadas: repasar pronto si ya la tenías, nueva sin usar si está en el diccionario, o «Por revisar») y mandas oraciones («Maru Korean Sentence») y palabras («Maru Korean», incluyendo otras palabras practicadas) a mazos editables con «Cambiar mazos» y audio."),
             ),
         ),
         FeatureGroup(
@@ -178,7 +180,7 @@ object Features {
                 both("«Para agregar»: la gramática del estándar que te falta hasta tu nivel y uno más, y las palabras que no conociste en la prueba, de lo más básico arriba. «Agregar» la suma como nueva (te la va a sugerir); «Ya lo sé», como conocida (vuelve mucho después)."),
                 both("En «Vocabulario» y «Gramática», buscador, filtros (estado en Anki, Diario, tipo, nivel y «Sin diccionario» para auditar tu lista) y orden (incluyendo «Orden: recientes» para ver lo último usado en el diario o escenas); al tocar un ítem ves su memoria, variantes/ejemplo, diccionario o «Explicar con IA», tus oraciones con él y lo que te corrigieron."),
                 both("«+ Agregar» y «Editar» permiten crear, corregir o quitar («Quitar de mi lista») tanto palabras como gramática sin perder el historial. Al escribir una palabra o gramática se valida contra el diccionario y el estándar (sugiriendo la forma base o palabras que suenan parecido) y pide «Guardar de todos modos» si no aparece."),
-                both("Desde el detalle de una palabra en «Vocabulario», «Mandar a Anki» crea la tarjeta «Maru Korean» en tu mazo destino; si la palabra no aparece en el diccionario, avisa antes de mandarla."),
+                both("Desde el detalle de una palabra en «Vocabulario», «Mandar a Anki» crea la tarjeta «Maru Korean» con audio (Gemini TTS o voz del sistema) en tu mazo destino; si la palabra no aparece en el diccionario, avisa antes de mandarla."),
                 both("«Importar» tu lista de gramática (TXT: «Elegir archivo TXT» o pegada) o cualquier lista con un chat («Copiar prompt de importación» y pegas su respuesta)."),
                 both("Lo que usas en el diario entra solo a tu lista, con su nivel."),
                 both("Las palabras nuevas (del diario, el libro, la conversación o una lista importada) se verifican con el diccionario 한국어기초사전, que va dentro de la app: si no está ahí, puede estar mal escrita o mal leída y queda en «Por revisar»."),
@@ -427,6 +429,35 @@ object Features {
                 ),
             ),
             note = "Al revisar, los objetivos que usaste cuentan para tu repaso (sin ayuda = bien, con ayuda = difícil, corregido = otra vez). Los minutos hablados salen en Estudio › «Resumen».",
+        ),
+        FeatureFlow(
+            title = "Chat externo",
+            group = "Conversar",
+            where = "Hablar y escuchar › Chat externo (celular) · Inicio › Chat externo (PC)",
+            platforms = setOf(Platform.PHONE, Platform.DESKTOP),
+            steps = listOf(
+                FlowStep(
+                    "Preparas el chat (opcional)",
+                    "Eliges el tema (Libre, Mi diario de hoy u Otro), ajustas los objetivos de repaso del día y copias el prompt para arrancar en Gemini, ChatGPT o Claude con tu suscripción.",
+                    listOf("Copiar prompt para empezar"),
+                ),
+                FlowStep(
+                    "Traes el resumen JSON",
+                    "Al terminar cualquier práctica (hayas usado o no el prompt inicial), copias el prompt de resumen, lo pegas al final de tu chat y pegas el JSON aquí.",
+                    listOf("Copiar prompt de resumen", "Leer respuesta"),
+                ),
+                FlowStep(
+                    "Registras en Estudio (FSRS)",
+                    "Revisas con casillas lo practicado y lo consultado: usadas bien = bien, usadas con ayuda = difícil, con error = otra vez; consultadas ya conocidas vuelven pronto y las nuevas del diccionario entran sin usar.",
+                    listOf("Registrar en Estudio"),
+                ),
+                FlowStep(
+                    "Envías oraciones y palabras a Anki",
+                    "Ajustas los mazos propios de conversación si quieres, editas cualquier oración, eliges oraciones difíciles/corregidas y palabras (incluidas las practicadas) y las mandas con audio en formato Maru.",
+                    listOf("Cambiar mazos", "Editar", "Enviar a Anki", "Sincronizar AnkiDroid"),
+                ),
+            ),
+            note = "Las sesiones guardadas se pueden reabrir cuando quieras sin volver a contar dos veces en FSRS ni duplicar tarjetas ya existentes en Anki.",
         ),
         FeatureFlow(
             title = "Escuchar",

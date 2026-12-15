@@ -7,7 +7,10 @@ import com.jorge.koreandiary.anki.AnkiSendResult
 import com.jorge.koreandiary.anki.AnkiSnapshot
 import com.jorge.koreandiary.anki.AnkiStage
 import com.jorge.koreandiary.anki.MaruCards
+import com.jorge.koreandiary.anki.NoteTypeSpec
+import com.jorge.koreandiary.anki.SentenceCard
 import com.jorge.koreandiary.anki.WordCard
+import com.jorge.koreandiary.anki.WorkbookCards
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -16,12 +19,13 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
+import java.util.Base64
 
 /**
  * Cliente HTTP mínimo para AnkiConnect (`127.0.0.1:8765`, sin dependencias externas).
  * Lee tus mazos propios bajo `Coreano` (todas las etapas, excluyendo `::Sentences`) más únicamente
- * las tarjetas maduras (≥ 21 días, activas) de `Korean Vocabulary by Evita`, y permite agregar
- * tarjetas en formato `Maru Korean` al mazo configurado.
+ * las tarjetas maduras (≥ 21 días, activas) de `Korean Vocabulary by Evita`, sube audio WAV con
+ * `storeMediaFile` y permite agregar tarjetas `Maru Korean` y `Maru Korean Sentence`.
  */
 class AnkiConnectClient(
     private val endpoint: String = DEFAULT_URL,
@@ -127,8 +131,50 @@ class AnkiConnectClient(
             AnkiSnapshot(now, cardsByWord) to importsByWord.values.toList()
         }
 
+    /** Sube un audio WAV a `collection.media` en Anki y devuelve la etiqueta `[sound:…]`. */
+    suspend fun storeMediaFile(filename: String, bytes: ByteArray): String = withContext(Dispatchers.IO) {
+        val stored = invoke(
+            "storeMediaFile",
+            JSONObject()
+                .put("filename", filename)
+                .put("data", Base64.getEncoder().encodeToString(bytes)),
+        ) as? String
+        val finalName = stored?.takeIf { it.isNotBlank() } ?: filename
+        "[sound:$finalName]"
+    }
+
+    /** Claves ([WorkbookCards.key]) de [words] y [sentences] que ya existen en Anki (por lote y comparación exacta). */
+    suspend fun existingKeys(words: List<WordCard>, sentences: List<SentenceCard>): Set<String> = withContext(Dispatchers.IO) {
+        val found = LinkedHashSet<String>()
+        val wordForms = words.map { it.word.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (wordForms.isNotEmpty()) {
+            val existingWords = findWordsInOwnDecks(wordForms)
+            for (w in words) {
+                if (w.word.trim() in existingWords) found += WorkbookCards.key(w)
+            }
+        }
+        val nonBlankSentences = sentences.filter { it.sentence.isNotBlank() }
+        if (nonBlankSentences.isNotEmpty()) {
+            val models = stringList(invoke("modelNames"))
+            if (MaruCards.SENTENCE_MODEL in models) {
+                val existingNorms = findExistingSentenceNorms(nonBlankSentences.map { it.sentence })
+                for (s in nonBlankSentences) {
+                    if (WorkbookCards.normalized(s.sentence) in existingNorms) {
+                        found += WorkbookCards.key(s)
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /** Manda una tarjeta `Maru Korean` al mazo [deck]; crea mazo o tipo de nota si faltan. */
-    suspend fun sendWord(card: WordCard, deck: String): AnkiSendResult = withContext(Dispatchers.IO) {
+    suspend fun sendWord(
+        card: WordCard,
+        deck: String,
+        wordAudio: String = "",
+        sentenceAudio: String = "",
+    ): AnkiSendResult = withContext(Dispatchers.IO) {
         val targetDeck = deck.trim().ifEmpty { error("Indica un mazo de destino para Anki.") }
         val word = card.word.trim()
         require(word.isNotEmpty()) { "La palabra está vacía." }
@@ -152,7 +198,7 @@ class AnkiConnectClient(
         }
 
         val fields = JSONObject().apply {
-            MaruCards.wordFields(card).forEach { (k, v) ->
+            MaruCards.wordFields(card, wordAudio = wordAudio, sentenceAudio = sentenceAudio).forEach { (k, v) ->
                 if (availableFields.isEmpty() || k in availableFields) put(k, v)
             }
         }
@@ -177,22 +223,150 @@ class AnkiConnectClient(
         )
     }
 
-    private fun findWordInOwnDecks(word: String): String? {
-        val esc = escapeQuery(word)
-        val q = "deck:\"${AnkiDecks.ROOT}\" (Word:\"$esc\" OR Korean:\"$esc\")"
-        val cids = invoke("findCards", JSONObject().put("query", q)) as? JSONArray ?: return null
-        if (cids.length() == 0) return null
-        val info = invoke("cardsInfo", JSONObject().put("cards", cids)) as? JSONArray ?: return null
-        var evitaDeck: String? = null
-        for (i in 0 until info.length()) {
-            val obj = info.optJSONObject(i) ?: continue
-            val deck = obj.optString("deckName").orEmpty()
-            val stage = AnkiDecks.stageFor(obj.optInt("type", 0), obj.optInt("interval", 0))
-            val suspended = obj.optInt("queue", 0) == -1
-            if (AnkiDecks.isOwnVocabDeck(deck)) return AnkiDecks.shortSubdeck(deck)
-            if (AnkiDecks.acceptsCard(deck, stage, suspended)) evitaDeck = AnkiDecks.shortSubdeck(deck)
+    /** Manda una tarjeta `Maru Korean Sentence` al mazo [deck]; crea mazo o tipo de nota si faltan. */
+    suspend fun sendSentence(
+        card: SentenceCard,
+        deck: String,
+        sentenceAudio: String = "",
+    ): AnkiSendResult = withContext(Dispatchers.IO) {
+        val targetDeck = deck.trim().ifEmpty { error("Indica un mazo de destino para Anki.") }
+        val sentence = card.sentence.trim()
+        require(sentence.isNotEmpty()) { "La oración está vacía." }
+
+        val decks = deckNames()
+        if (targetDeck !in decks) {
+            invoke("createDeck", JSONObject().put("deck", targetDeck))
         }
-        return evitaDeck
+        val models = stringList(invoke("modelNames"))
+        val availableFields = ensureMaruSentenceModel(models)
+
+        if (findSentenceInAnki(sentence)) {
+            return@withContext AnkiSendResult(
+                sent = false,
+                alreadyExists = true,
+                deck = AnkiDecks.shortSubdeck(targetDeck),
+                message = "Esa oración ya está en Anki.",
+            )
+        }
+
+        val fields = JSONObject().apply {
+            MaruCards.sentenceFields(card, audio = sentenceAudio).forEach { (k, v) ->
+                if (availableFields.isEmpty() || k in availableFields) put(k, v)
+            }
+        }
+        val note = JSONObject()
+            .put("deckName", targetDeck)
+            .put("modelName", MaruCards.SENTENCE_MODEL)
+            .put("fields", fields)
+            .put("tags", JSONArray(card.tags))
+            .put(
+                "options",
+                JSONObject()
+                    .put("allowDuplicate", false)
+                    .put("duplicateScope", "deck")
+                    .put("duplicateScopeOptions", JSONObject().put("deckName", targetDeck).put("checkChildren", false)),
+            )
+        invoke("addNote", JSONObject().put("note", note))
+        AnkiSendResult(
+            sent = true,
+            deck = AnkiDecks.shortSubdeck(targetDeck),
+            message = "Agregada a «$targetDeck» en Anki.",
+        )
+    }
+
+    private fun findWordInOwnDecks(word: String): String? = findWordsInOwnDecks(listOf(word))[word]
+
+    /**
+     * Busca por lote qué palabras de [forms] ya existen en mazos propios de `Coreano` (o maduras en Evita).
+     * Verifica el campo `Word`/`Korean` exacto en `notesInfo` porque las búsquedas de Anki son por subcadena.
+     */
+    private fun findWordsInOwnDecks(forms: Collection<String>): Map<String, String> {
+        val targets = forms.map(String::trim).filter { it.isNotEmpty() }.toSet()
+        if (targets.isEmpty()) return emptyMap()
+        data class DeckHit(val deck: String, val isOwn: Boolean)
+        val noteDecks = LinkedHashMap<Long, DeckHit>()
+        for (chunk in targets.toList().chunked(25)) {
+            val clauses = chunk.joinToString(" OR ") { w ->
+                val esc = escapeQuery(w)
+                "Word:\"$esc\" OR Korean:\"$esc\""
+            }
+            val q = "deck:\"${AnkiDecks.ROOT}\" ($clauses)"
+            val cids = invoke("findCards", JSONObject().put("query", q)) as? JSONArray ?: continue
+            if (cids.length() == 0) continue
+            val info = invoke("cardsInfo", JSONObject().put("cards", cids)) as? JSONArray ?: continue
+            for (i in 0 until info.length()) {
+                val obj = info.optJSONObject(i) ?: continue
+                val deck = obj.optString("deckName").orEmpty()
+                val stage = AnkiDecks.stageFor(obj.optInt("type", 0), obj.optInt("interval", 0))
+                val suspended = obj.optInt("queue", 0) == -1
+                val isOwn = AnkiDecks.isOwnVocabDeck(deck)
+                if (!isOwn && !AnkiDecks.acceptsCard(deck, stage, suspended)) continue
+                val noteId = obj.optLong("note", -1L)
+                if (noteId <= 0L) continue
+                val shortDeck = AnkiDecks.shortSubdeck(deck)
+                val prev = noteDecks[noteId]
+                if (prev == null || (isOwn && !prev.isOwn)) {
+                    noteDecks[noteId] = DeckHit(shortDeck, isOwn)
+                }
+            }
+        }
+        if (noteDecks.isEmpty()) return emptyMap()
+        val found = LinkedHashMap<String, DeckHit>()
+        for (chunk in noteDecks.keys.toList().chunked(BATCH_SIZE)) {
+            val notes = invoke("notesInfo", JSONObject().put("notes", JSONArray(chunk))) as? JSONArray ?: continue
+            for (i in 0 until notes.length()) {
+                val n = notes.optJSONObject(i) ?: continue
+                val noteId = n.optLong("noteId", -1L)
+                val hit = noteDecks[noteId] ?: continue
+                val fields = n.optJSONObject("fields") ?: continue
+                val raw = fieldValue(fields, "Word") ?: fieldValue(fields, "Korean") ?: continue
+                val word = AnkiDecks.cleanWord(raw)
+                if (word !in targets) continue
+                val prev = found[word]
+                if (prev == null || (hit.isOwn && !prev.isOwn)) {
+                    found[word] = hit
+                }
+            }
+        }
+        return found.mapValues { it.value.deck }
+    }
+
+    private fun findSentenceInAnki(sentence: String): Boolean {
+        val norm = WorkbookCards.normalized(sentence)
+        return norm.isNotEmpty() && norm in findExistingSentenceNorms(listOf(sentence))
+    }
+
+    /**
+     * Comprueba qué oraciones de [sentences] existen ya en `Maru Korean Sentence` verificando el texto
+     * normalizado exacto en `notesInfo` (las consultas `Sentence:"..."` de Anki buscan subcadenas).
+     */
+    private fun findExistingSentenceNorms(sentences: Collection<String>): Set<String> {
+        val targetNorms = sentences.map(WorkbookCards::normalized).filter { it.isNotEmpty() }.toSet()
+        if (targetNorms.isEmpty()) return emptySet()
+        val noteIds = LinkedHashSet<Long>()
+        for (chunk in sentences.map(String::trim).filter { it.isNotEmpty() }.distinct().chunked(15)) {
+            val candidates = chunk.flatMap { s ->
+                WorkbookCards.sentenceDuplicateCandidates(s).flatMap { listOf(it, MaruCards.plain(it)) }
+            }.filter { it.isNotEmpty() }.distinct()
+            if (candidates.isEmpty()) continue
+            val clauses = candidates.joinToString(" OR ") { "Sentence:\"${escapeQuery(it)}\"" }
+            val q = "note:\"${escapeQuery(MaruCards.SENTENCE_MODEL)}\" ($clauses)"
+            val notes = invoke("findNotes", JSONObject().put("query", q)) as? JSONArray ?: continue
+            for (i in 0 until notes.length()) noteIds += notes.getLong(i)
+        }
+        if (noteIds.isEmpty()) return emptySet()
+        val found = LinkedHashSet<String>()
+        for (chunk in noteIds.toList().chunked(BATCH_SIZE)) {
+            val info = invoke("notesInfo", JSONObject().put("notes", JSONArray(chunk))) as? JSONArray ?: continue
+            for (i in 0 until info.length()) {
+                val n = info.optJSONObject(i) ?: continue
+                val fields = n.optJSONObject("fields") ?: continue
+                val raw = fieldValue(fields, "Sentence") ?: continue
+                val norm = WorkbookCards.normalized(MaruCards.plain(raw))
+                if (norm in targetNorms) found += norm
+            }
+        }
+        return found
     }
 
     /**
@@ -203,7 +377,7 @@ class AnkiConnectClient(
     private fun ensureMaruWordModel(existingModels: List<String>): Pair<Set<String>, String?> {
         val spec = MaruCards.WORD_NOTE_TYPE
         if (spec.name !in existingModels) {
-            createMaruWordModel()
+            createModel(spec)
             return spec.fields.toSet() to null
         }
         val have = stringList(invoke("modelFieldNames", JSONObject().put("modelName", spec.name))).toMutableList()
@@ -238,19 +412,41 @@ class AnkiConnectClient(
         val css = styling?.optString("css").orEmpty()
         val stamp = "maru-model-v${MaruCards.WORD_MODEL_VERSION} "
         if (!css.contains(stamp)) {
-            val byName = JSONObject().apply {
-                spec.templates.forEach { t ->
-                    put(t.name, JSONObject().put("Front", t.front).put("Back", t.back))
-                }
-            }
-            invoke("updateModelTemplates", JSONObject().put("model", JSONObject().put("name", spec.name).put("templates", byName)))
-            invoke("updateModelStyling", JSONObject().put("model", JSONObject().put("name", spec.name).put("css", spec.css)))
+            updateModelPresentation(spec)
         }
         return have.toSet() to null
     }
 
-    private fun createMaruWordModel() {
-        val spec = MaruCards.WORD_NOTE_TYPE
+    /** Garantiza que `Maru Korean Sentence` (v2) existe; lo crea si falta y actualiza si es v1 de Maru. */
+    private fun ensureMaruSentenceModel(existingModels: List<String>): Set<String> {
+        val spec = MaruCards.SENTENCE_NOTE_TYPE
+        if (spec.name !in existingModels) {
+            createModel(spec)
+            return spec.fields.toSet()
+        }
+        val have = stringList(invoke("modelFieldNames", JSONObject().put("modelName", spec.name)))
+        if (have.isEmpty()) return emptySet()
+        if (spec.fields.all { it in have }) {
+            val styling = invoke("modelStyling", JSONObject().put("modelName", spec.name)) as? JSONObject
+            val css = styling?.optString("css").orEmpty()
+            if (css.contains("maru-sentence-v") && !css.contains("maru-sentence-v2")) {
+                updateModelPresentation(spec)
+            }
+        }
+        return have.toSet()
+    }
+
+    private fun updateModelPresentation(spec: NoteTypeSpec) {
+        val byName = JSONObject().apply {
+            spec.templates.forEach { t ->
+                put(t.name, JSONObject().put("Front", t.front).put("Back", t.back))
+            }
+        }
+        invoke("updateModelTemplates", JSONObject().put("model", JSONObject().put("name", spec.name).put("templates", byName)))
+        invoke("updateModelStyling", JSONObject().put("model", JSONObject().put("name", spec.name).put("css", spec.css)))
+    }
+
+    private fun createModel(spec: NoteTypeSpec) {
         val templates = JSONArray().apply {
             spec.templates.forEach { t ->
                 put(JSONObject().put("Name", t.name).put("Front", t.front).put("Back", t.back))

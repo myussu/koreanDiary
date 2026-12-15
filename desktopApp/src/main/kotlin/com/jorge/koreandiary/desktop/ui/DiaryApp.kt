@@ -16,6 +16,7 @@ import com.jorge.koreandiary.ui.LocalPaperStyle
 import com.jorge.koreandiary.ui.paperFor
 import com.jorge.koreandiary.ui.ScenesScreen
 import com.jorge.koreandiary.ui.SceneDrawingsScreen
+import com.jorge.koreandiary.ui.ExternalChatScreen
 import com.jorge.koreandiary.ui.ImportScreen
 import com.jorge.koreandiary.ui.QuickReviewScreen
 import com.jorge.koreandiary.ui.StudyScreen
@@ -93,7 +94,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private enum class Screen { HOME, SCENES, DRAWINGS, SETTINGS, PAGE, STUDY, QUICK_REVIEW, IMPORT }
+private enum class Screen { HOME, SCENES, DRAWINGS, SETTINGS, PAGE, STUDY, QUICK_REVIEW, IMPORT, EXTERNAL_CHAT }
 
 @Composable
 fun DiaryApp(
@@ -264,6 +265,7 @@ fun DiaryApp(
                         }
                     }
                     Screen.IMPORT -> StudyColumn { ImportScreen(c) { screen = Screen.STUDY } }
+                    Screen.EXTERNAL_CHAT -> ExternalChatScreen(c) { screen = Screen.HOME }
                     Screen.PAGE -> key(c, pageId) {
                         val owner = remember { object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() } }
                         DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
@@ -310,6 +312,7 @@ fun DiaryApp(
                     }, enabled = !busy) { Text("Nueva página") }
                     AppOutlinedButton(onClick = { screen = Screen.SCENES }, enabled = !busy) { Text("Escenas") }
                     AppOutlinedButton(onClick = { screen = Screen.STUDY }, enabled = !busy) { Text("Estudio") }
+                    AppOutlinedButton(onClick = { screen = Screen.EXTERNAL_CHAT }, enabled = !busy) { Text("Chat externo") }
                     AppOutlinedButton(onClick = { settingsBack = Screen.HOME; screen = Screen.SETTINGS }, enabled = !busy) { Text("Ajustes") }
                     if (streak > 0) Text("Racha: $streak " + if (streak == 1) "día" else "días", Modifier.padding(10.dp))
                 }

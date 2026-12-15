@@ -48,6 +48,8 @@ import com.jorge.koreandiary.review.ClozeKind
 import com.jorge.koreandiary.review.ClozeTarget
 import com.jorge.koreandiary.review.QuickReviewPick
 import com.jorge.koreandiary.srs.Fsrs
+import com.jorge.koreandiary.conversation.ExternalAskedItem
+import com.jorge.koreandiary.conversation.ExternalUsedItem
 import com.jorge.koreandiary.conversation.TargetHelp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -110,6 +112,8 @@ object ItemSource {
     const val ANKI = "anki"
     /** Agregada manualmente desde Estudio. */
     const val MANUAL = "manual"
+    /** Practicada o consultada en una conversación externa (Gemini / ChatGPT / Claude). */
+    const val CONVERSATION = "conversacion"
 }
 
 /** Resultado al agregar o editar una palabra desde Estudio. */
@@ -154,6 +158,57 @@ data class UsageSummary(val reviewed: Int = 0, val newWords: Int = 0, val newGra
 
 /** Escuchar: cuántas preguntas volvieron al repaso y cuántas palabras quedaron en «Por revisar». */
 data class ListenSummary(val again: Int = 0, val pending: Int = 0)
+
+/** Qué hará Estudio con cada ítem de una conversación externa antes de aplicarlo. */
+enum class ExternalStudyAction {
+    /** Ya está en Estudio: actualizará su repaso FSRS. */
+    UPDATE_EXISTING,
+    /** Nueva y validada (diccionario o estándar): entra a Estudio. */
+    ADD_NEW,
+    /** Palabra ausente del diccionario y del estándar: quedará en «Por revisar». */
+    PENDING_REVIEW,
+    /** Gramática que no parece válida ni está en el estándar: se omitirá al aplicar. */
+    SKIP,
+}
+
+/** Vista previa de cómo clasificará Estudio los ítems de una conversación externa. */
+data class ExternalStudyPreview(
+    val usedActions: Map<Pair<String, Boolean>, ExternalStudyAction> = emptyMap(),
+    val askedActions: Map<Pair<String, Boolean>, ExternalStudyAction> = emptyMap(),
+)
+
+/** Resumen de lo aplicado a Estudio tras importar una conversación externa. */
+data class ExternalStudySummary(
+    val reviewedUsed: Int = 0,
+    val newUsedWords: Int = 0,
+    val newUsedGrammar: Int = 0,
+    val askedAgain: Int = 0,
+    val askedNewWords: Int = 0,
+    val askedNewGrammar: Int = 0,
+    val pending: Int = 0,
+) {
+    val totalApplied: Int get() = reviewedUsed + askedAgain + askedNewWords + askedNewGrammar + pending
+
+    fun describe(): String {
+        val parts = mutableListOf<String>()
+        if (reviewedUsed > 0) {
+            val newUsed = newUsedWords + newUsedGrammar
+            val extra = if (newUsed > 0) " ($newUsed ${if (newUsed == 1) "nuevo" else "nuevos"})" else ""
+            parts += "$reviewedUsed ${if (reviewedUsed == 1) "practicado" else "practicados"}$extra"
+        }
+        if (askedAgain > 0) {
+            parts += "$askedAgain ${if (askedAgain == 1) "duda a repasar pronto" else "dudas a repasar pronto"}"
+        }
+        val askedNew = askedNewWords + askedNewGrammar
+        if (askedNew > 0) {
+            parts += "$askedNew ${if (askedNew == 1) "nueva sin usar" else "nuevas sin usar"}"
+        }
+        if (pending > 0) {
+            parts += "$pending en «Por revisar»"
+        }
+        return if (parts.isEmpty()) "No había cambios nuevos para Estudio." else "Registrado en Estudio: ${parts.joinToString(" · ")}."
+    }
+}
 
 /**
  * Referencia a un ítem: "w12" (palabra), "g3" (gramática) en tu base;
@@ -665,6 +720,221 @@ class StudyRepository(
             }
         }
         ListenSummary(again, pending)
+    }
+
+    /**
+     * Vista previa sin tocar la base: dice si cada ítem de una conversación externa ya está en Estudio,
+     * entrará como nuevo o quedará en «Por revisar» porque no aparece en el diccionario ni en el estándar.
+     */
+    suspend fun previewExternalChat(
+        used: List<ExternalUsedItem>,
+        asked: List<ExternalAskedItem>,
+    ): ExternalStudyPreview {
+        val myWords = study.allWords()
+        val wordsByForm = myWords.associateBy { it.baseForm }
+        val wordsById = myWords.associateBy { it.id }
+        val myGrammar = study.allGrammar()
+        val usedActions = linkedMapOf<Pair<String, Boolean>, ExternalStudyAction>()
+        for (u in used) {
+            val form = u.form.trim()
+            if (form.isEmpty()) continue
+            val key = form to u.isGrammar
+            val explicit = u.itemRef?.let(ItemRef::parse)
+            // Mismo criterio que resolve() (D-15): un id explícito solo cuenta si coincide con `form`.
+            val matchedWord = if (explicit?.type == ItemType.WORD) {
+                wordsById[explicit.id]?.takeIf { wordMatches(it.baseForm, form) }
+            } else null
+            val matchedStdWord = if (explicit?.type == ItemType.STD_WORD) {
+                standardWordById(explicit.id)?.takeIf { wordMatches(it.word, form) }
+            } else null
+            val matchedGrammar = if (explicit?.type == ItemType.GRAMMAR) {
+                myGrammar.find {
+                    it.id == explicit.id && GrammarKeys.matches(listOf(it.pattern) + it.variants.split(" | "), listOf(form))
+                }
+            } else null
+            val matchedStdGrammar = if (explicit?.type == ItemType.STD_GRAMMAR) {
+                standardGrammarById(explicit.id)?.takeIf { GrammarKeys.matches(listOf(it.form) + it.related, listOf(form)) }
+            } else null
+            val isGrammarBranch = matchedGrammar != null || matchedStdGrammar != null ||
+                (matchedWord == null && matchedStdWord == null && u.isGrammar)
+            val action = if (isGrammarBranch) {
+                val matchedExisting = matchedGrammar != null || findMine(form, myGrammar) != null
+                when {
+                    matchedExisting -> ExternalStudyAction.UPDATE_EXISTING
+                    matchedStdGrammar != null || standardGrammar(form) != null || looksLikeGrammar(form) -> ExternalStudyAction.ADD_NEW
+                    else -> ExternalStudyAction.SKIP
+                }
+            } else {
+                val base = matchedWord?.baseForm ?: matchedStdWord?.word ?: form
+                val mine = matchedWord ?: wordsByForm[base]
+                when {
+                    mine != null -> ExternalStudyAction.UPDATE_EXISTING
+                    matchedStdWord != null || standardWord(base) != null -> ExternalStudyAction.ADD_NEW
+                    dictionary != null -> if (dictionaryWord(base) != null) ExternalStudyAction.ADD_NEW else ExternalStudyAction.PENDING_REVIEW
+                    looksLikeKoreanWord(base) && u.correct -> ExternalStudyAction.ADD_NEW
+                    else -> ExternalStudyAction.PENDING_REVIEW
+                }
+            }
+            usedActions[key] = action
+        }
+        val askedActions = linkedMapOf<Pair<String, Boolean>, ExternalStudyAction>()
+        for (a in asked) {
+            val form = a.form.trim()
+            if (form.isEmpty()) continue
+            val key = form to a.isGrammar
+            val action = if (a.isGrammar) {
+                when {
+                    findMine(form, myGrammar) != null -> ExternalStudyAction.UPDATE_EXISTING
+                    standardGrammar(form) != null || looksLikeGrammar(form) -> ExternalStudyAction.ADD_NEW
+                    else -> ExternalStudyAction.SKIP
+                }
+            } else {
+                when {
+                    wordsByForm[form] != null -> ExternalStudyAction.UPDATE_EXISTING
+                    standardWord(form) != null -> ExternalStudyAction.ADD_NEW
+                    dictionary != null -> if (dictionaryWord(form) != null) ExternalStudyAction.ADD_NEW else ExternalStudyAction.PENDING_REVIEW
+                    looksLikeKoreanWord(form) -> ExternalStudyAction.ADD_NEW
+                    else -> ExternalStudyAction.PENDING_REVIEW
+                }
+            }
+            askedActions[key] = action
+        }
+        return ExternalStudyPreview(usedActions = usedActions, askedActions = askedActions)
+    }
+
+    /**
+     * Aplica a Estudio y FSRS el resumen seleccionado de una conversación externa (Gemini / ChatGPT / Claude):
+     * - [used]: califica en FSRS (`ok && !helped` → GOOD; `ok && helped` → HARD; `!ok` → AGAIN). Lo nuevo y
+     *   validado por el diccionario/estándar entra con fuente `conversacion`; lo dudoso va a «Por revisar».
+     * - [asked]: si ya estaba en Estudio, marca AGAIN (`preguntada`) para volver pronto; si es nuevo y
+     *   validado, entra a Estudio sin estado FSRS («sin usar», para que el diario lo sugiera); si no está
+     *   en el diccionario ni en el estándar, queda en «Por revisar». Si ya entró por [used], [used] prevalece.
+     */
+    suspend fun applyExternalChat(
+        used: List<ExternalUsedItem>,
+        asked: List<ExternalAskedItem>,
+        now: Long,
+    ): ExternalStudySummary = db.withWriteTransaction {
+        val usedDtos = used.map { u ->
+            UsedItemDto(
+                itemRef = u.itemRef,
+                form = u.form.trim(),
+                kind = u.kind,
+                correct = u.correct,
+                meaning = u.meaningEs.trim().takeIf { it.isNotEmpty() },
+            )
+        }
+        val helpedIndices = used.indices.filter { used[it].helped }.toSet()
+        val counted = mutableSetOf<ItemRef>()
+        val pendingForms = mutableSetOf<Pair<String, Boolean>>()
+        val usage = registerUsage(
+            used = usedDtos,
+            suggested = emptySet(),
+            now = now,
+            pageId = null,
+            recordUnused = false,
+            helpedIndices = helpedIndices,
+            defaultSource = ItemSource.CONVERSATION,
+            preferDictionaryMeaning = true,
+            countedOut = counted,
+            pendingFormsOut = pendingForms,
+        )
+
+        var askedAgain = 0
+        var askedNewWords = 0
+        var askedNewGrammar = 0
+        var askedPending = 0
+        val myGrammar = study.allGrammar().toMutableList()
+        for (a in asked) {
+            val form = a.form.trim()
+            if (form.isEmpty()) continue
+            if (a.isGrammar) {
+                val mine = findMine(form, myGrammar)
+                if (mine != null) {
+                    val ref = ItemRef(ItemType.GRAMMAR, mine.id)
+                    if (counted.add(ref)) {
+                        review(ref, Fsrs.Rating.AGAIN, EventKind.ASKED, now, pageId = null)
+                        askedAgain++
+                    }
+                    continue
+                }
+                val std = standardGrammar(form)
+                if (std == null && !looksLikeGrammar(form)) continue
+                val pattern = std?.form ?: form
+                val existing = study.findGrammar(pattern)
+                if (existing != null) {
+                    val ref = ItemRef(ItemType.GRAMMAR, existing.id)
+                    if (counted.add(ref)) {
+                        review(ref, Fsrs.Rating.AGAIN, EventKind.ASKED, now, pageId = null)
+                        askedAgain++
+                    }
+                    continue
+                }
+                val point = GrammarPoint(
+                    unit = null,
+                    level = std?.let { "${it.level}급" } ?: "?",
+                    pattern = pattern,
+                    variants = (listOf(pattern, form) + std?.related.orEmpty()).distinct().joinToString(" | "),
+                    appliesTo = "",
+                    meaning = a.meaningEs.trim().takeIf { it.isNotEmpty() } ?: std?.meaning?.takeIf { it.isNotBlank() },
+                    source = ItemSource.CONVERSATION,
+                )
+                val id = study.insertGrammar(point)
+                myGrammar += point.copy(id = id)
+                counted.add(ItemRef(ItemType.GRAMMAR, id))
+                askedNewGrammar++
+            } else {
+                val mine = study.findWord(form)
+                if (mine != null) {
+                    val ref = ItemRef(ItemType.WORD, mine.id)
+                    if (counted.add(ref)) {
+                        review(ref, Fsrs.Rating.AGAIN, EventKind.ASKED, now, pageId = null)
+                        askedAgain++
+                    }
+                    continue
+                }
+                if ((form to false) in pendingForms) continue
+                val std = standardWord(form)
+                val dict = if (std == null) dictionaryWord(form) else null
+                val valid = std != null || (if (dictionary != null) dict != null else looksLikeKoreanWord(form))
+                if (valid) {
+                    val type = if (a.kind in WORD_KINDS) a.kind else std?.type ?: dict?.wordType ?: "otro"
+                    val meaning = dictionaryMeaning(form) ?: a.meaningEs.trim().takeIf { it.isNotEmpty() }
+                    val id = study.insertWord(
+                        Word(
+                            baseForm = form,
+                            type = type,
+                            meaning = meaning,
+                            level = std?.let { "${it.level}급" } ?: "desconocido",
+                            source = ItemSource.CONVERSATION,
+                        )
+                    )
+                    counted.add(ItemRef(ItemType.WORD, id))
+                    askedNewWords++
+                } else if (form.any { it in '가'..'힣' } && study.findPendingWord(form) == null) {
+                    study.insertPendingWord(
+                        PendingWord(
+                            baseForm = form,
+                            type = a.kind,
+                            meaning = a.meaningEs.trim().takeIf { it.isNotEmpty() },
+                            pageId = null,
+                            createdAt = now,
+                        )
+                    )
+                    pendingForms += form to false
+                    askedPending++
+                }
+            }
+        }
+        ExternalStudySummary(
+            reviewedUsed = usage.reviewed,
+            newUsedWords = usage.newWords,
+            newUsedGrammar = usage.newGrammar,
+            askedAgain = askedAgain,
+            askedNewWords = askedNewWords,
+            askedNewGrammar = askedNewGrammar,
+            pending = usage.pending + askedPending,
+        )
     }
 
     private fun wordMatches(base: String, text: String, inSentence: Boolean = false): Boolean {
@@ -1182,6 +1452,11 @@ class StudyRepository(
         alreadyCounted: Set<ItemRef> = emptySet(),
         recordUnused: Boolean = true,
         linkCandidates: MutableList<CorrectionLinkCandidate>? = null,
+        helpedIndices: Set<Int> = emptySet(),
+        defaultSource: String = ItemSource.DIARY,
+        preferDictionaryMeaning: Boolean = false,
+        countedOut: MutableSet<ItemRef>? = null,
+        pendingFormsOut: MutableSet<Pair<String, Boolean>>? = null,
     ): UsageSummary {
         var reviewed = 0
         var newWords = 0
@@ -1189,15 +1464,24 @@ class StudyRepository(
         var pending = 0
         val myGrammar = study.allGrammar().toMutableList()
         val counted = mutableSetOf<ItemRef>()
-        for (u in used) {
-            val resolved = resolve(u, suggested, myGrammar, pageId, now, onPending = { pending++ }) ?: continue
+        for ((index, u) in used.withIndex()) {
+            val resolved = resolve(
+                u, suggested, myGrammar, pageId, now,
+                defaultSource = defaultSource,
+                preferDictionaryMeaning = preferDictionaryMeaning,
+                onPending = {
+                    pending++
+                    pendingFormsOut?.add(u.form.trim() to u.isGrammar)
+                },
+            ) ?: continue
             linkCandidates?.add(CorrectionLinkCandidate(resolved.ref, resolved.form, resolved.variants, u.correct))
             if (resolved.ref in alreadyCounted || !counted.add(resolved.ref)) continue
+            countedOut?.add(resolved.ref)
             // Sin id de la IA (p. ej. en el workbook) se compara el ítem encontrado con lo que viste.
-            val wasSuggested = resolved.wasSuggested || resolved.ref in suggested
+            val wasSuggested = resolved.wasSuggested || resolved.ref in suggested || index in helpedIndices
             val rating = when {
                 !u.correct -> Fsrs.Rating.AGAIN
-                // Usarlo tras verlo sugerido es reconocimiento, no recuerdo libre: cuenta como "Hard".
+                // Usarlo tras verlo sugerido o con ayuda es reconocimiento, no recuerdo libre: cuenta como "Hard".
                 wasSuggested -> Fsrs.Rating.HARD
                 else -> Fsrs.Rating.GOOD
             }
@@ -1322,6 +1606,8 @@ class StudyRepository(
         pageId: Long?,
         now: Long,
         onPending: () -> Unit,
+        defaultSource: String = ItemSource.DIARY,
+        preferDictionaryMeaning: Boolean = false,
     ): Resolved? {
         val form = u.form.trim()
         val explicit = u.itemRef?.let(ItemRef::parse)
@@ -1370,7 +1656,7 @@ class StudyRepository(
                 variants = (listOfNotNull(std?.form ?: u.form.trim()) + (std?.related ?: emptyList())).joinToString(" | "),
                 appliesTo = "",
                 meaning = u.meaning ?: std?.meaning?.takeIf { it.isNotBlank() },
-                source = if (wasSuggested) ItemSource.GAP else ItemSource.DIARY,
+                source = if (wasSuggested) ItemSource.GAP else defaultSource,
             )
             study.findGrammar(point.pattern)?.let {
                 return Resolved(ItemRef(ItemType.GRAMMAR, it.id), false, wasSuggested, form = it.pattern, variants = it.variants.split(" | "))
@@ -1400,11 +1686,12 @@ class StudyRepository(
             return null
         }
         val type = if (u.kind in WORD_KINDS) u.kind else std?.type ?: dict?.wordType ?: "otro"
+        val resolvedMeaning = if (preferDictionaryMeaning) dictionaryMeaning(base) ?: u.meaning else u.meaning ?: dictionaryMeaning(base)
         val id = study.insertWord(
             Word(
-                baseForm = base, type = type, meaning = u.meaning ?: dictionaryMeaning(base),
+                baseForm = base, type = type, meaning = resolvedMeaning,
                 level = std?.let { "${it.level}급" } ?: "desconocido",
-                source = if (wasSuggested) ItemSource.GAP else ItemSource.DIARY,
+                source = if (wasSuggested) ItemSource.GAP else defaultSource,
             )
         )
         return Resolved(ItemRef(ItemType.WORD, id), isNew = true, wasSuggested = wasSuggested, form = base)

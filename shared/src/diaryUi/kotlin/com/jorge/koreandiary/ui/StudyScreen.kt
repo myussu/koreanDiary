@@ -1874,6 +1874,7 @@ private fun sourceLabel(source: String): String? = when (source) {
     ItemSource.REVIEW -> "buscada en el repaso rápido"
     ItemSource.ANKI -> "de Anki"
     ItemSource.MANUAL -> "agregada a mano"
+    ItemSource.CONVERSATION -> "de conversación"
     else -> null
 }
 

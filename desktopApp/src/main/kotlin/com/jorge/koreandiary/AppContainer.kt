@@ -2,11 +2,13 @@ package com.jorge.koreandiary
 
 import com.jorge.koreandiary.ai.WorkbookParser
 import com.jorge.koreandiary.anki.AnkiStudyBridge
+import com.jorge.koreandiary.conversation.ExternalChatStore
 import com.jorge.koreandiary.data.*
 import com.jorge.koreandiary.data.db.*
 import com.jorge.koreandiary.data.standard.StandardCatalog
 import com.jorge.koreandiary.desktop.DesktopPaths
 import com.jorge.koreandiary.desktop.WindowsDriveAuthorization
+import com.jorge.koreandiary.desktop.anki.DesktopAnkiAudio
 import com.jorge.koreandiary.desktop.anki.DesktopAnkiBridge
 import com.jorge.koreandiary.sync.*
 import com.jorge.koreandiary.dictionary.KoreanDictionary
@@ -51,14 +53,23 @@ class AppContainer(val database: AppDatabase) : DiaryAi {
     val sceneDrawings = SceneDrawings(DesktopPaths.files, appScope, settings, secrets, observations = services,
         factoryFiles = { lines("dibujos/index.txt") }, readFactory = { lines("dibujos/$it").joinToString("\n") })
     val workbook = ImportedLessons(File(DesktopPaths.files, "workbook"))
+    /** Conversaciones externas (Gemini / ChatGPT / Claude) importadas para Estudio y Anki. */
+    val externalChats = ExternalChatStore(File(DesktopPaths.files, "conversation/external"))
     val driveAuth = WindowsDriveAuthorization(secrets)
     @Volatile private var requestDriveSync: () -> Unit = {}
+    private val ankiAudio = DesktopAnkiAudio(
+        cacheDir = File(DesktopPaths.dataDir, DesktopAnkiAudio.CACHE_SUBDIR),
+        settings = { settings.state.value },
+        geminiKey = { secrets.get(SecretStore.GEMINI_KEY) },
+        allowFixedResponses = allowFixedResponses,
+    )
     private val desktopAnki = DesktopAnkiBridge(
         File(DesktopPaths.dataDir, "anki-status.json"),
         dictionary,
         catalog,
         kiwi,
         onSnapshotChanged = { requestDriveSync() },
+        audio = ankiAudio,
     )
     val anki: AnkiStudyBridge = desktopAnki
     val driveSync = StudySync(database, File(DesktopPaths.dataDir, "drive-link.json"), "desktop", driveAuth, services,

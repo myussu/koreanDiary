@@ -73,6 +73,8 @@ import com.jorge.koreandiary.ui.AppToggle
 import com.jorge.koreandiary.ui.BreakdownView
 import com.jorge.koreandiary.ui.DictionaryEntries
 import com.jorge.koreandiary.ui.DrillCard
+import com.jorge.koreandiary.ui.ExternalChatPanel
+import com.jorge.koreandiary.ui.ScrollRow
 import com.jorge.koreandiary.ui.fadingEdges
 import androidx.compose.foundation.layout.heightIn
 import com.jorge.koreandiary.ui.PartsLine
@@ -100,6 +102,7 @@ fun ConversationScreen(container: AppContainer, onBack: () -> Unit) {
     val st by vm.state.collectAsStateWithLifecycle()
     val settings by container.settings.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var externalSessionId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val listen by container.listen.state.collectAsStateWithLifecycle()
     fun begin() = if (st.mode == RecordMode.LISTEN) vm.startListening() else vm.start()
@@ -166,6 +169,9 @@ fun ConversationScreen(container: AppContainer, onBack: () -> Unit) {
         }
     }
     BackHandler(enabled = st.stage == ConvStage.Review) { vm.backToSetup() }
+    BackHandler(enabled = st.stage == ConvStage.Setup && st.mode == RecordMode.EXTERNAL && externalSessionId != null) {
+        externalSessionId = null
+    }
 
     // La escucha sigue aunque salgas de la pantalla (servicio en primer plano): al volver se ve aquí.
     if (listen.phase.active) {
@@ -176,6 +182,8 @@ fun ConversationScreen(container: AppContainer, onBack: () -> Unit) {
     when (st.stage) {
         ConvStage.Setup -> SetupContent(
             container, st, vm,
+            externalSessionId = externalSessionId,
+            onExternalSessionChange = { externalSessionId = it },
             onBack = onBack,
             onStart = ::startWithPermission,
             turnModeLabel = if (settings.voiceTurnMode == TurnMode.AUTO) "Automático (${settings.voiceSilenceMs / 1000.0} s de silencio)" else "Pulsar para hablar",
@@ -193,6 +201,8 @@ private fun SetupContent(
     container: AppContainer,
     st: ConvUiState,
     vm: ConversationViewModel,
+    externalSessionId: Long?,
+    onExternalSessionChange: (Long?) -> Unit,
     onBack: () -> Unit,
     onStart: () -> Unit,
     turnModeLabel: String,
@@ -201,24 +211,55 @@ private fun SetupContent(
     val sessions by container.conversations.sessions.collectAsStateWithLifecycle()
     val settingsState by container.settings.state.collectAsStateWithLifecycle()
     val recentTopics = settingsState.recentTopics
+    val listenMode = st.mode == RecordMode.LISTEN
+    val externalMode = st.mode == RecordMode.EXTERNAL
+    val setupScroll = rememberScrollState()
+    LaunchedEffect(st.mode, externalSessionId) { setupScroll.scrollTo(0) }
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
+        Modifier.fillMaxSize().padding(horizontal = 16.dp).verticalScroll(setupScroll),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (externalMode && externalSessionId != null) {
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                AppTextButton(onClick = { onExternalSessionChange(null) }) { Text("‹ Sesiones") }
+                Text("Chat externo", style = MaterialTheme.typography.titleLarge)
+            }
+            ExternalChatPanel(
+                container = container,
+                activeSessionId = externalSessionId,
+                onActiveSessionChange = onExternalSessionChange,
+                showSessionBackButton = false,
+            )
+            Spacer(Modifier.padding(bottom = 16.dp))
+            return@Column
+        }
+
         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             AppTextButton(onClick = onBack) { Text("‹ Diario") }
             Text("Hablar y escuchar", style = MaterialTheme.typography.titleLarge)
         }
-        if (!st.hasVoiceKey) {
-            Note("Necesitas tu clave de Gemini en Ajustes › IA: la conversación usa la misma clave gratuita que el diario.")
+        if (!externalMode) {
+            if (!st.hasVoiceKey) {
+                Note("Necesitas tu clave de Gemini en Ajustes › IA: la conversación usa la misma clave gratuita que el diario.")
+            }
+            if (!st.hasCoach) {
+                Note("Sin Gemini o Azure configurado no habrá pistas, traducciones ni revisión.")
+            }
         }
-        if (!st.hasCoach) {
-            Note("Sin Gemini o Azure configurado no habrá pistas, traducciones ni revisión.")
-        }
-        val listenMode = st.mode == RecordMode.LISTEN
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            AppToggle("Conversar", !listenMode) { vm.setMode(RecordMode.CONVERSATION) }
+        ScrollRow {
+            AppToggle("Conversar", st.mode == RecordMode.CONVERSATION) { vm.setMode(RecordMode.CONVERSATION) }
             AppToggle("Escuchar", listenMode) { vm.setMode(RecordMode.LISTEN) }
+            AppToggle("Chat externo", externalMode) { vm.setMode(RecordMode.EXTERNAL) }
+        }
+        if (externalMode) {
+            ExternalChatPanel(
+                container = container,
+                activeSessionId = null,
+                onActiveSessionChange = onExternalSessionChange,
+                showSessionBackButton = false,
+            )
+            Spacer(Modifier.padding(bottom = 16.dp))
+            return@Column
         }
         if (listenMode) {
             Text(
