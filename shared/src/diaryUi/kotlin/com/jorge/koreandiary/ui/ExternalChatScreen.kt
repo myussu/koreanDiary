@@ -181,11 +181,14 @@ fun ExternalChatPanel(
                 newWordsPerPage = 1,
                 gapWordCount = 0,
                 gapGrammarCount = 1,
+                ankiStages = currentAnkiStages(container),
+                dueCutoff = endOfLocalDay(now),
             )
             val fsrs = sug.words.map { ItemRef(ItemType.WORD, it.id) } +
                 sug.grammar.map { ItemRef(ItemType.GRAMMAR, it.id) } +
                 sug.gapGrammar.map { ItemRef(ItemType.STD_GRAMMAR, it.id.toLong()) }
-            val priority = container.study.priorityItems(now, container.workbook.recentLessonGrammar(now))
+            val lessons = container.driveSync.lessonGrammar(container.workbook.recentLessonGrammar(now))
+            val priority = container.study.priorityItems(now, lessons)
                 .filterNot { it in fsrs }
                 .take(2)
             val refs = priority + fsrs
@@ -485,7 +488,7 @@ private fun ExternalSessionDetail(
     var selectedUsed by remember(session.id) { mutableStateOf(sum.used.indices.toSet()) }
     var selectedAsked by remember(session.id) { mutableStateOf(sum.asked.indices.toSet()) }
     var applyingStudy by remember(session.id) { mutableStateOf(false) }
-    var studyFeedback by remember(session.id) { mutableStateOf<String?>(null) }
+    var studyError by remember(session.id) { mutableStateOf<String?>(null) }
     var showAppliedDetails by remember(session.id) { mutableStateOf(false) }
 
     // ─── Estado de Anki ───
@@ -892,15 +895,18 @@ private fun ExternalSessionDetail(
             if (sum.used.isNotEmpty()) {
                 SectionLabel("Practicadas y gramática (${sum.used.size})")
                 sum.used.forEachIndexed { idx, u ->
-                    val checked = idx in selectedUsed
                     val action = preview.usedActions[u.form.trim() to u.isGrammar]
+                    val skipped = action == ExternalStudyAction.SKIP
+                    val checked = !skipped && idx in selectedUsed
                     UsedPreviewRow(
                         item = u,
                         checked = checked,
                         action = action,
-                        enabled = !applyingStudy,
+                        enabled = !applyingStudy && !skipped,
                         onToggle = {
-                            selectedUsed = if (checked) selectedUsed - idx else selectedUsed + idx
+                            if (!skipped) {
+                                selectedUsed = if (checked) selectedUsed - idx else selectedUsed + idx
+                            }
                         },
                         onInspect = if (!u.isGrammar) {
                             { lookupTarget = u.form to "" }
@@ -911,15 +917,18 @@ private fun ExternalSessionDetail(
             if (sum.asked.isNotEmpty()) {
                 SectionLabel("Consultadas / no entendidas (${sum.asked.size})")
                 sum.asked.forEachIndexed { idx, a ->
-                    val checked = idx in selectedAsked
                     val action = preview.askedActions[a.form.trim() to a.isGrammar]
+                    val skipped = action == ExternalStudyAction.SKIP
+                    val checked = !skipped && idx in selectedAsked
                     AskedPreviewRow(
                         item = a,
                         checked = checked,
                         action = action,
-                        enabled = !applyingStudy,
+                        enabled = !applyingStudy && !skipped,
                         onToggle = {
-                            selectedAsked = if (checked) selectedAsked - idx else selectedAsked + idx
+                            if (!skipped) {
+                                selectedAsked = if (checked) selectedAsked - idx else selectedAsked + idx
+                            }
                         },
                         onInspect = if (!a.isGrammar) {
                             { lookupTarget = a.form to "" }
@@ -927,15 +936,21 @@ private fun ExternalSessionDetail(
                     )
                 }
             }
-            val totalSelected = selectedUsed.size + selectedAsked.size
+            val effectiveUsed = sum.used.indices.filter { idx ->
+                idx in selectedUsed && preview.usedActions[sum.used[idx].form.trim() to sum.used[idx].isGrammar] != ExternalStudyAction.SKIP
+            }
+            val effectiveAsked = sum.asked.indices.filter { idx ->
+                idx in selectedAsked && preview.askedActions[sum.asked[idx].form.trim() to sum.asked[idx].isGrammar] != ExternalStudyAction.SKIP
+            }
+            val totalSelected = effectiveUsed.size + effectiveAsked.size
             AppButton(
                 enabled = !applyingStudy && totalSelected > 0,
                 onClick = {
-                    val chosenUsed = sum.used.filterIndexed { i, _ -> i in selectedUsed }
-                    val chosenAsked = sum.asked.filterIndexed { i, _ -> i in selectedAsked }
+                    val chosenUsed = effectiveUsed.map { sum.used[it] }
+                    val chosenAsked = effectiveAsked.map { sum.asked[it] }
                     scope.launch {
                         applyingStudy = true
-                        studyFeedback = null
+                        studyError = null
                         try {
                             val result = container.study.applyExternalChat(
                                 used = chosenUsed,
@@ -947,11 +962,10 @@ private fun ExternalSessionDetail(
                                 cur.copy(fsrsApplied = true, studySummaryText = desc)
                             }
                             container.driveSync.request()
-                            studyFeedback = desc
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            studyFeedback = "No se pudo registrar en Estudio: ${e.message ?: e.javaClass.simpleName}"
+                            studyError = "No se pudo registrar en Estudio: ${e.message ?: e.javaClass.simpleName}"
                         } finally {
                             applyingStudy = false
                         }
@@ -960,7 +974,7 @@ private fun ExternalSessionDetail(
             ) {
                 Text(if (applyingStudy) "Registrando…" else "Registrar en Estudio ($totalSelected)")
             }
-            studyFeedback?.let {
+            studyError?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.error)
             }
         }

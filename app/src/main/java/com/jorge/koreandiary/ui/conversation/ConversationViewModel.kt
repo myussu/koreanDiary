@@ -34,6 +34,8 @@ import com.jorge.koreandiary.data.db.ItemType
 import com.jorge.koreandiary.settings.ProviderId
 import com.jorge.koreandiary.settings.SecretStore
 import com.jorge.koreandiary.ui.DrillState
+import com.jorge.koreandiary.ui.currentAnkiStages
+import com.jorge.koreandiary.ui.endOfLocalDay
 import com.jorge.koreandiary.voice.KoreanSpeech
 import com.jorge.koreandiary.voice.LiveConfig
 import com.jorge.koreandiary.voice.LiveEvent
@@ -234,11 +236,14 @@ class ConversationViewModel(private val c: AppContainer) : ViewModel() {
                 val sug = c.suggestions.suggest(
                     now, s.grammarLevelList, s.standardLevel,
                     wordCount = 4, grammarCount = 2, newWordsPerPage = 1, gapWordCount = 0, gapGrammarCount = 1,
+                    ankiStages = currentAnkiStages(c),
+                    dueCutoff = endOfLocalDay(now),
                 )
                 val fsrs = sug.words.map { ItemRef(ItemType.WORD, it.id) } +
                     sug.grammar.map { ItemRef(ItemType.GRAMMAR, it.id) } +
                     sug.gapGrammar.map { ItemRef(ItemType.STD_GRAMMAR, it.id.toLong()) }
-                val priority = c.study.priorityItems(now, c.workbook.recentLessonGrammar(now)).filterNot { it in fsrs }.take(2)
+                val lessons = c.driveSync.lessonGrammar(c.workbook.recentLessonGrammar(now))
+                val priority = c.study.priorityItems(now, lessons).filterNot { it in fsrs }.take(2)
                 val refs = priority + fsrs
                 c.study.promptItems(refs) to c.study.details(refs)
             }.getOrDefault(emptyList<PromptItem>() to emptyMap())

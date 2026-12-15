@@ -281,7 +281,7 @@ internal fun AddOrEditGrammarDialog(
         delay(180)
         grammarCheck = container.study.checkGrammar(q)
         suggestions = if ((initial == null || q != initial.pattern) && q != pickedPattern) {
-            container.study.suggestGrammarDrafts(q)
+            container.study.suggestGrammarDrafts(q, excludeId = initial?.id)
         } else {
             emptyList()
         }
@@ -323,10 +323,10 @@ internal fun AddOrEditGrammarDialog(
                                     .clickable {
                                         pickedPattern = s.pattern
                                         pattern = s.pattern
-                                        if (s.level.isNotBlank()) level = s.level
-                                        s.meaning?.takeIf { it.isNotBlank() }?.let { meaning = it }
+                                        level = s.level.ifBlank { initial?.level ?: defaultLevel }
+                                        meaning = s.meaning?.takeIf { it.isNotBlank() } ?: initial?.meaning.orEmpty()
                                         variants = s.variants
-                                        s.example?.takeIf { it.isNotBlank() }?.let { example = it }
+                                        example = s.example?.takeIf { it.isNotBlank() } ?: initial?.example.orEmpty()
                                         suggestions = emptyList()
                                         error = null
                                         confirmUnverified = false

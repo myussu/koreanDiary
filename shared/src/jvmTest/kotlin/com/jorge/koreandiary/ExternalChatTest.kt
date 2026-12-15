@@ -154,6 +154,25 @@ class ExternalChatTest {
         // Round-trip JSON
         val roundTripped = ExternalChatParser.decode(ExternalChatParser.encode(parsed))
         assertEquals(parsed, roundTripped)
+
+        // Si la IA repite un ítem en "usados", fusiona priorizando fallo > ayuda > bien y completando glosas.
+        val dupUsed = ExternalChatParser.parse(
+            """
+            {
+              "tema": "Repetidos",
+              "usados": [
+                {"f": "약속", "t": "n", "ok": true, "ayuda": false, "es": "cita"},
+                {"f": "약속", "t": "n", "ok": false, "ayuda": true, "en": "appointment", "id": "w1"}
+              ]
+            }
+            """.trimIndent()
+        )
+        assertEquals(1, dupUsed.used.size)
+        assertFalse(dupUsed.used.single().correct)
+        assertTrue(dupUsed.used.single().helped)
+        assertEquals("appointment", dupUsed.used.single().english)
+        assertEquals("cita", dupUsed.used.single().meaningEs)
+        assertEquals("w1", dupUsed.used.single().itemRef)
     }
 
     @Test(expected = ParseException::class)
@@ -259,6 +278,12 @@ class ExternalChatTest {
             assertNull(studyDao.findWord("꽐뢀"))
             val pending = studyDao.observePendingWords().first().map { it.baseForm }.toSet()
             assertEquals(setOf("쀍뛣", "꽐뢀"), pending)
+
+            // Al editar una gramática existente, excludeId evita marcarla a sí misma como «ya en tu lista».
+            val hintsWithSelf = repo.suggestGrammarDrafts("느라고")
+            assertTrue(hintsWithSelf.first { it.pattern == "-느라고" }.alreadyMine)
+            val hintsExcludingSelf = repo.suggestGrammarDrafts("느라고", excludeId = newGrammar.id)
+            assertFalse(hintsExcludingSelf.first { it.pattern == "-느라고" }.alreadyMine)
         } finally {
             db.close()
         }

@@ -290,23 +290,26 @@ class AnkiConnectClient(
                 val esc = escapeQuery(w)
                 "Word:\"$esc\" OR Korean:\"$esc\""
             }
-            val q = "deck:\"${AnkiDecks.ROOT}\" ($clauses)"
+            val q = "deck:\"${AnkiDecks.ROOT}\" -deck:\"*::Sentences\" ($clauses)"
             val cids = invoke("findCards", JSONObject().put("query", q)) as? JSONArray ?: continue
             if (cids.length() == 0) continue
-            val info = invoke("cardsInfo", JSONObject().put("cards", cids)) as? JSONArray ?: continue
-            for (i in 0 until info.length()) {
-                val obj = info.optJSONObject(i) ?: continue
-                val deck = obj.optString("deckName").orEmpty()
-                val stage = AnkiDecks.stageFor(obj.optInt("type", 0), obj.optInt("interval", 0))
-                val suspended = obj.optInt("queue", 0) == -1
-                val isOwn = AnkiDecks.isOwnVocabDeck(deck)
-                if (!isOwn && !AnkiDecks.acceptsCard(deck, stage, suspended)) continue
-                val noteId = obj.optLong("note", -1L)
-                if (noteId <= 0L) continue
-                val shortDeck = AnkiDecks.shortSubdeck(deck)
-                val prev = noteDecks[noteId]
-                if (prev == null || (isOwn && !prev.isOwn)) {
-                    noteDecks[noteId] = DeckHit(shortDeck, isOwn)
+            val cidList = (0 until cids.length()).map { cids.getLong(it) }.distinct()
+            for (cidChunk in cidList.chunked(BATCH_SIZE)) {
+                val info = invoke("cardsInfo", JSONObject().put("cards", JSONArray(cidChunk))) as? JSONArray ?: continue
+                for (i in 0 until info.length()) {
+                    val obj = info.optJSONObject(i) ?: continue
+                    val deck = obj.optString("deckName").orEmpty()
+                    val stage = AnkiDecks.stageFor(obj.optInt("type", 0), obj.optInt("interval", 0))
+                    val suspended = obj.optInt("queue", 0) == -1
+                    val isOwn = AnkiDecks.isOwnVocabDeck(deck)
+                    if (!isOwn && !AnkiDecks.acceptsCard(deck, stage, suspended)) continue
+                    val noteId = obj.optLong("note", -1L)
+                    if (noteId <= 0L) continue
+                    val shortDeck = AnkiDecks.shortSubdeck(deck)
+                    val prev = noteDecks[noteId]
+                    if (prev == null || (isOwn && !prev.isOwn)) {
+                        noteDecks[noteId] = DeckHit(shortDeck, isOwn)
+                    }
                 }
             }
         }

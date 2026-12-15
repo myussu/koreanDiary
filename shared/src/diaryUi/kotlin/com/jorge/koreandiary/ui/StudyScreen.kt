@@ -1002,7 +1002,9 @@ private fun WordDetailPane(
     val wordUsage by produceState<String?>(null, word.id, word.baseForm, word.type, word.meaning, usage?.sentences?.firstOrNull()) {
         value = withContext(Dispatchers.Default) {
             runCatching {
-                val verb = if (word.type == "verbo") {
+                val isVerb = word.type == "verbo" ||
+                    container.dictionary.entries(word.baseForm).any { !it.grammar && it.pos == "동사" }
+                val verb = if (isVerb) {
                     VerbUsage.analyze(
                         dictionary = container.dictionary,
                         form = word.baseForm,

@@ -1109,11 +1109,13 @@ class StudyRepository(
         }
 
     /** Busca coincidencias en el estándar y el 한국어기초사전 para autocompletar «+ Agregar gramática». */
-    suspend fun suggestGrammarDrafts(raw: String, limit: Int = 6): List<GrammarDraftHint> =
+    suspend fun suggestGrammarDrafts(raw: String, limit: Int = 6, excludeId: Long? = null): List<GrammarDraftHint> =
         withContext(Dispatchers.Default) {
-            val mine = study.allGrammar().flatMap { g ->
-                listOf(g.pattern) + g.variants.split('|').map { it.trim() }.filter { it.isNotEmpty() }
-            }
+            val mine = study.allGrammar()
+                .filter { excludeId == null || it.id != excludeId }
+                .flatMap { g ->
+                    listOf(g.pattern) + g.variants.split('|').map { it.trim() }.filter { it.isNotEmpty() }
+                }
             GrammarSuggest.search(raw, dictionary, catalog, mine, limit)
         }
 

@@ -250,8 +250,26 @@ object ExternalChatParser {
         val comment = json.clean("comentario") ?: json.clean("comment").orEmpty()
 
         val usedRaw = parseUsed(json.optJSONArray("usados") ?: json.optJSONArray("used"))
-        val used = usedRaw.distinctBy { it.form.trim() to it.isGrammar }
-        val usedKeys = used.map { it.form.trim() to it.isGrammar }.toSet()
+        // Si la IA repite el mismo ítem en "usados", fusionamos conservando fallo > ayuda > bien y completando glosas.
+        val mergedUsed = linkedMapOf<Pair<String, Boolean>, ExternalUsedItem>()
+        for (item in usedRaw) {
+            val key = item.form.trim() to item.isGrammar
+            val prev = mergedUsed[key]
+            mergedUsed[key] = if (prev == null) {
+                item
+            } else {
+                prev.copy(
+                    kind = if (prev.kind == "otro" && item.kind != "otro") item.kind else prev.kind,
+                    correct = prev.correct && item.correct,
+                    helped = prev.helped || item.helped,
+                    itemRef = prev.itemRef ?: item.itemRef,
+                    english = prev.english.ifEmpty { item.english },
+                    meaningEs = prev.meaningEs.ifEmpty { item.meaningEs },
+                )
+            }
+        }
+        val used = mergedUsed.values.toList()
+        val usedKeys = mergedUsed.keys.toSet()
 
         val askedArr = json.optJSONArray("consultadas")
             ?: json.optJSONArray("desconocidas")

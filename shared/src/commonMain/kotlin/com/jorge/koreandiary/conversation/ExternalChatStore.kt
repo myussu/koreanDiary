@@ -12,6 +12,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Una sesión de conversación externa (Gemini / ChatGPT / Claude) importada en KoreanDiary.
@@ -94,9 +96,14 @@ class ExternalChatStore(private val root: File) {
         val tmp = File(root, "${session.id}.json.tmp")
         try {
             tmp.writeText(encode(session).toString())
-            if (!tmp.renameTo(target)) {
-                target.delete()
-                if (!tmp.renameTo(target)) throw IOException("No se pudo guardar la conversación externa.")
+            try {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: Exception) {
+                try {
+                    Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                } catch (e: Exception) {
+                    throw IOException("No se pudo guardar la conversación externa.", e)
+                }
             }
         } finally {
             tmp.delete()

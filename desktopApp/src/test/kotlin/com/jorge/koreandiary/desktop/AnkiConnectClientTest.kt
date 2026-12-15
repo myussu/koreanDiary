@@ -421,6 +421,64 @@ class AnkiConnectClientTest {
     }
 
     @Test
+    fun existingKeysChunksLargeCardsInfoResponsesAndVerifiesExactWordMatch() = runBlocking {
+        val cardsInfoBatchSizes = CopyOnWriteArrayList<Int>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val req = JSONObject(ex.requestBody.readBytes().toString(Charsets.UTF_8))
+            val action = req.getString("action")
+            val params = req.optJSONObject("params") ?: JSONObject()
+            val result: Any = when (action) {
+                "findCards" -> JSONArray((1L..620L).toList())
+                "cardsInfo" -> {
+                    val ids = params.getJSONArray("cards")
+                    cardsInfoBatchSizes += ids.length()
+                    JSONArray().apply {
+                        for (i in 0 until ids.length()) {
+                            val cid = ids.getLong(i)
+                            // Solo la tarjeta 615 está en mazo propio (y contiene "나가다", no "가다"); la 620 es "가다" exacta.
+                            when (cid) {
+                                615L -> put(JSONObject().put("cardId", cid).put("note", 5615L).put("deckName", "Coreano::3A::Words").put("type", 2).put("interval", 10))
+                                620L -> put(JSONObject().put("cardId", cid).put("note", 5620L).put("deckName", "Coreano::3A::Words").put("type", 2).put("interval", 10))
+                                else -> put(JSONObject().put("cardId", cid).put("note", 5000L + cid).put("deckName", "Coreano::Korean Vocabulary by Evita").put("type", 0).put("interval", 0))
+                            }
+                        }
+                    }
+                }
+                "notesInfo" -> {
+                    val ids = params.getJSONArray("notes")
+                    JSONArray().apply {
+                        for (i in 0 until ids.length()) {
+                            when (ids.getLong(i)) {
+                                5615L -> put(note(5615L, MaruCards.WORD_MODEL, mapOf("Word" to "나가다")))
+                                5620L -> put(note(5620L, MaruCards.WORD_MODEL, mapOf("Word" to "하다")))
+                            }
+                        }
+                    }
+                }
+                else -> JSONObject.NULL
+            }
+            val respBytes = JSONObject().put("result", result).put("error", JSONObject.NULL).toString().toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "application/json; charset=utf-8")
+            ex.sendResponseHeaders(200, respBytes.size.toLong())
+            ex.responseBody.use { it.write(respBytes) }
+        }
+        server.start()
+        try {
+            val client = AnkiConnectClient("http://127.0.0.1:${server.address.port}")
+            val hada = WordCard(word = "하다")
+            val gada = WordCard(word = "가다")
+            val keys = client.existingKeys(listOf(hada, gada), emptyList())
+
+            assertEquals("Debe dividir 620 tarjetas en lotes de <= 500", listOf(500, 120), cardsInfoBatchSizes.toList())
+            assertTrue("하다 exacta debe detectarse", WorkbookCards.key(hada) in keys)
+            assertFalse("나가다 no debe dar falso positivo para 가다", WorkbookCards.key(gada) in keys)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun desktopAnkiAudioCachesGeminiWavAndFallsBackSilentlyWhenUnavailable() = runBlocking {
         val dir = Files.createTempDirectory("desktop_anki_audio").toFile()
         try {
