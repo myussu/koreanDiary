@@ -291,3 +291,28 @@ La implementación está en `Fsrs.kt`, `SuggestionEngine.kt`, `Repositories.kt`,
   - Analizador y formato: `VerbUsage.kt`, `KoreanDictionary.kt` (`verb_en.tsv`) y `VerbUsageTest.kt`.
   - Tarjetas y migración v3: `MaruCards.kt`, `WorkbookCards.kt`, `AnkiConnectClient.kt`, `AnkiMiner.kt`.
   - UI y scripts puente: `DictionaryExtras.kt`, `DictionaryExtrasView.kt`, `StudyScreen.kt`, `WorkbookAnki.kt`, `tools/export_verb_usage.py`, `tools/import_verb_en_from_nikl.py`.
+
+---
+
+## D-17 · Conversación externa (Gemini / ChatGPT / Claude) → Estudio (FSRS) + Anki (Android y Windows)
+- **Fecha:** 2026-12-15
+- **Contexto:** Además de la conversación por voz integrada con Gemini Live API, el estudiante practica conversación directamente en las apps/web de Gemini, ChatGPT o Claude (con su suscripción, para probar modelos nuevos sin costo de API). Necesitaba un flujo en Android y Windows para: (1) registrar las palabras/gramáticas practicadas y consultadas en Estudio/FSRS sin contaminar el diccionario ni duplicar sesiones, y (2) mandar oraciones difíciles o corregidas (`Maru Korean Sentence` v2) y palabras seleccionables (`Maru Korean` v3) a mazos dedicados de Anki con audio.
+- **Decisión:**
+  - **JSON estructurado en lugar de plantillas HTML de la IA:** la IA externa devuelve un JSON compacto (`tema`, `duracion_min`, `comentario`, `usados`, `consultadas`, `oraciones`) mediante `ExternalChatPrompts` (`startPrompt` opcional con perfil/nivel/diario de hoy/objetivos FSRS + `summaryPrompt` utilizable con cualquier chat). KoreanDiary valida contra el 한국어기초사전 y el catálogo estándar (`LexicalIntegrity`) y construye localmente las tarjetas `Maru Korean` v3 y `Maru Korean Sentence` v2 (`ConversationCards`, reutilizando `WorkbookCards` y `VerbUsage`).
+  - **Reglas de Estudio y FSRS (`StudyRepository.applyExternalChat`, alineadas con D-02, D-04, D-06, D-12 y D-15):**
+    - `usados` (`ok && !ayuda` → `GOOD`, `ok && ayuda` → `HARD`, `!ok` → `AGAIN`): lo ya existente se califica; lo nuevo validado en diccionario/estándar entra con `source = ItemSource.CONVERSATION` (`"conversacion"`, incluido en `StudyDao.grammarIdsForLevels`); lo ausente del diccionario/estándar pasa a «Por revisar» (`PendingWord`).
+    - `consultadas` (no entendidas o preguntadas sin llegar a usarlas): si también están en `usados`, prevalece `usados`; si ya existen en Estudio reciben `AGAIN` (`EventKind.ASKED`) para volver pronto; si son nuevas y válidas entran a Estudio sin estado FSRS («sin usar», para que el diario las sugiera); si no existen en diccionario/estándar quedan en «Por revisar».
+    - Vista previa editable con casillas antes de aplicar (`previewExternalChat`) y bloqueo por sesión (`fsrsApplied = true`) para no contar dos veces.
+  - **Tarjetas Anki y mazos editables independientes:**
+    - Preselección conservadora: oraciones con motivo `no_entendi` o `corregida` vienen marcadas (`natural` desmarcada); palabras `ASKED` vienen marcadas solo si `verified == true` (nunca se premarcan palabras ausentes del diccionario, D-06). Las demás palabras practicadas (`PRACTICED`) aparecen en un bloque desplegable para poder mandar cualquiera si el estudiante lo desea.
+    - Todas las oraciones permiten edición manual previa (`ankiSentenceEdits`) y contraste léxico (`CorrectionIntegrityNote` + `OfflineWordLookupDialog`), y ninguna palabra recibe una oración ajena que no la contenga (D-14).
+    - Mazos dedicados editables en `AppSettings.ankiConvWordDeck` / `ankiConvSentenceDeck` (respaldo: `ankiDeck(words)`), sin sobreescribir los mazos de Workbook/Estudio (`ankiWordDeck` / `ankiSentenceDeck`).
+  - **Persistencia sin migración de Room y cobertura de copias:** cada sesión se guarda en `files/conversation/external/<id>.json` (`ExternalChatStore`), subcarpeta dentro de `conversation/` ya respaldada por `BackupFormat.MANAGED_DIRS` y las reglas de backup de Android, sin colisionar con `ConversationStore` ni alterar el esquema de Room (`VERSION = 5`).
+  - **Puente Anki en Windows con oraciones y audio:** `AnkiConnectClient` incorpora `storeMediaFile`, `sendSentence`, `ensureMaruSentenceModel`, `existingKeys` y campos `WordAudio`/`SentenceAudio` en `sendWord`; `DesktopAnkiAudio` sintetiza en lote con Gemini TTS (`ListenApi.speech` + `CardAudio`, cacheado en `cache/anki_audio`), con respaldo a la voz coreana SAPI de Windows (JSON UTF-8 por variable de entorno, sin interpolación de comandos) y degradación limpia a tarjeta sin audio. Esto habilita audio también para *Estudio → Mandar a Anki* en Windows.
+  - **Alcance explícito:** la exportación a Anki se habilita primero en «Chat externo» (tercera pestaña en *Hablar y escuchar* en Android y botón *Chat externo* en el inicio de Windows); la revisión interna de voz/escucha queda sin cambios por ahora.
+- **Cómo cambiarlo en el futuro:**
+  - Prompts, modelos, parser y almacén: `ExternalChat.kt`, `ExternalChatStore.kt`.
+  - Estudio y tarjetas: `Repositories.kt` (`previewExternalChat`, `applyExternalChat`), `Daos.kt`, `ConversationCards.kt`.
+  - Puentes Anki y audio en PC: `AnkiStudyBridge.kt`, `AndroidAnkiBridge.kt`, `AnkiConnectClient.kt`, `DesktopAnkiBridge.kt`, `DesktopAnkiAudio.kt`.
+  - UI compartida y navegación: `ExternalChatScreen.kt`, `ConversationScreen.kt`, `DiaryApp.kt`.
+

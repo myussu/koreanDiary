@@ -67,6 +67,8 @@ class SettingsStore(context: Context) {
         lessonGrammar = prefs.getString("lessonGrammar", "") ?: "",
         ankiWordDeck = prefs.getString("ankiWordDeck", "") ?: "",
         ankiSentenceDeck = prefs.getString("ankiSentenceDeck", "") ?: "",
+        ankiConvWordDeck = prefs.getString("ankiConvWordDeck", "") ?: "",
+        ankiConvSentenceDeck = prefs.getString("ankiConvSentenceDeck", "") ?: "",
         voiceModel = prefs.getString("voiceModel", "gemini-3.8-live") ?: "gemini-3.8-live",
         voiceName = prefs.getString("voiceName", "Kore") ?: "Kore",
         voiceTurnMode = prefs.getString("voiceTurnMode", "ptt") ?: "ptt",
@@ -130,6 +132,8 @@ class SettingsStore(context: Context) {
             .putString("lessonGrammar", s.lessonGrammar)
             .putString("ankiWordDeck", s.ankiWordDeck)
             .putString("ankiSentenceDeck", s.ankiSentenceDeck)
+            .putString("ankiConvWordDeck", s.ankiConvWordDeck)
+            .putString("ankiConvSentenceDeck", s.ankiConvSentenceDeck)
             .putString("voiceModel", s.voiceModel)
             .putString("voiceName", s.voiceName)
             .putString("voiceTurnMode", s.voiceTurnMode)

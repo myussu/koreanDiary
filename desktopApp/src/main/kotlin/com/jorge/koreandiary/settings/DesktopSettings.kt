@@ -51,6 +51,7 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
         showMascot = json.optBoolean("showMascot", true),
         vocabTest = json.optString("vocabTest"),
         ankiWordDeck = json.optString("ankiWordDeck"), ankiSentenceDeck = json.optString("ankiSentenceDeck"),
+        ankiConvWordDeck = json.optString("ankiConvWordDeck"), ankiConvSentenceDeck = json.optString("ankiConvSentenceDeck"),
     ))
     val state = _state.asStateFlow()
 
@@ -70,6 +71,7 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
             .put("showMascot", s.showMascot)
             .put("vocabTest", s.vocabTest)
             .put("ankiWordDeck", s.ankiWordDeck).put("ankiSentenceDeck", s.ankiSentenceDeck)
+            .put("ankiConvWordDeck", s.ankiConvWordDeck).put("ankiConvSentenceDeck", s.ankiConvSentenceDeck)
         saveJson(file, next)
         json = next
         _state.value = s

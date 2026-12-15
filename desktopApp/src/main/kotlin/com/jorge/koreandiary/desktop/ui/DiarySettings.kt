@@ -82,6 +82,8 @@ internal fun DiarySettings(
                                     pageZoom = now.pageZoom,
                                     ankiWordDeck = now.ankiWordDeck,
                                     ankiSentenceDeck = now.ankiSentenceDeck,
+                                    ankiConvWordDeck = now.ankiConvWordDeck,
+                                    ankiConvSentenceDeck = now.ankiConvSentenceDeck,
                                 )
                             }
                         }

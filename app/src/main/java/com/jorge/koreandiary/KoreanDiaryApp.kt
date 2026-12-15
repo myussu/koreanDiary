@@ -8,6 +8,7 @@ import com.jorge.koreandiary.anki.AnkiStudyBridge
 import com.jorge.koreandiary.backup.BackupManager
 import com.jorge.koreandiary.backup.StartupRestore
 import com.jorge.koreandiary.conversation.ConversationStore
+import com.jorge.koreandiary.conversation.ExternalChatStore
 import com.jorge.koreandiary.data.DiaryRepository
 import com.jorge.koreandiary.data.ExplanationStore
 import com.jorge.koreandiary.data.StudyRepository
@@ -62,6 +63,8 @@ class AppContainer(val app: Application) : DiaryAi {
     val mascotPack = MascotPack(app)
     val workbook = WorkbookStore(app)
     val conversations = ConversationStore(app)
+    /** Conversaciones externas (Gemini / ChatGPT / Claude) importadas para Estudio y Anki. */
+    val externalChats = ExternalChatStore(java.io.File(app.filesDir, "conversation/external"))
     /** Significado y ejemplos de las sugerencias ya pedidos a la IA. */
     override val explanations = ExplanationStore(app.filesDir)
     /** Modo Escuchar: vive aquí (no en la pantalla) para seguir con la pantalla apagada. */

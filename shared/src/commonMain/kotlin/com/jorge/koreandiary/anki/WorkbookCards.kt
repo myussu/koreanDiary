@@ -365,7 +365,7 @@ object WorkbookCards {
     }
 
     /** ¿[sentence] usa [form]? Tal cual, por su raíz (만나다 → 만나), conjugada (긴장되다 → 긴장됐는데) o por el diccionario. */
-    private fun mentions(sentence: String, form: String, verb: Boolean, dictionary: KoreanDictionary?, analyzer: SentenceAnalyzer?): Boolean {
+    internal fun mentions(sentence: String, form: String, verb: Boolean, dictionary: KoreanDictionary?, analyzer: SentenceAnalyzer?): Boolean {
         if (sentence.contains(form)) return true
         if (verb && form.length > 2 && sentence.contains(form.removeSuffix("다"))) return true
         val kind = if (verb) ClozeKind.VERB else ClozeKind.WORD
@@ -458,7 +458,7 @@ object WorkbookCards {
     }
 
     /** El tipo de la app (el que dijo la IA) en inglés. */
-    private fun englishKind(kind: String): String? = when (kind) {
+    internal fun englishKind(kind: String): String? = when (kind) {
         "sustantivo" -> "noun"
         "verbo" -> "verb"
         "adjetivo" -> "adjective"
@@ -466,7 +466,7 @@ object WorkbookCards {
         else -> null
     }
 
-    private fun dictionaryLevel(level: Int): String? = when (level) {
+    internal fun dictionaryLevel(level: Int): String? = when (level) {
         1 -> "초급"
         2 -> "중급"
         3 -> "고급"

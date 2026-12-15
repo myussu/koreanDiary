@@ -75,10 +75,10 @@ interface StudyDao {
 
     /**
      * Gramática a sugerir: la de los niveles elegidos (p. ej. base y 3A) más toda la que
-     * detectaste en tus diarios, que ya sabes que usas, y la que elegiste agregar desde el workbook o
+     * detectaste en tus diarios o conversaciones, y la que elegiste agregar desde el workbook,
      * desde «Para agregar» (estándar) o a mano.
      */
-    @Query("SELECT id FROM grammar_points WHERE level IN (:levels) OR source IN ('diario', 'laguna', 'workbook', 'estandar', 'manual') ORDER BY pattern")
+    @Query("SELECT id FROM grammar_points WHERE level IN (:levels) OR source IN ('diario', 'laguna', 'workbook', 'estandar', 'manual', 'conversacion') ORDER BY pattern")
     suspend fun grammarIdsForLevels(levels: List<String>): List<Long>
 
     @Insert

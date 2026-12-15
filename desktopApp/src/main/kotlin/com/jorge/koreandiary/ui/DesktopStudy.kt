@@ -97,3 +97,7 @@ internal fun rememberCopyText(): (String) -> Boolean = { text ->
 /** En Windows AnkiConnect no requiere permiso del sistema operativo. */
 @Composable
 internal fun rememberAnkiPermissionRequester(onResult: (Boolean) -> Unit): () -> Unit = { onResult(true) }
+
+/** En Windows Anki corre en la propia PC; no hace falta abrir la sincronización de AnkiDroid. */
+@Composable
+internal fun rememberAnkiSyncLauncher(onError: (String) -> Unit): (() -> Unit)? = null

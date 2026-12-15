@@ -80,6 +80,7 @@ data class ConversationRecord(
 object RecordMode {
     const val CONVERSATION = "conversacion"
     const val LISTEN = "escuchar"
+    const val EXTERNAL = "externo"
 }
 
 data class ConversationStats(val secondsToday: Int, val secondsTotal: Int, val sessions: Int, val days: Int)
