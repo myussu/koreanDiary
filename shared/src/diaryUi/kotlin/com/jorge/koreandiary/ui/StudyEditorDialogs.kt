@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -24,8 +25,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.data.GrammarSaveResult
@@ -33,6 +36,7 @@ import com.jorge.koreandiary.data.WordDraftHint
 import com.jorge.koreandiary.data.WordSaveResult
 import com.jorge.koreandiary.data.db.GrammarPoint
 import com.jorge.koreandiary.data.db.Word
+import com.jorge.koreandiary.dictionary.GrammarDraftHint
 import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -260,6 +264,8 @@ internal fun AddOrEditGrammarDialog(
     var variants by rememberSaveable(initial?.id) { mutableStateOf(initial?.variants.orEmpty()) }
     var example by rememberSaveable(initial?.id) { mutableStateOf(initial?.example.orEmpty()) }
     var grammarCheck by remember { mutableStateOf<LexicalIntegrity.GrammarCheck?>(null) }
+    var suggestions by remember { mutableStateOf<List<GrammarDraftHint>>(emptyList()) }
+    var pickedPattern by remember(initial?.id) { mutableStateOf<String?>(null) }
     var confirmUnverified by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -269,10 +275,16 @@ internal fun AddOrEditGrammarDialog(
         val q = pattern.trim()
         if (q.isEmpty() || !q.any { it in '가'..'힣' || it in 'ㄱ'..'ㆎ' }) {
             grammarCheck = null
+            suggestions = emptyList()
             return@LaunchedEffect
         }
-        delay(220)
+        delay(180)
         grammarCheck = container.study.checkGrammar(q)
+        suggestions = if ((initial == null || q != initial.pattern) && q != pickedPattern) {
+            container.study.suggestGrammarDrafts(q)
+        } else {
+            emptyList()
+        }
     }
 
     AlertDialog(
@@ -285,11 +297,61 @@ internal fun AddOrEditGrammarDialog(
             ) {
                 OutlinedTextField(
                     value = pattern,
-                    onValueChange = { pattern = it; error = null; confirmUnverified = false },
-                    label = { Text("Patrón (ej. V-자마자)") },
+                    onValueChange = { pattern = it; pickedPattern = null; error = null; confirmUnverified = false },
+                    label = { Text("Patrón (ej. V-자마자, 마련)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("editor_gramatica_patron"),
                 )
+                if (suggestions.isNotEmpty()) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, scheme.outlineVariant)
+                            .testTag("editor_gramatica_sugerencias"),
+                    ) {
+                        Text(
+                            "Toca para rellenar (estándar y diccionario):",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                        suggestions.forEachIndexed { idx, s ->
+                            if (idx > 0) HorizontalDivider(color = scheme.outlineVariant)
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        pickedPattern = s.pattern
+                                        pattern = s.pattern
+                                        if (s.level.isNotBlank()) level = s.level
+                                        s.meaning?.takeIf { it.isNotBlank() }?.let { meaning = it }
+                                        variants = s.variants
+                                        s.example?.takeIf { it.isNotBlank() }?.let { example = it }
+                                        suggestions = emptyList()
+                                        error = null
+                                        confirmUnverified = false
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    .testTag("editor_gramatica_sugerencia_$idx"),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(s.pattern, style = MaterialTheme.typography.labelLarge, color = scheme.primary)
+                                    Text(s.sourceLabel, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                                    if (s.alreadyMine) {
+                                        Text("· ya en tu lista", style = MaterialTheme.typography.labelSmall, color = scheme.secondary)
+                                    }
+                                }
+                                s.meaning?.let {
+                                    Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
                 grammarCheck?.takeIf { !it.verified && it.pattern == pattern.trim() }?.let { check ->
                     Column(
                         Modifier

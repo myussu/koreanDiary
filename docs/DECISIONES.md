@@ -291,3 +291,16 @@ La implementación está en `Fsrs.kt`, `SuggestionEngine.kt`, `Repositories.kt`,
   - Analizador y formato: `VerbUsage.kt`, `KoreanDictionary.kt` (`verb_en.tsv`) y `VerbUsageTest.kt`.
   - Tarjetas y migración v3: `MaruCards.kt`, `WorkbookCards.kt`, `AnkiConnectClient.kt`, `AnkiMiner.kt`.
   - UI y scripts puente: `DictionaryExtras.kt`, `DictionaryExtrasView.kt`, `StudyScreen.kt`, `WorkbookAnki.kt`, `tools/export_verb_usage.py`, `tools/import_verb_en_from_nikl.py`.
+
+---
+
+## D-17 · Prefijos productivos en Diccionario/Anki, fix de `XPN` en `SentenceLemmas` y autocompletado de 문법
+- **Fecha:** 2026-12-11
+- **Contexto:** Al encontrar palabras formadas con prefijos productivos como `불안전하다` / `불가능하다` (`불-`, 不) o `헛수고` / `되돌아가다`, se detectaron tres brechas: (1) en `SentenceLemmas.kiwiOnly`, si una palabra con prefijo `XPN` no existía en el `한국어기초사전` (como `불안전하다`), el respaldo descartaba el `XPN` y devolvía el antónimo `안전하다`; (2) el campo `Usage` de `Maru Korean` v3 y la ficha del diccionario/Estudio solo anotaban voz/patrón para verbos, sin descomponer prefijos; y (3) al agregar gramática manualmente desde *Estudio › + Agregar*, no había autocompletado pese a tener ya empacadas 336 gramáticas del catálogo estándar y 1.656 entradas gramaticales (`문법‧표현`, `어미`, `조사`) del `한국어기초사전`.
+- **Decisión:**
+  - **Conservación de `XPN` (`SentenceAnalyzer.kt`):** `SentenceLemmas.kiwiOnly` antepone cualquier morfema `XPN` precedente al tallo verbal o nominal (`불` + `안전` + `하` + `다` → `불안전하다`), evitando que `lemma` devuelva jamás la raíz positiva opuesta.
+  - **Detector offline de prefijos (`WordPrefix.kt`):** cubre 14 prefijos hanja (`불-`/`부-`, `비-`, `무-`, `미-`, `재-`, `과-`, `초-`, `반-`, `신-`, `구-`, `다-`, `저-`, `고-`) validados contra el primer carácter hanja de `origin` y raíz exacta con ≥ 2 hanja (más adjetivos nivel 1 con `불-`/`부-`, como `불편하다`), 7 prefijos nativos (`되-`, `덧-`, `빗-`, `헛-`, `맨-`, `풋-`, `맏-`) excluyendo causativos derivados (`빗기다 ← 빗다`), y soporte para compuestas no listadas (`불안전하다 → 불- (不, no) + 안전하다`). Se muestra en `DictionaryExtras`, `WordDetailPane`, `WorkbookAnki` y el campo `Usage` de `Maru Korean` v3 (en verbos causativos/pasivos manda `VerbUsage`; en verbos normales con prefijo como `되돌아가다` se combinan).
+  - **Autocompletado de 문법 (`GrammarSuggest.kt`, `StudyRepository.suggestGrammarDrafts`, `StudyEditorDialogs.kt`):** busca en tiempo real al escribir en *«+ Agregar gramática»* (tolerando `V-`, `A/V-`, `-`, `(으)`) combinando el catálogo estándar (prioritario, con nivel `1급`–`6급`) y el `한국어기초사전` sin duplicados, marcando `ya en tu lista` y rellenando al tocar patrón, nivel, significado en español, variantes y ejemplo cortés (`-요`).
+- **Cómo cambiarlo en el futuro:**
+  - Prefijos y `XPN`: `WordPrefix.kt`, `SentenceAnalyzer.kt`, `DictionaryExtras.kt`, `WorkbookCards.kt` y `WordPrefixAndGrammarSuggestTest.kt`.
+  - Autocompletado de gramática: `GrammarSuggest.kt`, `Repositories.kt` y `StudyEditorDialogs.kt`.

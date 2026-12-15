@@ -108,13 +108,22 @@ object SentenceLemmas {
         return null
     }
 
-    /** Solo las piezas: la primera verbal + 다 (공부 + 하 → 공부하다), o el sustantivo. */
+    /** Solo las piezas: la primera verbal + 다 (공부 + 하 → 공부하다), o el sustantivo, conservando un prefijo XPN delante. */
     private fun kiwiOnly(ms: List<Morph>): String? {
         for ((i, m) in ms.withIndex()) {
-            if ((m.tag == "XSV" || m.tag == "XSA") && i > 0 && ms[i - 1].tag in SUSTANTIVOS + "XR") return ms[i - 1].form + m.form + "다"
-            if (m.tag in VERBOS) return m.form + "다"
+            if ((m.tag == "XSV" || m.tag == "XSA") && i > 0 && ms[i - 1].tag in SUSTANTIVOS + "XR") {
+                val prefix = if (i >= 2 && ms[i - 2].tag == "XPN") ms[i - 2].form else ""
+                return prefix + ms[i - 1].form + m.form + "다"
+            }
+            if (m.tag in VERBOS) {
+                val prefix = if (i >= 1 && ms[i - 1].tag == "XPN") ms[i - 1].form else ""
+                return prefix + m.form + "다"
+            }
         }
-        return ms.firstOrNull { it.tag in NOMINALES }?.form
+        val idx = ms.indexOfFirst { it.tag in NOMINALES }
+        if (idx < 0) return null
+        val prefix = if (idx >= 1 && ms[idx - 1].tag == "XPN") ms[idx - 1].form else ""
+        return prefix + ms[idx].form
     }
 
     /**

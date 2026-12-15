@@ -31,6 +31,8 @@ import com.jorge.koreandiary.data.standard.StandardCatalog
 import com.jorge.koreandiary.data.standard.StdGrammar
 import com.jorge.koreandiary.data.standard.StdWord
 import com.jorge.koreandiary.dictionary.DictEntry
+import com.jorge.koreandiary.dictionary.GrammarDraftHint
+import com.jorge.koreandiary.dictionary.GrammarSuggest
 import com.jorge.koreandiary.dictionary.KoreanDictionary
 import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.SentenceAnalyzer
@@ -834,6 +836,15 @@ class StudyRepository(
     suspend fun checkGrammar(raw: String): LexicalIntegrity.GrammarCheck =
         withContext(Dispatchers.Default) {
             LexicalIntegrity.checkGrammar(raw, dictionary, catalog)
+        }
+
+    /** Busca coincidencias en el estándar y el 한국어기초사전 para autocompletar «+ Agregar gramática». */
+    suspend fun suggestGrammarDrafts(raw: String, limit: Int = 6): List<GrammarDraftHint> =
+        withContext(Dispatchers.Default) {
+            val mine = study.allGrammar().flatMap { g ->
+                listOf(g.pattern) + g.variants.split('|').map { it.trim() }.filter { it.isNotEmpty() }
+            }
+            GrammarSuggest.search(raw, dictionary, catalog, mine, limit)
         }
 
     /** IDs de tus palabras que no aparecen ni en el estándar ni en el 한국어기초사전 (para auditar Estudio). */

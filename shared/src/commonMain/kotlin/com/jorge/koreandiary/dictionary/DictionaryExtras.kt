@@ -13,8 +13,10 @@ data class DictionaryExtras(
     val idioms: List<IdiomGloss>,
     /** Voz verbal y patrón de partículas (`Causativo de 줄다 (disminuir) · N을/를 줄이다`), solo para verbos. */
     val verbUsage: String? = null,
+    /** Descomposición de prefijo productivo (`불- (不, no) + 가능하다 (posible)`), cuando aplica. */
+    val prefixBreakdown: String? = null,
 ) {
-    val isEmpty: Boolean get() = pronunciation == null && verbUsage == null && related.isEmpty() && hanja.isEmpty() && idioms.isEmpty()
+    val isEmpty: Boolean get() = pronunciation == null && verbUsage == null && prefixBreakdown == null && related.isEmpty() && hanja.isEmpty() && idioms.isEmpty()
 }
 
 /** Las palabras relacionadas de un tipo: «Parecidas: 기쁘다 (alegre) · 즐겁다 (divertido)». */
@@ -67,14 +69,19 @@ object DictionaryExtrasOf {
      * estudias primero): sus relaciones van en ese orden. Llamar fuera del hilo principal la primera
      * vez: lee el índice de hanja y los modismos.
      */
-    fun of(dictionary: KoreanDictionary, entry: DictEntry, detail: DictDetail, senses: List<DictSense> = detail.senses): DictionaryExtras =
-        DictionaryExtras(
+    fun of(dictionary: KoreanDictionary, entry: DictEntry, detail: DictDetail, senses: List<DictSense> = detail.senses): DictionaryExtras {
+        val verb = VerbUsage.analyzeEntry(dictionary, entry, detail)
+        val prefix = WordPrefix.analyzeEntry(dictionary, entry, detail)
+            ?.takeUnless { verb != null && (verb.role == VerbRole.CAUSATIVE || verb.role == VerbRole.PASSIVE) }
+        return DictionaryExtras(
             pronunciation = detail.pronunciation?.takeIf { p -> p.split('/').any { it != plain(entry.form) } },
             related = related(senses, entry.form),
             hanja = detail.origin?.let { hanja(dictionary, it, entry) }.orEmpty(),
             idioms = dictionary.idiomsOf(entry).take(MAX_IDIOMS).map { IdiomGloss(it.form, shortGloss(it.gloss), it.proverb) },
-            verbUsage = VerbUsage.analyzeEntry(dictionary, entry, detail)?.cardText,
+            verbUsage = verb?.cardText,
+            prefixBreakdown = prefix?.text,
         )
+    }
 
     /** Las relaciones de los sentidos, agrupadas por tipo y sin repetir formas. */
     fun related(senses: List<DictSense>, form: String): List<RelatedGroup> {

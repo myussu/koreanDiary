@@ -11,6 +11,7 @@ import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.SentenceAnalyzer
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
 import com.jorge.koreandiary.dictionary.VerbUsage
+import com.jorge.koreandiary.dictionary.WordPrefix
 import com.jorge.koreandiary.review.Cloze
 import com.jorge.koreandiary.review.ClozeKind
 import com.jorge.koreandiary.review.DictionaryCloze
@@ -82,6 +83,8 @@ object WorkbookCards {
         val verbUsage = if (pos == "verb" || entry?.pos == "동사") {
             dictionary?.let { runCatching { VerbUsage.analyze(it, base, sentence = cleanSentence, meaningEs = gloss) }.getOrNull() }
         } else null
+        val cardUsage = dictionary?.let { runCatching { WordPrefix.combinedUsage(it, base, verbUsage) }.getOrNull() }
+            ?: verbUsage?.cardText.orEmpty()
         return WordCard(
             word = base,
             surface = if (cleanSentence.isEmpty()) base else surfaceIn(cleanSentence, base, verb, dictionary, analyzer),
@@ -89,7 +92,7 @@ object WorkbookCards {
             meaningEs = gloss,
             pronunciation = entry?.let { e -> runCatching { dictionary.detail(e)?.pronunciation }.getOrNull() }.orEmpty(),
             pos = pos.orEmpty(),
-            usage = verbUsage?.cardText.orEmpty(),
+            usage = cardUsage,
             level = cardLevel,
             sentence = cleanSentence,
             translation = "",
@@ -230,6 +233,8 @@ object WorkbookCards {
                 }.getOrNull()
             }
         } else null
+        val cardUsage = dictionary?.let { runCatching { WordPrefix.combinedUsage(it, form, verbUsage) }.getOrNull() }
+            ?: verbUsage?.cardText.orEmpty()
         return WordCard(
             word = form,
             surface = if (sentence.isEmpty()) form else surfaceIn(sentence, form, verb, dictionary, analyzer),
@@ -237,7 +242,7 @@ object WorkbookCards {
             meaningEs = glossEs,
             pronunciation = entry?.let { e -> runCatching { dictionary.detail(e)?.pronunciation }.getOrNull() }.orEmpty(),
             pos = pos.orEmpty(),
-            usage = verbUsage?.cardText.orEmpty(),
+            usage = cardUsage,
             level = catalog?.let { runCatching { it.word(form) }.getOrNull() }?.let { "${it.level}급" }
                 ?: entry?.level?.let(::dictionaryLevel).orEmpty(),
             sentence = sentence,
