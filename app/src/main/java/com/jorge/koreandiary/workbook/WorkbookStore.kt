@@ -6,8 +6,10 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import com.jorge.koreandiary.ai.ReviewStatus
 import com.jorge.koreandiary.ai.WorkbookParser
 import com.jorge.koreandiary.anki.SentenceEdit
+import com.jorge.koreandiary.anki.WordEdit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,11 +20,16 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /** Una página (o varias páginas consecutivas) de un libro: fotos, pistas de la IA y revisión de lo que escribiste. */
 data class WorkbookSession(
     val id: Long,
     val createdAt: Long,
+    /** Etiqueta corta opcional para ubicar la página en la lista (p. ej. «4A pág. 84»). */
+    val title: String = "",
     /** Fotos de la página en orden (1 o varias si la indicación y los ejercicios continúan en otra página). */
     val pagePhotos: List<String> = emptyList(),
     /** Fotos de tus respuestas manuscritas en orden. */
@@ -31,10 +38,17 @@ data class WorkbookSession(
     val hintsRaw: String? = null,
     val reviewRaw: String? = null,
     val vocabAdded: Int = 0,
-    /** FSRS se actualiza solo en la primera revisión, como en el diario. */
+    /** FSRS se aplicó al menos una vez en esta sesión (con `originPage = wb:<id>` desde esta versión). */
     val fsrsApplied: Boolean = false,
     val reviewedItems: Int = 0,
     val exerciseCount: Int = 0,
+    /** Resumen ligero para la lista de sesiones (unidad, gramática ★ detectada y puntaje). */
+    val unit: Int? = null,
+    val detectedFocus: List<String> = emptyList(),
+    val reviewOk: Int = 0,
+    val reviewTotal: Int = 0,
+    /** Paso pendiente de pegar tras «Compartir con un chat» (`HINTS` / `REVIEW`), persistido ante reinicios. */
+    val awaitingPaste: String? = null,
     /** Gramáticas de la lección con las que se pidieron las pistas (una o varias); vacía = las detectó la IA. */
     val focus: List<String> = emptyList(),
     /** Lo que ya se mandó a Anki desde esta página (claves de [com.jorge.koreandiary.anki.WorkbookCards]). */
@@ -46,10 +60,20 @@ data class WorkbookSession(
     val ankiManual: List<ManualWord> = emptyList(),
     /** Oraciones editadas a mano antes de mandarlas a Anki (clave original → texto y traducción). */
     val ankiSentenceEdits: Map<String, SentenceEdit> = emptyMap(),
+    /** Tarjetas de palabra editadas a mano antes de mandarlas a Anki (`w:<forma>` → inglés/oración/traducción). */
+    val ankiWordEdits: Map<String, WordEdit> = emptyMap(),
 ) {
     /** Primera foto de cada paso (compatibilidad con llamadas/sesiones de una sola foto). */
     val pagePhoto: String? get() = pagePhotos.firstOrNull()
     val reviewPhoto: String? get() = reviewPhotos.firstOrNull()
+
+    /** Gramática visible de la lección: la elegida por ti o la marcada ★ al leer la página. */
+    val displayGrammar: List<String> get() = focus.ifEmpty { detectedFocus }
+
+    /** True si se abrió «Nueva página» y se salió sin agregar fotos, título ni respuestas. */
+    val isEmptyDraft: Boolean
+        get() = title.isBlank() && pagePhotos.isEmpty() && reviewPhotos.isEmpty() &&
+            hintsRaw == null && reviewRaw == null && ankiSent.isEmpty() && ankiManual.isEmpty()
 }
 
 /** Una palabra agregada a mano: su forma y el significado en inglés que dio la IA (vacío si no hubo). */
@@ -117,6 +141,21 @@ class WorkbookStore(private val context: Context) {
         }
     }
 
+    /**
+     * Actualización atómica sobre la última versión en disco (evita que dos corrutinas simultáneas —p. ej.
+     * editar una oración y agregar una palabra o mandar a Anki— se pisen cambios entre sí).
+     * Devuelve la sesión actualizada, o null si ya fue borrada.
+     */
+    suspend fun update(id: Long, transform: (WorkbookSession) -> WorkbookSession): WorkbookSession? = writeMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val current = read(id) ?: return@withContext null
+            val updated = transform(current)
+            write(updated)
+            refresh()
+            updated
+        }
+    }
+
     suspend fun delete(id: Long) = writeMutex.withLock {
         withContext(Dispatchers.IO) {
             dir(id).deleteRecursively()
@@ -126,7 +165,11 @@ class WorkbookStore(private val context: Context) {
     }
 
     /** Archivo temporal donde la app de cámara guarda la foto (vía FileProvider). */
-    fun captureFile(id: Long): File = File(photoDir(id).apply { mkdirs() }, "captura.jpg")
+    fun captureFile(id: Long, ensureDir: Boolean = false): File {
+        val dir = photoDir(id)
+        if (ensureDir) dir.mkdirs()
+        return File(dir, "captura.jpg")
+    }
 
     /**
      * Foto de una sesión. Puede no existir: tras restaurar la copia de Google las sesiones vuelven
@@ -168,14 +211,17 @@ class WorkbookStore(private val context: Context) {
         val decoded = resolver.openInputStream(source)?.use {
             BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
         } ?: throw IOException("No se pudo leer la imagen.")
-        val rotation = resolver.openInputStream(source)?.use { stream ->
-            when (ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                else -> 0f
+        // Capturas PNG/WebP/HEIC sin cabecera EXIF válida no deben romper la importación: rotación 0°.
+        val rotation = runCatching {
+            resolver.openInputStream(source)?.use { stream ->
+                when (ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
             }
-        } ?: 0f
+        }.getOrNull() ?: 0f
         val k = minOf(1f, MAX_SIDE.toFloat() / maxOf(decoded.width, decoded.height))
         val targetW = (decoded.width * k).toInt().coerceAtLeast(1)
         val targetH = (decoded.height * k).toInt().coerceAtLeast(1)
@@ -187,9 +233,12 @@ class WorkbookStore(private val context: Context) {
             Bitmap.createBitmap(scaled, 0, 0, scaled.width, scaled.height, matrix, true)
         } else scaled
         val out = File(photoDir(id).apply { mkdirs() }, name)
+        val tmp = File(out.parentFile, "$name.tmp")
         try {
-            out.outputStream().use { finalBitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+            tmp.outputStream().use { finalBitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+            atomicMove(tmp, out)
         } finally {
+            tmp.delete()
             if (finalBitmap !== scaled) finalBitmap.recycle()
             if (scaled !== decoded) scaled.recycle()
             decoded.recycle()
@@ -197,6 +246,27 @@ class WorkbookStore(private val context: Context) {
         // Una foto con ese nombre de antes de separar las carpetas ya no hace falta.
         File(dir(id), name).delete()
         out
+    }
+
+    /** Rota una foto guardada en sentido horario (p. ej. 90°) y la reemplaza de forma atómica. */
+    suspend fun rotatePhoto(id: Long, name: String, degrees: Float = 90f): File = withContext(Dispatchers.IO) {
+        val current = file(id, name)
+        if (!current.exists()) throw IOException("La foto ya no existe en este dispositivo.")
+        val decoded = BitmapFactory.decodeFile(current.path) ?: throw IOException("No se pudo abrir la foto.")
+        val matrix = Matrix().apply { postRotate(degrees) }
+        val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+        val target = File(photoDir(id).apply { mkdirs() }, name)
+        val tmp = File(target.parentFile, "$name.tmp")
+        try {
+            tmp.outputStream().use { rotated.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+            atomicMove(tmp, target)
+            if (current != target) current.delete()
+        } finally {
+            tmp.delete()
+            if (rotated !== decoded) rotated.recycle()
+            decoded.recycle()
+        }
+        target
     }
 
     /** Borra una foto guardada de la sesión (tanto en la carpeta actual como en la heredada). */
@@ -216,17 +286,43 @@ class WorkbookStore(private val context: Context) {
             val o = JSONObject(f.readText())
             val pagePhotos = readPhotoList(o, "pagePhotos", "pagePhoto")
             val reviewPhotos = readPhotoList(o, "reviewPhotos", "reviewPhoto")
+            val hintsRaw = o.optString("hintsRaw").ifBlank { null }
+            val reviewRaw = o.optString("reviewRaw").ifBlank { null }
+            var unit = if (o.has("unit") && !o.isNull("unit")) o.optInt("unit").takeIf { it in 1..99 } else null
+            var detectedFocus = o.optJSONArray("detectedFocus")?.let { a ->
+                (0 until a.length()).map { a.optString(it).trim() }.filter { it.isNotEmpty() }
+            }
+            if (hintsRaw != null && (unit == null && !o.has("unit") || detectedFocus == null)) {
+                val parsed = runCatching { WorkbookParser.parseHints(hintsRaw) }.getOrNull()
+                if (unit == null) unit = parsed?.unit
+                if (detectedFocus == null) detectedFocus = parsed?.grammar?.filter { it.focus }?.map { it.form }.orEmpty()
+            }
+            var reviewOk = o.optInt("reviewOk", 0)
+            var reviewTotal = o.optInt("reviewTotal", 0)
+            if (reviewRaw != null && !o.has("reviewTotal")) {
+                val parsed = runCatching { WorkbookParser.parseReview(reviewRaw) }.getOrNull()
+                if (parsed != null) {
+                    reviewTotal = parsed.items.size
+                    reviewOk = parsed.items.count { it.status == ReviewStatus.OK }
+                }
+            }
             WorkbookSession(
                 id = o.getLong("id"),
                 createdAt = o.optLong("createdAt", id),
+                title = o.optString("title").trim(),
                 pagePhotos = pagePhotos,
                 reviewPhotos = reviewPhotos,
-                hintsRaw = o.optString("hintsRaw").ifBlank { null },
-                reviewRaw = o.optString("reviewRaw").ifBlank { null },
+                hintsRaw = hintsRaw,
+                reviewRaw = reviewRaw,
                 vocabAdded = o.optInt("vocabAdded"),
                 fsrsApplied = o.optBoolean("fsrsApplied"),
                 reviewedItems = o.optInt("reviewedItems"),
                 exerciseCount = o.optInt("exerciseCount"),
+                unit = unit,
+                detectedFocus = detectedFocus.orEmpty(),
+                reviewOk = reviewOk,
+                reviewTotal = reviewTotal,
+                awaitingPaste = o.optString("awaitingPaste").trim().ifEmpty { null },
                 focus = o.optJSONArray("focusList")?.let { a -> (0 until a.length()).map { a.optString(it).trim() }.filter { it.isNotEmpty() } }
                     ?: o.optString("focus").trim().takeIf { it.isNotEmpty() }?.let { listOf(it) }.orEmpty(),
                 ankiSent = o.optJSONArray("ankiSent")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }.toSet() }.orEmpty(),
@@ -238,6 +334,7 @@ class WorkbookStore(private val context: Context) {
                     }
                 }.orEmpty(),
                 ankiSentenceEdits = readSentenceEdits(o),
+                ankiWordEdits = readWordEdits(o),
             )
         } catch (e: org.json.JSONException) {
             null
@@ -248,6 +345,7 @@ class WorkbookStore(private val context: Context) {
         val o = JSONObject()
             .put("id", s.id)
             .put("createdAt", s.createdAt)
+            .put("title", s.title)
             // Las versiones anteriores leen una sola foto por paso; las actuales leen la lista en orden.
             .put("pagePhoto", s.pagePhotos.firstOrNull() ?: "")
             .put("pagePhotos", org.json.JSONArray(s.pagePhotos))
@@ -259,6 +357,11 @@ class WorkbookStore(private val context: Context) {
             .put("fsrsApplied", s.fsrsApplied)
             .put("reviewedItems", s.reviewedItems)
             .put("exerciseCount", s.exerciseCount)
+            .put("unit", s.unit ?: JSONObject.NULL)
+            .put("detectedFocus", org.json.JSONArray(s.detectedFocus))
+            .put("reviewOk", s.reviewOk)
+            .put("reviewTotal", s.reviewTotal)
+            .put("awaitingPaste", s.awaitingPaste ?: "")
             // Las versiones anteriores leen una sola gramática.
             .put("focus", s.focus.firstOrNull() ?: "")
             .put("focusList", org.json.JSONArray(s.focus))
@@ -267,17 +370,23 @@ class WorkbookStore(private val context: Context) {
             .put("drillTotal", s.drillTotal)
             .put("ankiManual", org.json.JSONArray(s.ankiManual.map { org.json.JSONObject().put("f", it.form).put("en", it.english) }))
             .put("ankiSentenceEdits", writeSentenceEdits(s.ankiSentenceEdits))
+            .put("ankiWordEdits", writeWordEdits(s.ankiWordEdits))
         val folder = dir(s.id).apply { mkdirs() }
         val target = File(folder, "session.json")
         val tmp = File(folder, "session.json.tmp")
         try {
             tmp.writeText(o.toString())
-            if (!tmp.renameTo(target)) {
-                target.delete()
-                if (!tmp.renameTo(target)) throw IOException("No se pudo guardar la sesión del workbook.")
-            }
+            atomicMove(tmp, target)
         } finally {
             tmp.delete()
+        }
+    }
+
+    private fun atomicMove(from: File, to: File) {
+        try {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
     }
 
@@ -316,6 +425,29 @@ class WorkbookStore(private val context: Context) {
             org.json.JSONArray().apply {
                 edits.entries.sortedBy { it.key }.forEach { (key, edit) ->
                     put(JSONObject().put("k", key).put("s", edit.sentence).put("tr", edit.translation))
+                }
+            }
+
+        /** Lee las ediciones manuales de tarjetas de palabra desde el JSON de la sesión. */
+        internal fun readWordEdits(o: JSONObject): Map<String, WordEdit> {
+            val arr = o.optJSONArray("ankiWordEdits") ?: return emptyMap()
+            val out = LinkedHashMap<String, WordEdit>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val key = if (item.isNull("k")) "" else item.optString("k").trim()
+                val en = if (item.isNull("en")) "" else item.optString("en").trim()
+                val sentence = if (item.isNull("s")) "" else item.optString("s").trim()
+                val translation = if (item.isNull("tr")) "" else item.optString("tr").trim()
+                if (key.isNotEmpty()) out[key] = WordEdit(en, sentence, translation)
+            }
+            return out
+        }
+
+        /** Serializa las ediciones manuales de tarjetas de palabra para `session.json`. */
+        internal fun writeWordEdits(edits: Map<String, WordEdit>): org.json.JSONArray =
+            org.json.JSONArray().apply {
+                edits.entries.sortedBy { it.key }.forEach { (key, edit) ->
+                    put(JSONObject().put("k", key).put("en", edit.english).put("s", edit.sentence).put("tr", edit.translation))
                 }
             }
 

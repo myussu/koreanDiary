@@ -13,12 +13,14 @@ import com.jorge.koreandiary.ai.ParseException
 import com.jorge.koreandiary.ai.Prompts
 import com.jorge.koreandiary.ai.ProviderException
 import com.jorge.koreandiary.ai.ShareFlow
+import com.jorge.koreandiary.ai.ReviewStatus
 import com.jorge.koreandiary.ai.WorkbookHints
 import com.jorge.koreandiary.ai.WorkbookParser
 import com.jorge.koreandiary.ai.WorkbookReview
-import com.jorge.koreandiary.anki.AnkiMiner
+import com.jorge.koreandiary.anki.AnkiBatchOutcome
 import com.jorge.koreandiary.anki.SentenceEdit
 import com.jorge.koreandiary.anki.SentenceProposal
+import com.jorge.koreandiary.anki.WordEdit
 import com.jorge.koreandiary.anki.WordProposal
 import com.jorge.koreandiary.anki.WorkbookCards
 import com.jorge.koreandiary.conversation.ConversationParser
@@ -28,7 +30,9 @@ import com.jorge.koreandiary.conversation.DrillResult
 import com.jorge.koreandiary.conversation.WordGloss
 import com.jorge.koreandiary.data.ExplanationStore
 import com.jorge.koreandiary.data.ItemSource
+import com.jorge.koreandiary.data.RecordedReview
 import com.jorge.koreandiary.data.db.GrammarPoint
+import com.jorge.koreandiary.data.standard.GrammarKeys
 import com.jorge.koreandiary.dictionary.DictionaryLookup
 import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
@@ -96,6 +100,16 @@ data class WorkbookUiState(
     val vocabGloss: Map<String, String> = emptyMap(),
     /** «Practicar correcciones»: dices en voz alta cada corrección. */
     val drill: DrillState? = null,
+    /** Ítems calificados por esta sesión en FSRS (panel «Repasado · N» en Paso 2). */
+    val reviews: List<RecordedReview> = emptyList(),
+    /** True cuando esta sesión tiene eventos etiquetados con `originPage = wb:<id>` y admite reemplazo FSRS. */
+    val canReplaceReview: Boolean = false,
+    /** Casilla opcional en Paso 2: reemplazar el repaso FSRS anterior de esta sesión (p. ej. foto borrosa). */
+    val replaceReview: Boolean = false,
+    /** Se incrementa al rotar una foto para forzar recarga de miniatura/zoom en pantalla. */
+    val photoVersion: Int = 0,
+    /** Aviso breve flotante (p. ej. al agregar una palabra a Anki desde el diccionario de un ejercicio). */
+    val quickNotice: String? = null,
 )
 
 /**
@@ -148,6 +162,8 @@ data class AnkiState(
     val missingTypes: List<String> = emptyList(),
     /** Agregando una palabra a mano: en qué va. */
     val adding: String? = null,
+    /** Formas agregadas manualmente (`session.ankiManual`) para permitir quitarlas. */
+    val manualForms: Set<String> = emptySet(),
     /** Palabra escrita a mano que no aparece en el diccionario: pide confirmación antes de llamar a la IA o sumarla. */
     val manualWarning: LexicalIntegrity.WordCheck? = null,
 ) {
@@ -182,16 +198,35 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         _state.update { it.copy(provider = default) }
         loadJob = viewModelScope.launch {
             val session = c.workbook.load(sessionId) ?: return@launch
-            val hints = session.hintsRaw?.let { raw -> runCatching { WorkbookParser.parseHints(raw) }.getOrNull() }
+            var parseWarning: String? = null
+            val hints = session.hintsRaw?.let { raw ->
+                runCatching { WorkbookParser.parseHints(raw) }
+                    .onFailure { parseWarning = "No se pudieron leer las pistas guardadas: pide pistas otra vez si falta contenido." }
+                    .getOrNull()
+            }
+            val review = session.reviewRaw?.let { raw ->
+                runCatching { WorkbookParser.parseReview(raw) }
+                    .onFailure {
+                        parseWarning = parseWarning ?: "No se pudo leer la revisión guardada: revisa otra vez para regenerarla."
+                    }
+                    .getOrNull()
+            }
+            val savedPaste = session.awaitingPaste?.let { runCatching { WorkbookStage.valueOf(it) }.getOrNull() }
             val myGrammar = c.study.allGrammarPoints()
+            val hasOriginEvents = c.study.hasWorkbookEvents(sessionId)
             _state.update {
                 it.copy(
                     session = session,
                     hints = hints,
-                    review = session.reviewRaw?.let { raw -> runCatching { WorkbookParser.parseReview(raw) }.getOrNull() },
+                    review = review,
+                    provider = if (savedPaste != null) ProviderId.SHARE else it.provider,
+                    awaitingPaste = savedPaste,
                     myGrammar = myGrammar,
+                    canReplaceReview = hasOriginEvents,
                     // Con pistas ya pedidas, la de esa vez; si no, la última que practicaste (otra página del mismo capítulo).
                     focus = if (hints != null) session.focus else defaultFocus(myGrammar),
+                    message = parseWarning ?: it.message,
+                    messageStage = if (parseWarning != null) WorkbookStage.HINTS else it.messageStage,
                 )
             }
             hints?.let {
@@ -200,6 +235,31 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             }
             refreshAnki()
         }
+        viewModelScope.launch {
+            c.study.observeWorkbookReviews(sessionId).collect { list ->
+                _state.update { it.copy(reviews = list, canReplaceReview = it.canReplaceReview || list.isNotEmpty()) }
+            }
+        }
+    }
+
+    /** Guarda o limpia la etiqueta corta de la sesión (p. ej. «4A pág. 84»). */
+    fun setTitle(title: String) {
+        val clean = title.trim()
+        viewModelScope.launch {
+            updateSession { it.copy(title = clean) }
+        }
+    }
+
+    /** Activa o desactiva «Reemplazar el repaso anterior» en el Paso 2. */
+    fun setReplaceReview(replace: Boolean) = _state.update { it.copy(replaceReview = replace) }
+
+    /** Borra un borrador vacío («sin foto») al salir hacia atrás para no llenar la lista de entradas vacías. */
+    fun deleteIfEmptyDraft() {
+        val session = _state.value.session ?: return
+        if (deleted || _state.value.busy != null || requestJob?.isActive == true) return
+        if (!session.isEmptyDraft) return
+        deleted = true
+        c.appScope.launch { c.workbook.delete(sessionId) }
     }
 
     // ---------- Gramática de la lección ----------
@@ -259,18 +319,24 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         viewModelScope.launch {
             val added = c.study.registerWorkbookGrammar(chosen, hints.unit)
             refreshPageGrammar(hints)
-            // Las de la lección (★) pasan a ser las que practicas: las páginas siguientes ya las traen elegidas.
-            val lessons = chosen.filter { it.focus }.mapNotNull { added[it.form]?.pattern }.distinct()
+            val myGrammar = c.study.allGrammarPoints()
+            // Todas las de la lección (★) de esta página (las que ya tenías + las recién agregadas) pasan a ser las que practicas.
+            val allFocusOnPage = hints.grammar.filter { it.focus }.mapNotNull { g ->
+                added[g.form]?.pattern
+                    ?: myGrammar.firstOrNull { gp ->
+                        GrammarKeys.matches(listOf(gp.pattern) + gp.variants.split(" | "), listOf(g.form))
+                    }?.pattern
+            }.distinct()
+            val addedFocus = chosen.filter { it.focus }.mapNotNull { added[it.form]?.pattern }.distinct()
+            val lessons = if (addedFocus.isNotEmpty()) allFocusOnPage.ifEmpty { addedFocus } else emptyList()
             if (lessons.isNotEmpty()) {
                 c.settings.update { it.copy(lessonGrammar = LessonContext.joinChoice(lessons)) }
-                val session = _state.value.session
-                if (session != null && session.focus.isEmpty()) {
-                    val updated = session.copy(focus = lessons)
-                    saveSession(updated)
-                    _state.update { it.copy(session = updated, focus = lessons) }
+                val updated = updateSession { cur -> if (cur.focus.isEmpty()) cur.copy(focus = lessons) else cur }
+                if (updated != null && updated.focus == lessons) {
+                    _state.update { it.copy(focus = lessons) }
+                    c.driveSync.request()
                 }
             }
-            val myGrammar = c.study.allGrammarPoints()
             _state.update {
                 it.copy(
                     myGrammar = myGrammar,
@@ -292,8 +358,17 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
 
     fun dismissMessage() = _state.update { it.copy(message = null, messageStage = null, failed = null, alternative = null) }
 
+    fun dismissQuickNotice() = _state.update { it.copy(quickNotice = null) }
+
     fun showMessage(text: String, stage: WorkbookStage? = null) =
         _state.update { it.copy(message = text, messageStage = stage) }
+
+    /** Limpia el archivo temporal de la cámara si el usuario canceló sin tomar foto. */
+    fun onCameraCancelled() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { c.workbook.captureFile(sessionId).delete() }
+        }
+    }
 
     /** Foto de la cámara o la galería. Solo la agrega al paso para permitir varias páginas antes de enviar. */
     fun onPhoto(stage: WorkbookStage, source: Uri) = onPhotos(stage, listOf(source))
@@ -324,21 +399,21 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                     messageStage = null,
                 )
             }
+            val addedNames = mutableListOf<String>()
             try {
                 val prefix = if (stage == WorkbookStage.HINTS) "pagina" else "respuestas"
-                val names = current.toMutableList()
+                val existing = current.toMutableList()
                 for (source in toImport) {
-                    val name = WorkbookStore.nextPhotoName(prefix, names)
+                    val name = WorkbookStore.nextPhotoName(prefix, existing)
                     val file = c.workbook.importPhoto(session.id, source, name)
-                    names += file.name
+                    existing += file.name
+                    addedNames += file.name
                 }
-                c.workbook.captureFile(session.id).delete()
-                val updated = if (stage == WorkbookStage.HINTS) {
-                    session.copy(pagePhotos = names)
-                } else {
-                    session.copy(reviewPhotos = names)
-                }
-                saveSession(updated)
+                val updated = updateSession { cur ->
+                    val base = if (stage == WorkbookStage.HINTS) cur.pagePhotos else cur.reviewPhotos
+                    val merged = (base + addedNames).distinct().take(WorkbookStore.MAX_PHOTOS_PER_STAGE)
+                    if (stage == WorkbookStage.HINTS) cur.copy(pagePhotos = merged) else cur.copy(reviewPhotos = merged)
+                } ?: return@launch
                 val clipped = if (sources.size > remaining) {
                     "Solo se agregaron $remaining (máximo ${WorkbookStore.MAX_PHOTOS_PER_STAGE} páginas por paso)."
                 } else null
@@ -354,8 +429,10 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                     )
                 }
             } catch (e: CancellationException) {
+                addedNames.forEach { runCatching { c.workbook.removePhoto(session.id, it) } }
                 throw e
             } catch (e: Exception) {
+                addedNames.forEach { runCatching { c.workbook.removePhoto(session.id, it) } }
                 _state.update {
                     it.copy(
                         busy = null,
@@ -364,22 +441,21 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         messageStage = stage,
                     )
                 }
+            } finally {
+                withContext(Dispatchers.IO) { runCatching { c.workbook.captureFile(session.id).delete() } }
             }
         }
     }
 
     /** Quita una foto agregada por error o movida antes de enviarla a la IA. */
     fun removePhoto(stage: WorkbookStage, name: String) {
-        if (requestJob?.isActive == true) return
+        if (requestJob?.isActive == true || _state.value.busy != null) return
         viewModelScope.launch {
-            val session = _state.value.session ?: return@launch
-            val updated = if (stage == WorkbookStage.HINTS) {
-                session.copy(pagePhotos = session.pagePhotos.filterNot { it == name })
-            } else {
-                session.copy(reviewPhotos = session.reviewPhotos.filterNot { it == name })
-            }
-            saveSession(updated)
-            c.workbook.removePhoto(session.id, name)
+            val updated = updateSession { cur ->
+                if (stage == WorkbookStage.HINTS) cur.copy(pagePhotos = cur.pagePhotos.filterNot { it == name })
+                else cur.copy(reviewPhotos = cur.reviewPhotos.filterNot { it == name })
+            } ?: return@launch
+            c.workbook.removePhoto(updated.id, name)
             _state.update {
                 it.copy(
                     session = updated,
@@ -390,13 +466,70 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         }
     }
 
+    /** Mueve una foto hacia la izquierda (`delta = -1`) o derecha (`delta = +1`) para fijar el orden de envío. */
+    fun reorderPhoto(stage: WorkbookStage, index: Int, delta: Int) {
+        if (requestJob?.isActive == true || _state.value.busy != null) return
+        viewModelScope.launch {
+            val updated = updateSession { cur ->
+                val list = (if (stage == WorkbookStage.HINTS) cur.pagePhotos else cur.reviewPhotos).toMutableList()
+                val target = index + delta
+                if (index !in list.indices || target !in list.indices) return@updateSession cur
+                val tmp = list[index]
+                list[index] = list[target]
+                list[target] = tmp
+                if (stage == WorkbookStage.HINTS) cur.copy(pagePhotos = list) else cur.copy(reviewPhotos = list)
+            } ?: return@launch
+            _state.update {
+                it.copy(
+                    session = updated,
+                    hintsDirty = it.hintsDirty || (stage == WorkbookStage.HINTS && it.hints != null),
+                    reviewDirty = it.reviewDirty || (stage == WorkbookStage.REVIEW && it.review != null),
+                )
+            }
+        }
+    }
+
+    /** Rota 90° en sentido horario una foto guardada (p. ej. captura o toma de costado). */
+    fun rotatePhoto(stage: WorkbookStage, name: String) {
+        if (requestJob?.isActive == true || _state.value.busy != null) return
+        viewModelScope.launch {
+            _state.update { it.copy(busy = "Rotando foto…", busyStage = stage, message = null, messageStage = null) }
+            try {
+                c.workbook.rotatePhoto(sessionId, name)
+                _state.update {
+                    it.copy(
+                        busy = null,
+                        busyStage = null,
+                        photoVersion = it.photoVersion + 1,
+                        hintsDirty = it.hintsDirty || (stage == WorkbookStage.HINTS && it.hints != null),
+                        reviewDirty = it.reviewDirty || (stage == WorkbookStage.REVIEW && it.review != null),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        busy = null,
+                        busyStage = null,
+                        message = "No se pudo rotar la foto: ${e.message ?: e.javaClass.simpleName}",
+                        messageStage = stage,
+                    )
+                }
+            }
+        }
+    }
+
     /** El pedido a la IA en curso, para cortarlo si borras la página. */
     private var requestJob: Job? = null
     @Volatile private var deleted = false
 
-    /** Nada se guarda de una página ya borrada: guardar volvía a crear su carpeta y reaparecía en la lista. */
-    private suspend fun saveSession(session: WorkbookSession) {
-        if (!deleted) c.workbook.save(session)
+    /** Actualización atómica en disco: nunca guarda sobre una sesión borrada ni pisa cambios concurrentes. */
+    private suspend fun updateSession(transform: (WorkbookSession) -> WorkbookSession): WorkbookSession? {
+        if (deleted) return null
+        val saved = c.workbook.update(sessionId, transform) ?: return null
+        if (!deleted) _state.update { it.copy(session = saved) }
+        return saved
     }
 
     fun request(stage: WorkbookStage) {
@@ -424,16 +557,12 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 return@launch
             }
             val pageCount = photos.size
+            val requestedFocus = st.focus
+            val replaceReview = st.replaceReview
             val prompt = when (stage) {
                 WorkbookStage.HINTS -> {
-                    // Se guarda con qué gramática se pidieron, para la revisión y para reabrir la sesión.
-                    if (session.focus != st.focus) {
-                        val updated = session.copy(focus = st.focus)
-                        saveSession(updated)
-                        _state.update { it.copy(session = updated) }
-                    }
-                    val previous = c.study.previousGrammar(settings.grammarLevelList, st.focus, System.currentTimeMillis())
-                    Prompts.workbookHints(settings.level, settings.standardLevel, st.focus, previous, pageCount = pageCount)
+                    val previous = c.study.previousGrammar(settings.grammarLevelList, requestedFocus, System.currentTimeMillis())
+                    Prompts.workbookHints(settings.level, settings.standardLevel, requestedFocus, previous, pageCount = pageCount)
                 }
                 WorkbookStage.REVIEW -> {
                     val hints = st.hints ?: run {
@@ -446,6 +575,8 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             }
 
             if (st.provider == ProviderId.SHARE) {
+                // Persistir awaitingPaste para sobrevivir si Android recrea la pantalla al volver de ChatGPT/Claude.
+                updateSession { it.copy(awaitingPaste = stage.name) }
                 _shareIntents.send(ShareFlow.photosIntent(c.app, prompt, photos))
                 _state.update {
                     it.copy(
@@ -490,7 +621,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 )
                 val raw = api.complete(request)
                 c.settings.registerUse(model.providerId)
-                handle(stage, raw)
+                handle(stage, raw, requestedFocus = requestedFocus, replaceReview = replaceReview)
             } catch (e: ProviderException) {
                 fail(stage, model, c.explainError(e, model.providerId, model.label))
             } catch (e: ParseException) {
@@ -550,21 +681,28 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         request(stage)
     }
 
-    fun submitPaste(raw: String) {
-        val stage = _state.value.awaitingPaste ?: return
+    fun submitPaste(raw: String, stageOverride: WorkbookStage? = null) {
+        val stage = stageOverride ?: _state.value.awaitingPaste ?: return
         // Guarda síncrona: evita aplicar FSRS dos veces con un doble toque al pegar.
         if (requestJob?.isActive == true) return
+        val requestedFocus = _state.value.focus
+        val replaceReview = _state.value.replaceReview
         requestJob = viewModelScope.launch {
             try {
-                handle(stage, raw)
-                _state.update { it.copy(awaitingPaste = null) }
+                handle(stage, raw, requestedFocus = requestedFocus, replaceReview = replaceReview)
+                _state.update { it.copy(awaitingPaste = if (it.awaitingPaste == stage) null else it.awaitingPaste) }
             } catch (e: ParseException) {
                 _state.update { it.copy(message = "No se pudo leer la respuesta: ${e.message}", messageStage = stage) }
             }
         }
     }
 
-    private suspend fun handle(stage: WorkbookStage, raw: String) {
+    private suspend fun handle(
+        stage: WorkbookStage,
+        raw: String,
+        requestedFocus: List<String> = _state.value.focus,
+        replaceReview: Boolean = false,
+    ) {
         if (deleted) return
         val session = _state.value.session ?: return
         when (stage) {
@@ -572,12 +710,19 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 val hints = WorkbookParser.parseHints(raw)
                 // Vocabulario impreso: entra a tu base como "visto", sin contar como repaso.
                 val added = c.study.registerSeenWords(hints.vocab)
-                val updated = session.copy(
-                    hintsRaw = raw,
-                    vocabAdded = session.vocabAdded + added,
-                    exerciseCount = hints.exercises.size,
-                )
-                saveSession(updated)
+                val detectedFocus = hints.grammar.filter { it.focus }.map { it.form }.distinct()
+                val updated = updateSession { cur ->
+                    cur.copy(
+                        hintsRaw = raw,
+                        focus = requestedFocus,
+                        vocabAdded = cur.vocabAdded + added,
+                        exerciseCount = hints.exercises.size,
+                        unit = hints.unit,
+                        detectedFocus = detectedFocus,
+                        awaitingPaste = if (cur.awaitingPaste == WorkbookStage.HINTS.name) null else cur.awaitingPaste,
+                    )
+                } ?: return
+                c.driveSync.request()
                 val vocabNote = if (added > 0) " $added palabras de la página pasaron a tu vocabulario." else ""
                 val grammarNote = if (hints.grammar.isNotEmpty()) " Elige qué gramática agregar a tu lista." else ""
                 val exercisesNote = if (hints.exercises.isEmpty()) "Página sin ejercicios." else "${hints.exercises.size} ejercicios con pistas."
@@ -588,6 +733,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         busy = null,
                         busyStage = null,
                         hintsDirty = false,
+                        awaitingPaste = if (it.awaitingPaste == WorkbookStage.HINTS) null else it.awaitingPaste,
                         message = "$exercisesNote$vocabNote$grammarNote",
                         messageStage = WorkbookStage.HINTS,
                     )
@@ -598,10 +744,14 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             }
             WorkbookStage.REVIEW -> {
                 val review = WorkbookParser.parseReview(raw)
-                var updated = session.copy(reviewRaw = raw)
+                val ok = review.items.count { it.status == ReviewStatus.OK }
+                val hasOriginEvents = c.study.hasWorkbookEvents(sessionId)
+                // Sesiones previas a esta versión tienen eventos sin `originPage`: no se duplican si solo se re-revisan sin fotos nuevas.
+                val shouldApplyFsrs = !session.fsrsApplied || hasOriginEvents || replaceReview || _state.value.reviewDirty
                 var fsrsNote = ""
-                if (!session.fsrsApplied) {
-                    // Solo lo que escribiste cuenta; lo visto en pistas o impreso cuenta como sugerido ("Hard").
+                var appliedFsrs = false
+                var reviewedDelta = 0
+                if (shouldApplyFsrs) {
                     val hints = _state.value.hints
                     val suggested = if (hints == null) emptySet() else {
                         // Lo impreso en la página también lo viste: si lo usas, cuenta como "Hard".
@@ -616,18 +766,46 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                     val extra = if (analyzer == null) emptyList() else {
                         c.study.usedByAnalyzer(WorkbookPractice.cleanSentences(review), review.used, analyzer, c.dictionary)
                     }
-                    val usage = c.study.applyUsage(review.used + extra, suggested, System.currentTimeMillis(), pageId = null)
-                    updated = updated.copy(fsrsApplied = true, reviewedItems = usage.reviewed)
-                    fsrsNote = " ${usage.reviewed} ítems repasados" +
-                        (if (usage.newWords + usage.newGrammar > 0) " (${usage.newWords + usage.newGrammar} nuevos)" else "") + "." +
-                        when (extra.size) {
-                            0 -> ""
-                            1 -> " Kiwi encontró 1 palabra de tu lista que la IA no nombró."
-                            else -> " Kiwi encontró ${extra.size} palabras de tu lista que la IA no nombró."
-                        }
+                    val usage = c.study.applyWorkbookUsage(
+                        sessionId = sessionId,
+                        used = review.used + extra,
+                        suggested = suggested,
+                        now = System.currentTimeMillis(),
+                        replaceReview = replaceReview && hasOriginEvents,
+                        protectedWords = hints?.vocab?.map { it.form.trim() }?.toSet().orEmpty(),
+                        protectedGrammar = hints?.grammar?.map { it.form.trim() }?.toSet().orEmpty(),
+                    )
+                    appliedFsrs = true
+                    reviewedDelta = usage.reviewed
+                    val prefix = if (replaceReview && hasOriginEvents) " Repaso reemplazado:" else ""
+                    val pendingNote = when (usage.pending) {
+                        0 -> ""
+                        1 -> " 1 palabra quedó en «Por revisar»."
+                        else -> " ${usage.pending} palabras quedaron en «Por revisar»."
+                    }
+                    val kiwiNote = when (extra.size) {
+                        0 -> ""
+                        1 -> " Kiwi encontró 1 palabra de tu lista que la IA no nombró."
+                        else -> " Kiwi encontró ${extra.size} palabras de tu lista que la IA no nombró."
+                    }
+                    fsrsNote = if (usage.reviewed == 0 && !replaceReview && session.fsrsApplied) {
+                        pendingNote
+                    } else {
+                        "$prefix ${usage.reviewed} ítems repasados" +
+                            (if (usage.newWords + usage.newGrammar > 0) " (${usage.newWords + usage.newGrammar} nuevos)" else "") +
+                            ".$pendingNote$kiwiNote"
+                    }
                 }
-                saveSession(updated)
-                val ok = review.items.count { it.status == com.jorge.koreandiary.ai.ReviewStatus.OK }
+                val updated = updateSession { cur ->
+                    cur.copy(
+                        reviewRaw = raw,
+                        fsrsApplied = cur.fsrsApplied || appliedFsrs,
+                        reviewedItems = if (replaceReview && hasOriginEvents) reviewedDelta else cur.reviewedItems + reviewedDelta,
+                        reviewOk = ok,
+                        reviewTotal = review.items.size,
+                        awaitingPaste = if (cur.awaitingPaste == WorkbookStage.REVIEW.name) null else cur.awaitingPaste,
+                    )
+                } ?: return
                 _state.update {
                     it.copy(
                         session = updated,
@@ -635,6 +813,9 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         busy = null,
                         busyStage = null,
                         reviewDirty = false,
+                        replaceReview = false,
+                        canReplaceReview = it.canReplaceReview || appliedFsrs,
+                        awaitingPaste = if (it.awaitingPaste == WorkbookStage.REVIEW) null else it.awaitingPaste,
                         message = "$ok de ${review.items.size} respuestas bien.$fsrsNote",
                         messageStage = WorkbookStage.REVIEW,
                     )
@@ -660,14 +841,16 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
      * Una palabra tocada en una oración: primero el 한국어기초사전, sin IA, con Kiwi para elegir la forma de
      * esta oración (들어요 → 듣다 o 들다), como en la conversación; si no la tiene, la IA de las explicaciones.
      */
-    fun lookupWord(word: String, sentence: String?) {
+    fun lookupWord(word: String, sentence: String?, occurrenceIndex: Int = 0) {
         val clean = word.trim { !it.isLetterOrDigit() }
         if (clean.isEmpty()) return
         lookupJob?.cancel()
         _state.update { it.copy(lookup = WorkbookLookup.Loading("Buscando «$clean»…")) }
         lookupJob = viewModelScope.launch {
             val tokens = sentence?.split(Regex("\\s+"))?.map { it.trim { ch -> !ch.isLetterOrDigit() } }.orEmpty()
-            val previous = tokens.indexOf(clean).takeIf { it > 0 }?.let { tokens[it - 1] }
+            val matches = tokens.indices.filter { tokens[it] == clean }
+            val matchIdx = matches.getOrNull(occurrenceIndex) ?: matches.firstOrNull()
+            val previous = matchIdx?.takeIf { it > 0 }?.let { tokens[it - 1] }
             val preferred = sentence?.let { c.contextLemma(clean, it) }
             val dict = withContext(Dispatchers.Default) {
                 runCatching { DictionaryLookup.lookup(c.dictionary, clean, previous, preferred = preferred) }.getOrNull()
@@ -872,9 +1055,12 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         val session = _state.value.session ?: return
         // Se guarda el mejor resultado.
         if (d.passed.isNotEmpty() && d.passed.size >= session.drillPassed) {
-            val updated = session.copy(drillPassed = d.passed.size, drillTotal = d.items.size)
-            _state.update { it.copy(session = updated) }
-            viewModelScope.launch { saveSession(updated) }
+            viewModelScope.launch {
+                updateSession { cur ->
+                    if (d.passed.size >= cur.drillPassed) cur.copy(drillPassed = d.passed.size, drillTotal = d.items.size)
+                    else cur
+                }
+            }
         }
     }
 
@@ -888,7 +1074,6 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
 
     // ---------- Tarjetas para Anki ----------
 
-    private val miner = AnkiMiner(c)
     private var ankiJob: Job? = null
 
     /**
@@ -902,7 +1087,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         ankiJob?.cancel()
         ankiJob = viewModelScope.launch {
             // Sin AnkiDroid no se arma nada: armarlas carga el analizador (Kiwi) en cada página.
-            if (!withContext(Dispatchers.IO) { miner.droid.installed() }) {
+            if (!withContext(Dispatchers.IO) { c.anki.isInstalled() }) {
                 _state.update { it.copy(anki = AnkiState(ready = true, installed = false)) }
                 return@launch
             }
@@ -911,24 +1096,31 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             val month = YearMonth.now().toString()
             val analyzer = c.kiwi.analyzer()
             val (words, sentences) = withContext(Dispatchers.Default) {
-                val page = WorkbookCards.words(hints, c.dictionary, c.catalog, analyzer, source, month)
+                val page = WorkbookCards.words(
+                    hints, c.dictionary, c.catalog, analyzer, source, month,
+                    edits = session.ankiSentenceEdits,
+                    wordEdits = session.ankiWordEdits,
+                )
                 // Las que agregaste a mano, después de las de la página.
                 val manual = session.ankiManual.mapNotNull { m ->
                     WorkbookCards.manualWord(
                         m.form, m.english, hints, st.review, c.dictionary, c.catalog, analyzer, source, month,
                         edits = session.ankiSentenceEdits,
+                        wordEdits = session.ankiWordEdits,
                     )
                 }
                 (page + manual).distinctBy { WorkbookCards.key(it.card) } to
                     WorkbookCards.sentences(hints, st.review, session.focus, c.dictionary, analyzer, source, month, session.ankiSentenceEdits)
             }
-            val permitted = miner.droid.permitted()
+            val permitted = withContext(Dispatchers.IO) { !c.anki.needsPermission() }
             val syncedCards = c.anki.status.value?.cards.orEmpty()
             val alreadyFromSnapshot = words.filter { it.card.word.trim() in syncedCards }.map { WorkbookCards.key(it.card) }
-            val inAnki = session.ankiSent + alreadyFromSnapshot + miner.alreadyInAnki(words.map { it.card }, sentences.map { it.card })
+            val existing = c.anki.existingKeys(words.map { it.card }, sentences.map { it.card })
+            val inAnki = session.ankiSent + alreadyFromSnapshot + existing
             val keys = words.map { WorkbookCards.key(it.card) } + sentences.map { WorkbookCards.key(it.card) }
             val preselected = words.filter { it.preselected }.map { WorkbookCards.key(it.card) } +
                 sentences.filter { it.preselected }.map { WorkbookCards.key(it.card) }
+            val manualForms = session.ankiManual.map { it.form }.toSet()
             _state.update { s ->
                 // Lo que ya marcaste o desmarcaste se respeta; lo nuevo (las respuestas recién revisadas) llega con su marca.
                 val before = s.anki.words.map { WorkbookCards.key(it.card) } + s.anki.sentences.map { WorkbookCards.key(it.card) }
@@ -941,6 +1133,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         permitted = permitted,
                         words = words,
                         sentences = sentences,
+                        manualForms = manualForms,
                         selected = (if (s.anki.ready) kept + fresh else preselected).toSet() - inAnki,
                         inAnki = inAnki,
                         wordDeck = settings.ankiDeck(words = true),
@@ -951,20 +1144,33 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         }
     }
 
+    /** Agrega desde el diálogo de diccionario una palabra a las tarjetas para Anki en 1 toque. */
+    fun addWordFromLookup(word: String) {
+        closeLookup()
+        addManualWord(word, allowUnverified = false, fromLookup = true)
+    }
+
     /**
      * Una palabra que la página no trajo (los verbos y adjetivos de un recuadro, como 강하다): se busca en el
      * diccionario y en las oraciones de la página, y el significado en inglés se le pide a la IA de las
-     * explicaciones (sin ella, va sin él). Si no aparece en el diccionario ni en el estándar, frena y pide
-     * confirmación ([allowUnverified]) antes de llamar a la IA o sumarla a las tarjetas.
+     * explicaciones (con respaldo offline del diccionario si falla). Si no aparece en el diccionario ni en el
+     * estándar, frena y pide confirmación ([allowUnverified]) antes de llamar a la IA o sumarla a las tarjetas.
      */
-    fun addManualWord(text: String, allowUnverified: Boolean = false) {
+    fun addManualWord(text: String, allowUnverified: Boolean = false, fromLookup: Boolean = false) {
         val st = _state.value
         val hints = st.hints ?: return
         if (st.session == null || st.anki.adding != null) return
         val typed = text.trim()
         if (typed.isEmpty()) return
         viewModelScope.launch {
-            _state.update { it.copy(anki = it.anki.copy(adding = "Buscando «$typed»…", manualWarning = null), message = null, messageStage = null) }
+            _state.update {
+                it.copy(
+                    anki = it.anki.copy(adding = "Buscando «$typed»…", manualWarning = null),
+                    message = null,
+                    messageStage = null,
+                    quickNotice = if (fromLookup) "Agregando «$typed» a tarjetas para Anki…" else null,
+                )
+            }
             val settings = c.settings.state.value
             val analyzer = c.kiwi.analyzer()
             val proposal = withContext(Dispatchers.Default) {
@@ -972,10 +1178,11 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                     typed, "", hints, _state.value.review, c.dictionary, c.catalog, analyzer,
                     WorkbookCards.source(settings.level, hints.unit), YearMonth.now().toString(),
                     edits = _state.value.session?.ankiSentenceEdits.orEmpty(),
+                    wordEdits = _state.value.session?.ankiWordEdits.orEmpty(),
                 )
             }
             if (proposal == null) {
-                _state.update { it.copy(anki = it.anki.copy(adding = null)) }
+                _state.update { it.copy(anki = it.anki.copy(adding = null), quickNotice = null) }
                 return@launch
             }
             val form = proposal.card.word
@@ -987,6 +1194,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         anki = a.copy(adding = null, selected = if (key in a.inAnki) a.selected else a.selected + key),
                         message = "«$form» ya está en la lista.",
                         messageStage = null,
+                        quickNotice = if (fromLookup) "«$form» ya está en tus tarjetas para Anki." else null,
                     )
                 }
                 return@launch
@@ -995,37 +1203,84 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 val check = withContext(Dispatchers.Default) {
                     LexicalIntegrity.checkWord(form, c.dictionary, c.catalog, c.soundAlike)
                 }
-                _state.update { it.copy(anki = it.anki.copy(adding = null, manualWarning = check)) }
+                _state.update {
+                    it.copy(
+                        anki = it.anki.copy(adding = null, manualWarning = check),
+                        quickNotice = if (fromLookup) "«$form» no aparece en el diccionario: revisa el aviso abajo en Tarjetas para Anki." else null,
+                    )
+                }
                 return@launch
             }
-            _state.update { it.copy(anki = it.anki.copy(adding = "Buscando el significado de «$form» en inglés…")) }
+            _state.update {
+                it.copy(
+                    anki = it.anki.copy(adding = "Buscando el significado de «$form» en inglés…"),
+                    quickNotice = if (fromLookup) "Buscando significado de «$form» para Anki…" else null,
+                )
+            }
             val (english, note) = englishMeaning(form, proposal.card.sentence)
-            val current = _state.value.session ?: return@launch
-            val updated = current.copy(ankiManual = (current.ankiManual + ManualWord(form, english)).distinctBy { it.form })
-            saveSession(updated)
-            _state.update { it.copy(session = updated, anki = it.anki.copy(adding = null, manualWarning = null), message = note, messageStage = null) }
+            val updated = updateSession { cur ->
+                cur.copy(ankiManual = (cur.ankiManual + ManualWord(form, english)).distinctBy { it.form })
+            } ?: return@launch
+            val doneMessage = note ?: "«$form» agregada a tarjetas para Anki."
+            _state.update {
+                it.copy(
+                    session = updated,
+                    anki = it.anki.copy(adding = null, manualWarning = null),
+                    message = doneMessage,
+                    messageStage = null,
+                    quickNotice = if (fromLookup) doneMessage else null,
+                )
+            }
+            refreshAnki()
+        }
+    }
+
+    /** Quita una palabra agregada manualmente antes de mandarla a Anki. */
+    fun removeManualWord(form: String) {
+        if (_state.value.anki.sending != null) return
+        val clean = form.trim()
+        if (clean.isEmpty()) return
+        val wordKey = "w:$clean"
+        viewModelScope.launch {
+            val updated = updateSession { cur ->
+                cur.copy(
+                    ankiManual = cur.ankiManual.filterNot { it.form == clean },
+                    ankiWordEdits = cur.ankiWordEdits - wordKey,
+                )
+            } ?: return@launch
+            _state.update { s ->
+                s.copy(session = updated, anki = s.anki.copy(selected = s.anki.selected - wordKey))
+            }
             refreshAnki()
         }
     }
 
     fun dismissManualWarning() = _state.update { it.copy(anki = it.anki.copy(manualWarning = null)) }
 
-    /** El significado en inglés para la tarjeta (como las de Maru), y qué decir si no se pudo. */
+    /** El significado en inglés para la tarjeta (como las de Maru), con respaldo offline (`verb_en.tsv`). */
     private suspend fun englishMeaning(word: String, sentence: String): Pair<String, String?> {
-        val provider = c.explainProvider()
-            ?: return "" to "«$word» quedó sin significado en inglés: para eso, configura Gemini o Azure en Ajustes › IA."
+        val offline = withContext(Dispatchers.Default) {
+            runCatching { c.dictionary.englishGloss(word) }.getOrNull().orEmpty().trim()
+        }
+        val provider = c.explainProvider() ?: return if (offline.isNotEmpty()) {
+            offline to null
+        } else {
+            "" to "«$word» quedó sin significado en inglés: para eso, configura Gemini, Claude o Azure en Ajustes › IA."
+        }
         if (c.settings.usageToday(provider.first) >= c.settings.state.value.dailyLimit(provider.first)) {
-            return "" to "«$word» quedó sin significado en inglés: llegaste al límite diario de la IA."
+            return if (offline.isNotEmpty()) offline to null
+            else "" to "«$word» quedó sin significado en inglés: llegaste al límite diario de la IA."
         }
         return try {
             val raw = provider.second.complete(CorrectionRequest(Prompts.wordEnglish(word, sentence.ifBlank { null })))
             c.settings.registerUse(provider.first)
-            val english = WorkbookParser.wordEnglish(raw)
+            val english = WorkbookParser.wordEnglish(raw).ifBlank { offline }
             english to (if (english.isEmpty()) "«$word» quedó sin significado en inglés: la IA no lo dio." else null)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            "" to "«$word» quedó sin significado en inglés: ${e.message ?: "la IA falló"}."
+            if (offline.isNotEmpty()) offline to null
+            else "" to "«$word» quedó sin significado en inglés: ${e.message ?: "la IA falló"}."
         }
     }
 
@@ -1035,23 +1290,67 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         else st.copy(anki = a.copy(selected = if (key in a.selected) a.selected - key else a.selected + key))
     }
 
-    private var sentenceEditJob: Job? = null
+    /** Marca o desmarca todas las tarjetas pendientes de una sección (palabras u oraciones). */
+    fun setSectionSelected(words: Boolean, selectAll: Boolean) = _state.update { st ->
+        val a = st.anki
+        if (a.sending != null) return@update st
+        val sectionKeys = if (words) {
+            a.words.filter { it.verified }.map { WorkbookCards.key(it.card) }
+        } else {
+            a.sentences.map { WorkbookCards.key(it.card) }
+        }.filter { it !in a.inAnki }.toSet()
+        val next = if (selectAll) a.selected + sectionKeys else a.selected - sectionKeys
+        st.copy(anki = a.copy(selected = next))
+    }
+
+    private var cardEditJob: Job? = null
+
+    /** Edita el significado en inglés, la oración o su traducción en una tarjeta de palabra antes de mandarla a Anki. */
+    fun editAnkiWord(wordKey: String, english: String, sentence: String, translation: String) {
+        if (_state.value.anki.sending != null) return
+        val previous = cardEditJob
+        cardEditJob = viewModelScope.launch {
+            previous?.join()
+            if (_state.value.anki.sending != null) return@launch
+            val edit = WordEdit(english.trim(), sentence.trim(), translation.trim())
+            val updated = updateSession { cur ->
+                cur.copy(ankiWordEdits = cur.ankiWordEdits + (wordKey to edit))
+            } ?: return@launch
+            _state.update { it.copy(session = updated) }
+            refreshAnki()
+        }
+    }
+
+    /** Quita la edición manual de una tarjeta de palabra para volver a los datos originales. */
+    fun resetAnkiWord(wordKey: String) {
+        if (_state.value.anki.sending != null) return
+        val previous = cardEditJob
+        cardEditJob = viewModelScope.launch {
+            previous?.join()
+            if (_state.value.anki.sending != null) return@launch
+            val updated = updateSession { cur ->
+                if (wordKey !in cur.ankiWordEdits) cur else cur.copy(ankiWordEdits = cur.ankiWordEdits - wordKey)
+            } ?: return@launch
+            _state.update { it.copy(session = updated) }
+            refreshAnki()
+        }
+    }
 
     /** Edita a mano una oración propuesta antes de mandarla a Anki y la guarda en la sesión. */
     fun editAnkiSentence(rawKey: String, currentKey: String, sentence: String, translation: String) {
         val cleanSentence = sentence.trim()
         if (cleanSentence.isEmpty() || _state.value.anki.sending != null) return
         val cleanTranslation = translation.trim()
-        val previous = sentenceEditJob
-        sentenceEditJob = viewModelScope.launch {
+        val previous = cardEditJob
+        cardEditJob = viewModelScope.launch {
             previous?.join()
-            val current = _state.value.session ?: return@launch
             if (_state.value.anki.sending != null) return@launch
             val newKey = "s:" + WorkbookCards.normalized(cleanSentence)
-            val updated = current.copy(ankiSentenceEdits = current.ankiSentenceEdits + (rawKey to SentenceEdit(cleanSentence, cleanTranslation)))
-            saveSession(updated)
+            val updated = updateSession { cur ->
+                cur.copy(ankiSentenceEdits = cur.ankiSentenceEdits + (rawKey to SentenceEdit(cleanSentence, cleanTranslation)))
+            } ?: return@launch
             _state.update { s ->
-                val keptSelection = (s.anki.selected - currentKey) + newKey
+                val keptSelection = if (currentKey in s.anki.selected) (s.anki.selected - currentKey) + newKey else s.anki.selected
                 s.copy(session = updated, anki = s.anki.copy(selected = keptSelection))
             }
             refreshAnki()
@@ -1061,13 +1360,13 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
     /** Quita la edición manual de una oración para volver al texto original de la página o revisión. */
     fun resetAnkiSentence(rawKey: String, currentKey: String) {
         if (_state.value.anki.sending != null) return
-        val previous = sentenceEditJob
-        sentenceEditJob = viewModelScope.launch {
+        val previous = cardEditJob
+        cardEditJob = viewModelScope.launch {
             previous?.join()
-            val current = _state.value.session ?: return@launch
-            if (_state.value.anki.sending != null || rawKey !in current.ankiSentenceEdits) return@launch
-            val updated = current.copy(ankiSentenceEdits = current.ankiSentenceEdits - rawKey)
-            saveSession(updated)
+            if (_state.value.anki.sending != null) return@launch
+            val updated = updateSession { cur ->
+                if (rawKey !in cur.ankiSentenceEdits) cur else cur.copy(ankiSentenceEdits = cur.ankiSentenceEdits - rawKey)
+            } ?: return@launch
             _state.update { s ->
                 val keptSelection = if (currentKey in s.anki.selected) (s.anki.selected - currentKey) + rawKey else s.anki.selected
                 s.copy(session = updated, anki = s.anki.copy(selected = keptSelection))
@@ -1107,7 +1406,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
 
     fun dismissMissingTypes() = _state.update { it.copy(anki = it.anki.copy(missingTypes = emptyList())) }
 
-    /** Manda lo marcado. [createMissing]: crear los tipos de nota de Maru si AnkiDroid no los tiene. */
+    /** Manda lo marcado a través de `container.anki` (mantiene a Estudio sincronizado al instante). */
     fun sendToAnki(createMissing: Boolean = false) {
         val a = _state.value.anki
         if (a.sending != null) return
@@ -1117,18 +1416,15 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         viewModelScope.launch {
             _state.update { it.copy(anki = it.anki.copy(sending = "Preparando…", missingTypes = emptyList()), message = null, messageStage = null) }
             try {
-                val outcome = miner.send(words, sentences, a.wordDeck, a.sentenceDeck, createMissing) { step ->
+                val outcome = c.anki.sendBatch(words, sentences, a.wordDeck, a.sentenceDeck, createMissing) { step ->
                     _state.update { it.copy(anki = it.anki.copy(sending = step)) }
                 }
                 when (outcome) {
-                    is AnkiMiner.Outcome.MissingTypes ->
+                    is AnkiBatchOutcome.MissingTypes ->
                         _state.update { it.copy(anki = it.anki.copy(sending = null, missingTypes = outcome.names)) }
-                    is AnkiMiner.Outcome.Sent -> {
-                        val session = _state.value.session
-                        if (session != null && outcome.keys.isNotEmpty()) {
-                            val updated = session.copy(ankiSent = session.ankiSent + outcome.keys)
-                            saveSession(updated)
-                            _state.update { it.copy(session = updated) }
+                    is AnkiBatchOutcome.Sent -> {
+                        if (outcome.keys.isNotEmpty()) {
+                            updateSession { cur -> cur.copy(ankiSent = cur.ankiSent + outcome.keys) }
                         }
                         _state.update {
                             it.copy(
@@ -1165,6 +1461,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         requestJob?.cancel()
         viewModelScope.launch {
             c.workbook.delete(sessionId)
+            c.driveSync.request()
             onDone()
         }
     }

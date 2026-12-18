@@ -28,7 +28,12 @@ enum class SentenceOrigin(val label: String) {
 }
 
 /** Una palabra propuesta para Anki. [verified]: existe en el estándar o en el 한국어기초사전. */
-data class WordProposal(val card: WordCard, val preselected: Boolean, val verified: Boolean = true)
+data class WordProposal(
+    val card: WordCard,
+    val preselected: Boolean,
+    val verified: Boolean = true,
+    val edited: Boolean = false,
+)
 
 /** Una oración propuesta para Anki. [rawKey]: clave original antes de cualquier edición manual. */
 data class SentenceProposal(
@@ -41,6 +46,9 @@ data class SentenceProposal(
 
 /** Edición manual de una oración antes de mandarla a Anki. */
 data class SentenceEdit(val sentence: String, val translation: String)
+
+/** Edición manual de una tarjeta de palabra (significado en inglés, oración y traducción) antes de mandarla a Anki. */
+data class WordEdit(val english: String, val sentence: String, val translation: String)
 
 /**
  * Las tarjetas que propone una página del workbook, en el formato de Maru ([MaruCards]): las palabras
@@ -113,22 +121,36 @@ object WorkbookCards {
         analyzer: SentenceAnalyzer?,
         source: String,
         month: String,
+        edits: Map<String, SentenceEdit> = emptyMap(),
+        wordEdits: Map<String, WordEdit> = emptyMap(),
     ): List<WordProposal> = hints.vocab.distinctBy { it.form.trim() }.mapNotNull { v ->
         val form = v.form.trim()
         if (form.isEmpty()) return@mapNotNull null
         val extra = hints.vocabExtras[v.form] ?: hints.vocabExtras[form]
         val verb = isVerb(form, v.kind, dictionary)
-        // Si la IA copió varias oraciones (① … ④), la que usa la palabra, con su traducción.
-        val (sentence, translation) = firstMentioning(
-            sentencesOf(extra?.sentence.orEmpty(), extra?.sentenceEnglish.orEmpty()),
-            form, verb, dictionary, analyzer, allowSingleFallback = true,
+        val wordKey = "w:$form"
+        val customWord = wordEdits[wordKey]
+        val candidates = sentencesOf(extra?.sentence.orEmpty(), extra?.sentenceEnglish.orEmpty()).map { (s, tr) ->
+            val se = edits["s:" + normalized(s)]
+            val editedS = se?.sentence?.trim().orEmpty()
+            if (editedS.isNotEmpty()) editedS to se!!.translation.trim() else s to tr
+        }
+        // Nunca adjuntar una oración que no mencione realmente la palabra (D-14), salvo que el usuario la edite a mano.
+        val (autoSentence, autoTranslation) = firstMentioning(
+            candidates, form, verb, dictionary, analyzer, allowSingleFallback = false,
         ) ?: ("" to "")
+        val finalEnglish = customWord?.english?.trim()
+            ?: extra?.english?.trim()?.takeIf { it.isNotEmpty() }
+            ?: dictionary?.let { runCatching { it.englishGloss(form) }.getOrNull() }.orEmpty()
+        val finalSentence = customWord?.sentence?.trim() ?: autoSentence
+        val finalTranslation = if (customWord != null) customWord.translation.trim() else autoTranslation
         val verified = LexicalIntegrity.isKnownWord(form, dictionary, catalog)
         WordProposal(
-            wordCard(form, v.kind, v.meaning, extra?.english.orEmpty(), sentence, translation, dictionary, catalog, analyzer, source, month),
+            wordCard(form, v.kind, v.meaning, finalEnglish, finalSentence, finalTranslation, dictionary, catalog, analyzer, source, month),
             // Si la lectura de la página no aparece en el diccionario ni en el estándar, no entra premarcada para Anki.
             preselected = verified,
             verified = verified,
+            edited = customWord != null,
         )
     }
 
@@ -149,6 +171,7 @@ object WorkbookCards {
         source: String,
         month: String,
         edits: Map<String, SentenceEdit> = emptyMap(),
+        wordEdits: Map<String, WordEdit> = emptyMap(),
     ): WordProposal? {
         val typed = written.trim().trim('.', ',', '!', '?')
         if (typed.isEmpty()) return null
@@ -158,15 +181,21 @@ object WorkbookCards {
             else -> runCatching { dictionary.baseForms(typed).firstOrNull { !it.grammar }?.form }.getOrNull() ?: typed
         }
         val verb = isVerb(form, null, dictionary)
+        val customWord = wordEdits["w:$form"]
         // En palabras agregadas a mano nunca adjuntar una oración ajena aunque la página solo tenga una.
-        val (sentence, translation) = firstMentioning(
+        val (autoSentence, autoTranslation) = firstMentioning(
             pageSentences(hints, review, edits), form, verb, dictionary, analyzer, allowSingleFallback = false,
         ) ?: ("" to "")
+        val finalEnglish = customWord?.english?.trim()
+            ?: english.trim().ifEmpty { dictionary?.let { runCatching { it.englishGloss(form) }.getOrNull() }.orEmpty() }
+        val finalSentence = customWord?.sentence?.trim() ?: autoSentence
+        val finalTranslation = if (customWord != null) customWord.translation.trim() else autoTranslation
         val verified = LexicalIntegrity.isKnownWord(form, dictionary, catalog)
         return WordProposal(
-            wordCard(form, null, null, english, sentence, translation, dictionary, catalog, analyzer, source, month),
+            wordCard(form, null, null, finalEnglish, finalSentence, finalTranslation, dictionary, catalog, analyzer, source, month),
             preselected = true,
             verified = verified,
+            edited = customWord != null,
         )
     }
 

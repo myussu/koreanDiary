@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import com.jorge.koreandiary.ui.AppOutlinedButton
 import com.jorge.koreandiary.ui.AppTextButton
 import com.jorge.koreandiary.ui.BreakdownView
 import com.jorge.koreandiary.ui.DictionaryEntries
@@ -39,28 +40,40 @@ private val SPACES = Regex("(?<=\\s)|(?=\\s)")
 
 /**
  * Texto con cada palabra coreana tocable (como las burbujas de la conversación): al tocarla, [onWord]
- * recibe la palabra tal como está escrita, con su partícula o su terminación.
+ * recibe la palabra tal como está escrita (con su partícula o terminación) y el índice de aparición
+ * de esa misma forma en [text] (para distinguir palabras repetidas en la misma oración).
  */
 @Composable
 internal fun TappableKorean(
     text: String,
-    onWord: (String) -> Unit,
+    onWord: (String, Int) -> Unit,
     modifier: Modifier = Modifier,
     fontSize: TextUnit = TextUnit.Unspecified,
     color: Color = Color.Unspecified,
     fontWeight: FontWeight? = null,
     style: TextStyle = LocalTextStyle.current,
+    highlight: String? = null,
+    highlightColor: Color = Color.Unspecified,
 ) {
     val current by rememberUpdatedState(onWord)
     val linkColor = if (color != Color.Unspecified) color else LocalContentColor.current
-    val annotated = remember(text, linkColor) {
+    val accent = if (highlightColor != Color.Unspecified) highlightColor else MaterialTheme.colorScheme.primary
+    val hl = highlight?.trim().orEmpty()
+    val annotated = remember(text, linkColor, hl, accent) {
         buildAnnotatedString {
+            val seen = HashMap<String, Int>()
+            var highlighted = false
             text.split(SPACES).forEach { token ->
                 if (token.any { it in '가'..'힣' }) {
+                    val clean = token.trim { !it.isLetterOrDigit() }
+                    val occ = if (clean.isEmpty()) 0 else seen.getOrDefault(clean, 0).also { seen[clean] = it + 1 }
+                    val isTarget = !highlighted && hl.isNotEmpty() && (token == hl || clean == hl || token.contains(hl))
+                    if (isTarget) highlighted = true
+                    val spanStyle = if (isTarget) SpanStyle(color = accent, fontWeight = FontWeight.SemiBold) else SpanStyle(color = linkColor)
                     val link = LinkAnnotation.Clickable(
-                        tag = token,
-                        styles = TextLinkStyles(SpanStyle(color = linkColor)),
-                        linkInteractionListener = LinkInteractionListener { current(token) },
+                        tag = "$token#$occ",
+                        styles = TextLinkStyles(spanStyle),
+                        linkInteractionListener = LinkInteractionListener { current(token, occ) },
                     )
                     withLink(link) { append(token) }
                 } else {
@@ -73,16 +86,28 @@ internal fun TappableKorean(
 }
 
 /**
- * Lo que se abre al tocar algo de la página: el diccionario de una palabra (con «Desglosar la oración»),
- * la explicación de una gramática o de una palabra impresa, o el desglose. Si la IA falla, «Reintentar» y
- * «Probar con …» el siguiente modelo de las explicaciones.
+ * Lo que se abre al tocar algo de la página: el diccionario de una palabra (con «Desglosar la oración» y
+ * «+ A tarjetas de Anki»), la explicación de una gramática o de una palabra impresa, o el desglose. Si la
+ * IA falla, «Reintentar» y «Probar con …» el siguiente modelo de las explicaciones.
  */
 @Composable
-internal fun LookupDialog(lookup: WorkbookLookup, onClose: () -> Unit, onBreakdown: (String) -> Unit) {
+internal fun LookupDialog(
+    lookup: WorkbookLookup,
+    onClose: () -> Unit,
+    onBreakdown: (String) -> Unit,
+    canAddToAnki: Boolean = false,
+    alreadyInAnkiList: Set<String> = emptySet(),
+    onAddToAnki: ((String) -> Unit)? = null,
+) {
     val scheme = MaterialTheme.colorScheme
     val sentence = when (lookup) {
         is WorkbookLookup.Dict -> lookup.sentence
         is WorkbookLookup.Ai -> lookup.sentence
+        else -> null
+    }
+    val ankiCandidate = when (lookup) {
+        is WorkbookLookup.Dict -> lookup.result.forms.firstOrNull()?.takeIf { lookup.result.entries.firstOrNull()?.entry?.grammar != true }
+        is WorkbookLookup.Ai -> lookup.gloss.form.trim().takeIf { it.isNotEmpty() }
         else -> null
     }
     AlertDialog(
@@ -126,6 +151,19 @@ internal fun LookupDialog(lookup: WorkbookLookup, onClose: () -> Unit, onBreakdo
                         Text(lookup.message)
                         lookup.retry?.let { ExplainRetryRow(onRetry = it) }
                         lookup.grammar?.let { GrammarActions(it, onAskAi = null) }
+                    }
+                }
+                if (canAddToAnki && onAddToAnki != null && ankiCandidate != null) {
+                    if (ankiCandidate in alreadyInAnkiList) {
+                        Text(
+                            "«$ankiCandidate» ya está en tus tarjetas de esta página.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.secondary,
+                        )
+                    } else {
+                        AppOutlinedButton(onClick = { onAddToAnki(ankiCandidate) }) {
+                            Text("+ Agregar «$ankiCandidate» a tarjetas de Anki")
+                        }
                     }
                 }
             }

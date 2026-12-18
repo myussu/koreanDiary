@@ -23,15 +23,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.anki.SentenceOrigin
 import com.jorge.koreandiary.anki.SentenceProposal
 import com.jorge.koreandiary.anki.WordProposal
@@ -39,6 +35,9 @@ import com.jorge.koreandiary.anki.WorkbookCards
 import com.jorge.koreandiary.ui.AppButton
 import com.jorge.koreandiary.ui.AppOutlinedButton
 import com.jorge.koreandiary.ui.AppTextButton
+import com.jorge.koreandiary.ui.CorrectionIntegrityNote
+import com.jorge.koreandiary.ui.SpeakButton
+import com.jorge.koreandiary.voice.KoreanSpeech
 
 /**
  * «Tarjetas para Anki»: las palabras de la página (con la oración donde aparecen) y las oraciones (tus respuestas
@@ -48,6 +47,8 @@ import com.jorge.koreandiary.ui.AppTextButton
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AnkiSection(
+    container: AppContainer,
+    voice: KoreanSpeech,
     state: AnkiState,
     reviewed: Boolean,
     hasExercises: Boolean,
@@ -59,10 +60,15 @@ internal fun AnkiSection(
     message: String?,
     onDismissMessage: () -> Unit,
     onToggle: (String) -> Unit,
+    onSelectAll: (words: Boolean, selectAll: Boolean) -> Unit,
+    onEditWord: (String, String, String, String) -> Unit,
+    onResetWord: (String) -> Unit,
+    onRemoveManualWord: (String) -> Unit,
     onEditSentence: (String, String, String, String) -> Unit,
     onResetSentence: (String, String) -> Unit,
     onAddWord: (String, Boolean) -> Unit,
     onDismissManualWarning: () -> Unit,
+    onWordLookup: (String, String?, Int) -> Unit,
     onRereadHints: () -> Unit,
     onRereview: () -> Unit,
     onPermission: () -> Unit,
@@ -74,7 +80,65 @@ internal fun AnkiSection(
     var editingDecks by rememberSaveable { mutableStateOf(false) }
     var showHintExamples by rememberSaveable { mutableStateOf(false) }
     var editingKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingWordKey by rememberSaveable { mutableStateOf<String?>(null) }
     val busy = state.sending != null || !enabled
+
+    val editingWordProposal = editingWordKey?.let { k -> state.words.firstOrNull { WorkbookCards.key(it.card) == k } }
+    editingWordProposal?.let { proposal ->
+        val wordKey = WorkbookCards.key(proposal.card)
+        var englishText by rememberSaveable(wordKey, proposal.card.meaningEn) { mutableStateOf(proposal.card.meaningEn) }
+        var sentenceText by rememberSaveable(wordKey, proposal.card.sentence) { mutableStateOf(proposal.card.sentence) }
+        var translationText by rememberSaveable(wordKey, proposal.card.translation) { mutableStateOf(proposal.card.translation) }
+        AlertDialog(
+            onDismissRequest = { editingWordKey = null },
+            title = { Text("Editar «${proposal.card.word}»") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = englishText,
+                        onValueChange = { englishText = it },
+                        label = { Text("Significado en inglés") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = sentenceText,
+                        onValueChange = { sentenceText = it },
+                        label = { Text("Oración de ejemplo (opcional)") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = translationText,
+                        onValueChange = { translationText = it },
+                        label = { Text("Traducción de la oración al inglés") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                AppButton(
+                    onClick = {
+                        onEditWord(wordKey, englishText, sentenceText, translationText)
+                        editingWordKey = null
+                    },
+                ) { Text("Guardar") }
+            },
+            dismissButton = {
+                Row {
+                    if (proposal.edited) {
+                        AppTextButton(onClick = { onResetWord(wordKey); editingWordKey = null }) {
+                            Text("Restablecer")
+                        }
+                    }
+                    AppTextButton(onClick = { editingWordKey = null }) { Text("Cancelar") }
+                }
+            },
+        )
+    }
 
     val editingProposal = editingKey?.let { k -> state.sentences.firstOrNull { WorkbookCards.key(it.card) == k } }
     editingProposal?.let { proposal ->
@@ -183,10 +247,35 @@ internal fun AnkiSection(
             }
         }
 
-        Text("PALABRAS", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
+        val pendingVerifiedWordKeys = state.words.filter { it.verified }.map { WorkbookCards.key(it.card) }.filter { it !in state.inAnki }
+        val allWordsSelected = pendingVerifiedWordKeys.isNotEmpty() && pendingVerifiedWordKeys.all { it in state.selected }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("PALABRAS", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+            if (pendingVerifiedWordKeys.size >= 2) {
+                AppTextButton(
+                    onClick = { onSelectAll(true, !allWordsSelected) },
+                    enabled = !busy,
+                ) { Text(if (allWordsSelected) "Desmarcar todas" else "Marcar todas") }
+            }
+        }
         state.words.forEach { p ->
             val key = WorkbookCards.key(p.card)
-            WordRow(p, checked = key in state.selected, inAnki = key in state.inAnki, enabled = !busy) { onToggle(key) }
+            val isManual = p.card.word in state.manualForms
+            WordRow(
+                p = p,
+                checked = key in state.selected,
+                inAnki = key in state.inAnki,
+                isManual = isManual,
+                enabled = !busy,
+                onToggle = { onToggle(key) },
+                onEdit = { editingWordKey = key },
+                onRemove = if (isManual) ({ onRemoveManualWord(p.card.word) }) else null,
+                onInspectWord = { onWordLookup(p.card.word, p.card.sentence.ifBlank { null }, 0) },
+                onSentenceWord = { w, occ -> onWordLookup(w, p.card.sentence, occ) },
+            )
         }
         // Lo que la página no trajo (los verbos y adjetivos de un recuadro, como 강하다): lo agregas tú.
         var manual by rememberSaveable { mutableStateOf("") }
@@ -242,11 +331,34 @@ internal fun AnkiSection(
 
         val (hintExamples, mainSentences) = state.sentences.partition { it.origin == SentenceOrigin.HINT }
         if (state.sentences.isNotEmpty()) {
-            Text("ORACIONES", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
+            val pendingSentenceKeys = state.sentences.map { WorkbookCards.key(it.card) }.filter { it !in state.inAnki }
+            val allSentencesSelected = pendingSentenceKeys.isNotEmpty() && pendingSentenceKeys.all { it in state.selected }
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("ORACIONES", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                if (pendingSentenceKeys.size >= 2) {
+                    AppTextButton(
+                        onClick = { onSelectAll(false, !allSentencesSelected) },
+                        enabled = !busy,
+                    ) { Text(if (allSentencesSelected) "Desmarcar todas" else "Marcar todas") }
+                }
+            }
         }
         mainSentences.forEach { p ->
             val key = WorkbookCards.key(p.card)
-            SentenceRow(p, checked = key in state.selected, inAnki = key in state.inAnki, enabled = !busy, onToggle = { onToggle(key) }, onEdit = { editingKey = key })
+            SentenceRow(
+                container = container,
+                voice = voice,
+                p = p,
+                checked = key in state.selected,
+                inAnki = key in state.inAnki,
+                enabled = !busy,
+                onToggle = { onToggle(key) },
+                onEdit = { editingKey = key },
+                onWordLookup = onWordLookup,
+            )
         }
         if (hasExercises && !reviewed) {
             Text(
@@ -262,7 +374,17 @@ internal fun AnkiSection(
             // Los marcados se ven aunque la lista esté cerrada: no se manda nada que no se vea.
             hintExamples.filter { showHintExamples || WorkbookCards.key(it.card) in state.selected }.forEach { p ->
                 val key = WorkbookCards.key(p.card)
-                SentenceRow(p, checked = key in state.selected, inAnki = key in state.inAnki, enabled = !busy, onToggle = { onToggle(key) }, onEdit = { editingKey = key })
+                SentenceRow(
+                    container = container,
+                    voice = voice,
+                    p = p,
+                    checked = key in state.selected,
+                    inAnki = key in state.inAnki,
+                    enabled = !busy,
+                    onToggle = { onToggle(key) },
+                    onEdit = { editingKey = key },
+                    onWordLookup = onWordLookup,
+                )
             }
         }
 
@@ -307,42 +429,93 @@ internal fun AnkiSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WordRow(p: WordProposal, checked: Boolean, inAnki: Boolean, enabled: Boolean, onToggle: () -> Unit) {
+private fun WordRow(
+    p: WordProposal,
+    checked: Boolean,
+    inAnki: Boolean,
+    isManual: Boolean,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+    onEdit: () -> Unit,
+    onRemove: (() -> Unit)?,
+    onInspectWord: () -> Unit,
+    onSentenceWord: (String, Int) -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
     val card = p.card
-    CheckRow(checked = checked || inAnki, enabled = enabled && !inAnki, onToggle = onToggle) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(card.word, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            val tags = listOf(card.pos, card.level).filter { it.isNotBlank() }.joinToString(" · ")
-            if (tags.isNotEmpty()) Text(tags, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Row(
+            Modifier.weight(1f)
+                .toggleable(value = checked || inAnki, enabled = enabled && !inAnki, role = Role.Checkbox) { onToggle() }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Checkbox(checked = checked || inAnki, onCheckedChange = null, enabled = enabled && !inAnki)
+            Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        card.word,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable(onClick = onInspectWord),
+                    )
+                    val tags = listOfNotNull(
+                        card.pos.takeIf { it.isNotBlank() },
+                        card.level.takeIf { it.isNotBlank() },
+                        if (isManual) "manual" else null,
+                        if (p.edited) "editada" else null,
+                    ).joinToString(" · ")
+                    if (tags.isNotEmpty()) Text(tags, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+                }
+                val meaning = listOf(card.meaningEn, card.meaningEs).filter { it.isNotBlank() }.joinToString(" · ")
+                if (meaning.isNotEmpty()) Text(meaning, style = MaterialTheme.typography.bodySmall)
+                if (card.usage.isNotBlank()) Text(card.usage, style = MaterialTheme.typography.bodySmall, color = scheme.primary)
+                if (card.sentence.isNotBlank()) {
+                    TappableKorean(
+                        text = card.sentence,
+                        onWord = onSentenceWord,
+                        fontSize = 15.sp,
+                        highlight = card.surface,
+                        highlightColor = scheme.primary,
+                    )
+                    if (card.translation.isNotBlank()) {
+                        Text(card.translation, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    }
+                }
+                if (!p.verified && !inAnki) {
+                    Text(
+                        "No aparece en el diccionario: verifica que esté bien escrita antes de marcarla.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.error,
+                    )
+                }
+                if (inAnki) Text("ya en Anki", style = MaterialTheme.typography.labelSmall, color = scheme.secondary)
+            }
         }
-        val meaning = listOf(card.meaningEn, card.meaningEs).filter { it.isNotBlank() }.joinToString(" · ")
-        if (meaning.isNotEmpty()) Text(meaning, style = MaterialTheme.typography.bodySmall)
-        if (card.usage.isNotBlank()) Text(card.usage, style = MaterialTheme.typography.bodySmall, color = scheme.primary)
-        if (card.sentence.isNotBlank()) Text(highlight(card.sentence, card.surface, scheme.primary), fontSize = 15.sp)
-        if (card.sentence.isNotBlank() && card.translation.isNotBlank()) {
-            Text(card.translation, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        if (!inAnki) {
+            Column(horizontalAlignment = Alignment.End) {
+                AppTextButton(onClick = onEdit, enabled = enabled) { Text("Editar") }
+                if (onRemove != null) {
+                    AppTextButton(onClick = onRemove, enabled = enabled) { Text("Quitar") }
+                }
+            }
         }
-        if (!p.verified && !inAnki) {
-            Text(
-                "No aparece en el diccionario: verifica que esté bien escrita antes de marcarla.",
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.error,
-            )
-        }
-        if (inAnki) Text("ya en Anki", style = MaterialTheme.typography.labelSmall, color = scheme.secondary)
     }
 }
 
 @Composable
 private fun SentenceRow(
+    container: AppContainer,
+    voice: KoreanSpeech,
     p: SentenceProposal,
     checked: Boolean,
     inAnki: Boolean,
     enabled: Boolean,
     onToggle: () -> Unit,
     onEdit: () -> Unit,
+    onWordLookup: (String, String?, Int) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -354,7 +527,8 @@ private fun SentenceRow(
         ) {
             Checkbox(checked = checked || inAnki, onCheckedChange = null, enabled = enabled && !inAnki)
             Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                Text(p.card.sentence, fontSize = 16.sp)
+                TappableKorean(p.card.sentence, onWord = { w, occ -> onWordLookup(w, p.card.sentence, occ) }, fontSize = 16.sp)
+                CorrectionIntegrityNote(p.card.sentence, container, onInspectWord = { w, s -> onWordLookup(w, s, 0) })
                 if (p.card.translation.isNotBlank()) {
                     Text(p.card.translation, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 }
@@ -378,33 +552,11 @@ private fun SentenceRow(
                 )
             }
         }
-        if (!inAnki) {
-            AppTextButton(onClick = onEdit, enabled = enabled) { Text("Editar") }
+        Column(horizontalAlignment = Alignment.End) {
+            SpeakButton(p.card.sentence, voice)
+            if (!inAnki) {
+                AppTextButton(onClick = onEdit, enabled = enabled) { Text("Editar") }
+            }
         }
     }
-}
-
-@Composable
-private fun CheckRow(checked: Boolean, enabled: Boolean, onToggle: () -> Unit, content: @Composable () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth()
-            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox) { onToggle() }
-            .padding(vertical = 2.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
-        Column(Modifier.weight(1f).padding(start = 8.dp)) { content() }
-    }
-}
-
-/** La oración con la palabra resaltada, como queda en la tarjeta. */
-private fun highlight(sentence: String, surface: String, color: Color): AnnotatedString = buildAnnotatedString {
-    val at = if (surface.isBlank()) -1 else sentence.indexOf(surface)
-    if (at < 0) {
-        append(sentence)
-        return@buildAnnotatedString
-    }
-    append(sentence.substring(0, at))
-    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = color)) { append(surface) }
-    append(sentence.substring(at + surface.length))
 }

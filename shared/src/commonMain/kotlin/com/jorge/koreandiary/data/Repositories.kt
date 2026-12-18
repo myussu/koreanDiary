@@ -275,6 +275,21 @@ class StudyRepository(
         events.mapNotNull { e -> toRecordedReview(e, byWord, byGrammar) }
     }
 
+    /** Ítems calificados por una sesión del workbook (panel «Repasado · N» en Paso 2). */
+    fun observeWorkbookReviews(sessionId: Long): Flow<List<RecordedReview>> = combine(
+        memory.observeEventsForOrigin(workbookOrigin(sessionId)),
+        words,
+        grammar,
+    ) { events, wordList, grammarList ->
+        val byWord = wordList.associateBy { it.id }
+        val byGrammar = grammarList.associateBy { it.id }
+        events.mapNotNull { e -> toRecordedReview(e, byWord, byGrammar) }
+    }
+
+    /** True si esta sesión del workbook ya dejó eventos etiquetados con `originPage = wb:<id>`. */
+    suspend fun hasWorkbookEvents(sessionId: Long): Boolean =
+        memory.eventsForOrigin(workbookOrigin(sessionId)).isNotEmpty()
+
     /** Últimos ítems calificados en toda la app (sin repetir ítem, el evento más reciente de cada uno). */
     fun observeRecentReviews(limit: Int = 12): Flow<List<RecordedReview>> = combine(
         memory.observeRecentRated(limit * 4),
@@ -659,11 +674,76 @@ class StudyRepository(
     }
 
     /**
-     * Actualiza FSRS con lo que el estudiante usó (diario o workbook). Lo que no está en su base se crea.
+     * Actualiza FSRS con lo que el estudiante usó. Lo que no está en su base se crea.
      * [suggested]: lo que vio sugerido (cuenta como "Hard" si lo usa); lo sugerido y no usado se registra sin calificación.
      */
     suspend fun applyUsage(used: List<UsedItemDto>, suggested: Set<ItemRef>, now: Long, pageId: Long?): UsageSummary =
         db.withWriteTransaction { registerUsage(used, suggested, now, pageId) }
+
+    /**
+     * Aplica a Estudio y FSRS una revisión de página del workbook:
+     * - No registra filas `SUGGESTED_UNUSED` por las decenas de palabras/gramáticas impresas de la hoja.
+     * - Las palabras/gramáticas nuevas descubiertas entran con `source = ItemSource.WORKBOOK` y significado
+     *   del diccionario primero.
+     * - Etiqueta cada evento con `originPage = "wb:<sessionId>"` (sincronizable por Drive sin migrar Room):
+     *   - Con `replaceReview = false`: al agregar otra página y revisar otra vez, suma solo ítems aún no calificados
+     *     por esta sesión (sin contar dos veces los ya revisados).
+     *   - Con `replaceReview = true`: borra los eventos de esta sesión, recalcula FSRS desde el historial restante,
+     *     limpia altas espurias creadas solo por la lectura mala (sin tocar el vocabulario/gramática impresa del paso 1)
+     *     y vuelve a registrar la revisión limpia.
+     */
+    suspend fun applyWorkbookUsage(
+        sessionId: Long,
+        used: List<UsedItemDto>,
+        suggested: Set<ItemRef>,
+        now: Long,
+        replaceReview: Boolean = false,
+        protectedWords: Set<String> = emptySet(),
+        protectedGrammar: Set<String> = emptySet(),
+    ): UsageSummary = db.withWriteTransaction {
+        val origin = workbookOrigin(sessionId)
+        val diary = db.diaryDao()
+        if (replaceReview) {
+            val oldEvents = memory.eventsForOrigin(origin)
+            val affectedBefore = oldEvents.filter { it.rating != null }.map { ItemRef(it.itemType, it.itemId) }.distinct()
+            memory.deleteEventsForOrigin(origin)
+            affectedBefore.forEach { recalculateMemory(it) }
+            val cleanProtectedWords = protectedWords.map { it.trim() }.toSet()
+            val cleanProtectedGrammar = protectedGrammar.map { it.trim() }.toSet()
+            for (ref in affectedBefore) {
+                if (memory.get(ref.type, ref.id) != null || memory.eventCountForItem(ref.type, ref.id) > 0) continue
+                when (ref.type) {
+                    ItemType.WORD -> {
+                        val w = study.wordsByIds(listOf(ref.id)).firstOrNull() ?: continue
+                        if (w.source != ItemSource.WORKBOOK && w.source != ItemSource.GAP) continue
+                        if (w.baseForm in cleanProtectedWords) continue
+                        diary.unlinkCorrections(ref.type, ref.id)
+                        study.deleteWord(ref.id)
+                    }
+                    ItemType.GRAMMAR -> {
+                        val g = study.grammarByIds(listOf(ref.id)).firstOrNull() ?: continue
+                        if (g.source != ItemSource.WORKBOOK && g.source != ItemSource.GAP) continue
+                        val forms = listOf(g.pattern) + g.variants.split(" | ").filter { it.isNotBlank() }
+                        if (cleanProtectedGrammar.isNotEmpty() && GrammarKeys.matches(forms, cleanProtectedGrammar.toList())) continue
+                        diary.unlinkCorrections(ref.type, ref.id)
+                        db.syncDao().deleteGrammar(ref.id)
+                    }
+                }
+            }
+        }
+        val already = if (replaceReview) emptySet() else memory.ratedOnOrigin(origin).map { ItemRef(it.itemType, it.itemId) }.toSet()
+        registerUsage(
+            used = used,
+            suggested = suggested,
+            now = now,
+            pageId = null,
+            originPage = origin,
+            alreadyCounted = already,
+            recordUnused = false,
+            defaultSource = ItemSource.WORKBOOK,
+            preferDictionaryMeaning = true,
+        )
+    }
 
     /**
      * La conversación cuenta para el repaso, pero solo con los objetivos de la sesión ([targets]):
@@ -1459,6 +1539,7 @@ class StudyRepository(
         preferDictionaryMeaning: Boolean = false,
         countedOut: MutableSet<ItemRef>? = null,
         pendingFormsOut: MutableSet<Pair<String, Boolean>>? = null,
+        originPage: String? = null,
     ): UsageSummary {
         var reviewed = 0
         var newWords = 0
@@ -1493,7 +1574,7 @@ class StudyRepository(
                 wasSuggested -> EventKind.CORRECT_SUGGESTED
                 else -> EventKind.CORRECT_SPONTANEOUS
             }
-            review(resolved.ref, rating, kind, now, pageId)
+            review(resolved.ref, rating, kind, now, pageId, originPage)
             reviewed++
             if (resolved.isNew) {
                 if (resolved.ref.type == ItemType.WORD) newWords++ else newGrammar++
@@ -1717,7 +1798,14 @@ class StudyRepository(
     private suspend fun standardGrammar(form: String): StdGrammar? = withContext(Dispatchers.Default) { catalog.grammar(listOf(form)) }
     private suspend fun standardGrammarById(id: Long): StdGrammar? = withContext(Dispatchers.Default) { catalog.grammarById(id.toInt()) }
 
-    private suspend fun review(ref: ItemRef, rating: Fsrs.Rating, kind: String, now: Long, pageId: Long?) {
+    private suspend fun review(
+        ref: ItemRef,
+        rating: Fsrs.Rating,
+        kind: String,
+        now: Long,
+        pageId: Long?,
+        originPage: String? = null,
+    ) {
         val stored = memory.get(ref.type, ref.id)
         val prev = stored?.let { Fsrs.Memory(it.stability, it.difficulty, it.lastReviewAt, it.reps, it.lapses) }
         val result = Fsrs.review(prev, rating, now)
@@ -1729,7 +1817,17 @@ class StudyRepository(
                 reps = result.memory.reps, lapses = result.memory.lapses, sentToAnki = stored?.sentToAnki ?: false,
             )
         )
-        memory.insertEvent(ReviewEvent(itemType = ref.type, itemId = ref.id, at = now, kind = kind, rating = rating.value, pageId = pageId))
+        memory.insertEvent(
+            ReviewEvent(
+                itemType = ref.type,
+                itemId = ref.id,
+                at = now,
+                kind = kind,
+                rating = rating.value,
+                pageId = pageId,
+                originPage = originPage,
+            )
+        )
     }
 
     /**
@@ -1747,6 +1845,9 @@ class StudyRepository(
 
     companion object {
         private val WORD_KINDS = setOf("sustantivo", "verbo", "adjetivo", "adverbio")
+
+        /** Identificador `originPage` en `review_events` para una sesión del workbook (sincronizable vía Drive). */
+        fun workbookOrigin(sessionId: Long): String = "wb:$sessionId"
 
         /** Dos semanas: lo que la revisión mira para avisar que un error se repite. */
         const val RECENT_ERRORS_MS = 14L * 24 * 60 * 60 * 1000

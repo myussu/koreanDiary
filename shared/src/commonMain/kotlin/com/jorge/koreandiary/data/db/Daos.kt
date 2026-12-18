@@ -148,6 +148,22 @@ interface MemoryDao {
     @Query("DELETE FROM review_events WHERE pageId = :pageId")
     suspend fun deleteEventsForPage(pageId: Long)
 
+    /** Eventos calificados de un origen externo a `pages` (p. ej. `wb:<id>` del workbook). */
+    @Query("SELECT * FROM review_events WHERE originPage = :origin AND rating IS NOT NULL ORDER BY id")
+    fun observeEventsForOrigin(origin: String): Flow<List<ReviewEvent>>
+
+    /** Todos los eventos registrados para un origen (`wb:<id>`), para reemplazar o auditar el repaso. */
+    @Query("SELECT * FROM review_events WHERE originPage = :origin")
+    suspend fun eventsForOrigin(origin: String): List<ReviewEvent>
+
+    /** Lo que un origen (`wb:<id>`) ya calificó en FSRS: al agregar otra página no se cuenta dos veces. */
+    @Query("SELECT DISTINCT itemType, itemId FROM review_events WHERE originPage = :origin AND rating IS NOT NULL")
+    suspend fun ratedOnOrigin(origin: String): List<RatedItem>
+
+    /** Borra todos los eventos de un origen (`wb:<id>`) antes de reemplazarlos y recalcular FSRS. */
+    @Query("DELETE FROM review_events WHERE originPage = :origin")
+    suspend fun deleteEventsForOrigin(origin: String)
+
     @Query("SELECT COUNT(*) FROM review_events WHERE itemType = :itemType AND itemId = :itemId")
     suspend fun eventCountForItem(itemType: String, itemId: Long): Int
 

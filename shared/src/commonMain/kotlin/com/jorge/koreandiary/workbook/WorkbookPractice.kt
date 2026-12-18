@@ -1,7 +1,9 @@
 package com.jorge.koreandiary.workbook
 
 import com.jorge.koreandiary.ai.ReviewStatus
+import com.jorge.koreandiary.ai.WorkbookExercise
 import com.jorge.koreandiary.ai.WorkbookReview
+import com.jorge.koreandiary.ai.WorkbookReviewItem
 import com.jorge.koreandiary.conversation.Drill
 import com.jorge.koreandiary.conversation.DrillItem
 import com.jorge.koreandiary.settings.ExplainOption
@@ -100,6 +102,65 @@ object WorkbookPractice {
         val around = listOfNotNull(b.getOrNull(start - 1), b.getOrNull(endB)).joinToString(" ")
         return around.ifEmpty { corrected.trim() }
     }
+
+    /**
+     * Resultado de emparejar cada ejercicio de las pistas con su respuesta revisada, respetando duplicados de
+     * número entre bloques o páginas consecutivas (dos secciones que ambas numeran «1, 2, 3»).
+     */
+    data class MatchedReviews(
+        val byExerciseIndex: Map<Int, WorkbookReviewItem>,
+        val unmatched: List<WorkbookReviewItem>,
+    )
+
+    /**
+     * Empareja los ítems de [items] con [exercises] en orden de aparición sin pisar números repetidos:
+     * primero por número exacto y luego tolerando puntuación menor (`(1)` ↔ `1`, `1.` ↔ `1`).
+     * Todo ítem que sobre (o cuyo número no exista en [exercises]) queda en [MatchedReviews.unmatched].
+     */
+    fun matchReviews(exercises: List<WorkbookExercise>, items: List<WorkbookReviewItem>): MatchedReviews {
+        if (items.isEmpty()) return MatchedReviews(emptyMap(), emptyList())
+        val byIndex = LinkedHashMap<Int, WorkbookReviewItem>()
+        val usedItems = BooleanArray(items.size)
+        val exactQueues = LinkedHashMap<String, ArrayDeque<Int>>()
+        val normQueues = LinkedHashMap<String, ArrayDeque<Int>>()
+        items.forEachIndexed { idx, item ->
+            val raw = item.number.trim()
+            exactQueues.getOrPut(raw) { ArrayDeque() }.addLast(idx)
+            val norm = normalizeExerciseNumber(raw)
+            if (norm.isNotEmpty()) normQueues.getOrPut(norm) { ArrayDeque() }.addLast(idx)
+        }
+        // Primera pasada: coincidencia exacta en orden.
+        exercises.forEachIndexed { exIdx, ex ->
+            val q = exactQueues[ex.number.trim()] ?: return@forEachIndexed
+            while (q.isNotEmpty()) {
+                val itemIdx = q.removeFirst()
+                if (!usedItems[itemIdx]) {
+                    usedItems[itemIdx] = true
+                    byIndex[exIdx] = items[itemIdx]
+                    break
+                }
+            }
+        }
+        // Segunda pasada: tolerar variantes como "(1)" vs "1" o "1." vs "1" en los aún sin emparejar.
+        exercises.forEachIndexed { exIdx, ex ->
+            if (exIdx in byIndex) return@forEachIndexed
+            val norm = normalizeExerciseNumber(ex.number)
+            val q = normQueues[norm] ?: return@forEachIndexed
+            while (q.isNotEmpty()) {
+                val itemIdx = q.removeFirst()
+                if (!usedItems[itemIdx]) {
+                    usedItems[itemIdx] = true
+                    byIndex[exIdx] = items[itemIdx]
+                    break
+                }
+            }
+        }
+        val unmatched = items.filterIndexed { idx, _ -> !usedItems[idx] }
+        return MatchedReviews(byIndex, unmatched)
+    }
+
+    private fun normalizeExerciseNumber(raw: String): String =
+        raw.trim().trim('(', ')', '.', ')', ']', '[').replace(SPACE, "").lowercase()
 
     private val SPACE = Regex("\\s+")
     private fun words(s: String) = s.trim().split(SPACE).filter { it.isNotEmpty() }

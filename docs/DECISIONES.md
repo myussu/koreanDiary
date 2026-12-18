@@ -328,3 +328,27 @@ La implementación está en `Fsrs.kt`, `SuggestionEngine.kt`, `Repositories.kt`,
   - Estudio y tarjetas: `Repositories.kt` (`previewExternalChat`, `applyExternalChat`), `Daos.kt`, `ConversationCards.kt`.
   - Puentes Anki y audio en PC: `AnkiStudyBridge.kt`, `AndroidAnkiBridge.kt`, `AnkiConnectClient.kt`, `DesktopAnkiBridge.kt`, `DesktopAnkiAudio.kt`.
   - UI compartida y navegación: `ExternalChatScreen.kt`, `ConversationScreen.kt`, `DiaryApp.kt`.
+
+---
+
+## D-19 · Endurecimiento de Workbook para uso diario (FSRS con `originPage`, AnkiBridge, multipágina y UX)
+- **Fecha:** 2026-12-17
+- **Contexto:** Antes de pasar a usar Workbook a diario, una auditoría de punta a punta detectó 12 fallos reales y varios huecos de experiencia: `applyUsage` inundaba `review_events` y Drive con decenas de `SUGGESTED_UNUSED` por página, etiquetaba altas del workbook como `diario`, ignoraba `usage.pending` y congelaba FSRS tras la primera revisión (impidiendo sumar una página 2 o reemplazar una lectura borrosa); `associateBy { it.number }` perdía revisiones ante ejercicios con números repetidos entre bloques/páginas; `WorkbookViewModel` instanciaba su propio `AnkiMiner` saltándose `AndroidAnkiBridge` (desincronizando Estudio); `WorkbookStore` no tenía escritura atómica ni `update()` bajo mutex; `ExifInterface` fallaba en capturas PNG/WebP sin EXIF; `WorkbookCards.words` ignoraba `ankiSentenceEdits` y conservaba `allowSingleFallback = true`; `ProviderId.SHARE` perdía `awaitingPaste` al recrear la pantalla; y la lista de sesiones no mostraba unidad, gramática, puntaje ni Anki.
+- **Decisión:**
+  - **FSRS del workbook sin migrar Room (`StudyRepository.applyWorkbookUsage`, `originPage = "wb:<sessionId>"`):**
+    - Usa `recordUnused = false`, `defaultSource = ItemSource.WORKBOOK`, `preferDictionaryMeaning = true` y etiqueta cada evento con `originPage = "wb:<sessionId>"` (se sincroniza automáticamente vía `StudyProjection` sin cambiar el esquema de Room).
+    - Re-revisar sin marcar reemplazo (p. ej. tras agregar la página 2) omite los ítems ya calificados en ese origen y suma solo los nuevos; con la casilla **«Reemplazar el repaso anterior de esta página»** borra los eventos de ese origen, recalcula FSRS, limpia altas espurias de la lectura mala (conservando siempre el vocabulario y gramática impresos del Paso 1) y propaga el reemplazo por Google Drive.
+    - El Paso 2 muestra el panel plegable **«REPASADO · N»** (paridad con D-12) e informa palabras en «Por revisar».
+  - **Emparejamiento multipágina y tarjetas Anki consistentes:**
+    - `WorkbookPractice.matchReviews` empareja ejercicios y revisiones por aparición en orden (con respaldo tolerante a `(1)` ↔ `1`), sin pisar números duplicados, y los prompts piden prefijos únicos cuando hay varios bloques/páginas.
+    - `WorkbookViewModel` pasa por `container.anki` (`AndroidAnkiBridge`) para actualizar Estudio al instante y dispara `driveSync.request()` al cambiar `lessons/phone`.
+    - `WorkbookCards.words` rechaza oraciones ajenas (`allowSingleFallback = false`, D-14), hereda `ankiSentenceEdits`, soporta edición individual de tarjetas de palabra (`WordEdit` / `ankiWordEdits`) y respaldo offline `dictionary.englishGloss` (`verb_en.tsv`) antes de quedar sin inglés.
+  - **Persistencia atómica y UX diaria:**
+    - `WorkbookStore.update` + `Files.move(..., ATOMIC_MOVE, REPLACE_EXISTING)`, `ExifInterface` en `runCatching`, limpieza de fotos parciales y `captura.jpg`, rotación 90° (`rotatePhoto`) y reordenamiento (`‹`/`›`) en `PhotoStrip`.
+    - `awaitingPaste` persistido en `session.json` + botón «Pegar en caja»; `session.focus` guardado solo al tener respuesta válida de pistas; `addSelectedGrammar` conserva todas las `★` de la página.
+    - `WorkbookListScreen` muestra etiqueta opcional, unidad, gramática `★`, puntaje `ok/total`, práctica oral y tarjetas en Anki, con limpieza automática de borradores vacíos al volver atrás. En sesión: botón de 1 toque `Detectar en la página`, filtro «Por corregir / mejorar», `SpeakButton` (TTS) en ejemplos/respuestas/correcciones, `CorrectionIntegrityNote` y selección masiva en `AnkiSection`, y `+ Agregar a tarjetas de Anki` directo desde `LookupDialog` con aviso flotante visible.
+- **Cómo cambiarlo en el futuro:**
+  - FSRS por origen y DAOs: `Daos.kt` (`MemoryDao`), `Repositories.kt` (`applyWorkbookUsage`, `observeWorkbookReviews`).
+  - Emparejamiento y tarjetas: `WorkbookPractice.kt` (`matchReviews`), `WorkbookCards.kt` (`WordEdit`), `Prompts.kt`.
+  - Almacén y UI Android: `WorkbookStore.kt`, `WorkbookViewModel.kt`, `WorkbookScreens.kt`, `WorkbookAnki.kt`, `WorkbookLookupUi.kt`.
+  - Pruebas de regresión: `WorkbookAuditFixesTest.kt` y `WorkbookStoreTest.kt`.
