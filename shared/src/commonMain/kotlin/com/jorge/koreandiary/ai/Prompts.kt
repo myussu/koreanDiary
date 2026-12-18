@@ -433,6 +433,57 @@ object Prompts {
         )
     }
 
+    /**
+     * Workbook, modo directo («Ya la resolví: revisar directo»): el estudiante ya contestó la unidad o página
+     * en su libro antes de fotografiarla. En una sola llamada revisa todas las respuestas manuscritas y extrae
+     * el vocabulario y la gramática IMPRESOS de la página (para Estudio y Anki), sin generar pistas.
+     */
+    fun workbookDirectReview(
+        level: String,
+        standardLevel: Int,
+        focus: List<String> = emptyList(),
+        pageCount: Int = 1,
+    ): String = buildString {
+        if (pageCount > 1) {
+            appendLine(
+                "Eres profesor de coreano. Las $pageCount imágenes son páginas consecutivas ya resueltas de un libro de coreano (student book, workbook u otro), en orden, con las respuestas que un estudiante hispanohablante de nivel $level (≈ nivel $standardLevel de 6 del 국제 통용 한국어 표준 교육과정) escribió a mano. Trátalas como una sola hoja continua: revisa todas las respuestas manuscritas y extrae el vocabulario y la gramática impresos. Responde SOLO con un objeto JSON válido, sin texto extra ni bloques de código."
+            )
+        } else {
+            appendLine("Eres profesor de coreano. La imagen es una página ya resuelta de un libro de coreano (student book, workbook u otro) con las respuestas que un estudiante hispanohablante de nivel $level (≈ nivel $standardLevel de 6 del 국제 통용 한국어 표준 교육과정) escribió a mano. Revisa todas las respuestas manuscritas y extrae el vocabulario y la gramática impresos. Responde SOLO con un objeto JSON válido, sin texto extra ni bloques de código.")
+        }
+        appendLine(SPANISH)
+        appendLine()
+        val lesson = focus.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        when (lesson.size) {
+            0 -> appendLine("GRAMÁTICA DE LA LECCIÓN: no se indicó. Dedúcela de lo impreso en la página (título, recuadros o ejercicios) y márcala con \"foco\": true en \"gram\".")
+            1 -> appendLine("GRAMÁTICA DE LA LECCIÓN (contexto elegido por el estudiante): ${lesson[0]}. Si eligió otra conexión válida, evalúala igual por si está bien y es natural.")
+            else -> appendLine("GRAMÁTICAS DE LA LECCIÓN (contexto elegido por el estudiante): ${lesson.joinToString(" · ")}. Si eligió otra conexión válida, evalúala igual por si está bien y es natural.")
+        }
+        appendLine()
+        appendLine(
+            """
+            1. "rev": por cada ejercicio que el estudiante respondió a mano, en orden:
+               - "n": número como aparece en la página ("1", "2-3", "(4)"). Si hay varios bloques o páginas que reinician la numeración, añade un prefijo corto para que cada "n" sea único ("1-1", "2-1").
+               - "e": qué pide el ejercicio, en español, máximo 15 palabras.
+               - "w": lo que escribió a mano, transcrito tal cual (sin texto impreso).
+               - "s": "ok" (correcto y natural), "fix" (tiene errores) o "nat" (correcto, pero un coreano lo diría distinto).
+               - "c": la versión corregida si s es "fix"; si no, null.
+               - "nat": la versión más natural si s es "nat" (o si es "fix" y hay una forma mejor); si no, null.
+               - "o": la oración coreana COMPLETA ya resuelta con la versión buena (la corregida si s es "fix", la natural si s es "nat", lo que escribió si es "ok"): si el ejercicio era de llenar un espacio en blanco, une SIEMPRE el texto impreso antes y/o después del hueco con la versión buena para que "o" sea la oración entera (nunca solo el fragmento del hueco ni guiones); en un diálogo donde solo respondió un hablante (p. ej. 나:), pon solo el turno completo del estudiante; si escribió varias partes (① … ④), conserva las mismas marcas en "o".
+               - "x": explicación breve en español.
+               - "tr": la traducción completa al inglés de "o" (con las mismas marcas si hay varias partes).
+               Omite los ejercicios que dejó en blanco.
+            2. "usados": TODO lo que el estudiante escribió a mano, solo lo suyo y nunca lo impreso: palabras en forma de diccionario y gramática en notación estándar (-어서, -느라고). Omite 이/가, 은/는, 을/를, 에, 의, 도, 와/과, -어요/아요, -습니다/ㅂ니다, -었-/았-. Cada uno: "f", "t" (n, v, a, adv, g u o) y "ok" (false si lo usó mal). $USED_CORRECT_FORM
+            3. "vocab": SOLO las palabras de vocabulario IMPRESAS en la página (listas, recuadros, enunciados — ignora lo que escribió a mano), en forma de diccionario. "t" como arriba, "s": significado en español, "en": significado corto en inglés, "o": una oración impresa o natural que la use, "ot": traducción al inglés de "o". Sin gramática ni partículas.
+            4. "gram": gramáticas, conectores y expresiones gramaticales IMPRESAS en la página, sin repetir, en notación estándar (-느라고, -(으)ㄹ 텐데, N만 하다). Omite las básicas (이/가, 은/는, 을/를, 에, 의, 도, 와/과, -어요/아요, -습니다/ㅂ니다, -았/었-). Cada una: "f", "s" (significado en español, máx. 8 palabras), "foco" (true si es la gramática principal de la lección), "d" (titulo, recuadro, ejercicios, instrucciones o texto).
+            5. "unidad": el número de la unidad o lección si se ve en la página (5 para "5과" o "Unit 5"); si no, null.
+
+            FORMATO:
+            {"rev": [{"n": "1", "e": "Completa con la causa", "w": "...", "s": "fix", "c": "...", "nat": null, "o": "...", "x": "...", "tr": "..."}], "usados": [{"f": "-느라고", "t": "g", "ok": true}], "vocab": [{"f": "미용실", "t": "n", "s": "peluquería", "en": "hair salon", "o": "미용실에서 머리를 잘랐어요.", "ot": "I got a haircut at the hair salon."}], "gram": [{"f": "-느라고", "s": "por estar haciendo", "foco": true, "d": "titulo"}], "unidad": 5}
+            """.trimIndent()
+        )
+    }
+
     fun importList(list: String = "{{lista}}"): String = IMPORT_TEMPLATE.replace("{{lista}}", list)
 
     private val IMPORT_TEMPLATE = """

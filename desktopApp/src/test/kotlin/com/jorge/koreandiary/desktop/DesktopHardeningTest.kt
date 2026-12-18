@@ -93,8 +93,14 @@ class DesktopHardeningTest {
                     """{"createdAt":${now - 2000},"focus":"-(으)ㄹ까 봐"}""",
                 )
             }
+            File(dir, "3").apply {
+                mkdirs()
+                File(this, "session.json").writeText(
+                    """{"createdAt":${now - 3000},"directReview":true,"focusList":[],"detectedFocus":["-느라고"]}""",
+                )
+            }
             val result = ImportedLessons(dir).recentLessonGrammar(now)
-            assertEquals(listOf("-다는 것이다", "-다는 점이다", "-(으)ㄹ까 봐"), result)
+            assertEquals(listOf("-다는 것이다", "-다는 점이다", "-(으)ㄹ까 봐", "-느라고"), result)
         } finally {
             dir.deleteRecursively()
         }

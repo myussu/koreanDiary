@@ -62,8 +62,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.YearMonth
 
-/** Paso del workbook: pistas de la página o revisión de lo escrito. */
-enum class WorkbookStage { HINTS, REVIEW }
+/** Paso del workbook: pistas de la página, revisión del paso 2 o revisión directa de una página ya resuelta. */
+enum class WorkbookStage { HINTS, REVIEW, DIRECT }
 
 data class WorkbookUiState(
     val session: WorkbookSession? = null,
@@ -199,12 +199,17 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         loadJob = viewModelScope.launch {
             val session = c.workbook.load(sessionId) ?: return@launch
             var parseWarning: String? = null
-            val hints = session.hintsRaw?.let { raw ->
+            val direct = if (session.directReview && session.reviewRaw != null) {
+                runCatching { WorkbookParser.parseDirectReview(session.reviewRaw) }
+                    .onFailure { parseWarning = "No se pudo leer la revisión guardada: revisa otra vez para regenerarla." }
+                    .getOrNull()
+            } else null
+            val hints = direct?.hints ?: session.hintsRaw?.let { raw ->
                 runCatching { WorkbookParser.parseHints(raw) }
                     .onFailure { parseWarning = "No se pudieron leer las pistas guardadas: pide pistas otra vez si falta contenido." }
                     .getOrNull()
             }
-            val review = session.reviewRaw?.let { raw ->
+            val review = direct?.review ?: if (session.directReview) null else session.reviewRaw?.let { raw ->
                 runCatching { WorkbookParser.parseReview(raw) }
                     .onFailure {
                         parseWarning = parseWarning ?: "No se pudo leer la revisión guardada: revisa otra vez para regenerarla."
@@ -223,10 +228,10 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                     awaitingPaste = savedPaste,
                     myGrammar = myGrammar,
                     canReplaceReview = hasOriginEvents,
-                    // Con pistas ya pedidas, la de esa vez; si no, la última que practicaste (otra página del mismo capítulo).
-                    focus = if (hints != null) session.focus else defaultFocus(myGrammar),
+                    // Con pistas o revisión directa ya pedidas, la de esa vez; si no, la última que practicaste.
+                    focus = if (hints != null || review != null) session.focus else defaultFocus(myGrammar),
                     message = parseWarning ?: it.message,
-                    messageStage = if (parseWarning != null) WorkbookStage.HINTS else it.messageStage,
+                    messageStage = if (parseWarning != null) (if (session.directReview) WorkbookStage.DIRECT else WorkbookStage.HINTS) else it.messageStage,
                 )
             }
             hints?.let {
@@ -345,7 +350,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         1 -> "1 gramática agregada a tu lista. El diario te la va a sugerir."
                         else -> "${added.size} gramáticas agregadas a tu lista. El diario te las va a sugerir."
                     },
-                    messageStage = WorkbookStage.HINTS,
+                    messageStage = if (it.session?.directReview == true) WorkbookStage.DIRECT else WorkbookStage.HINTS,
                 )
             }
         }
@@ -379,7 +384,8 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         viewModelScope.launch {
             loadJob.join()
             val session = _state.value.session ?: return@launch
-            val current = if (stage == WorkbookStage.HINTS) session.pagePhotos else session.reviewPhotos
+            val isStep1Photos = stage != WorkbookStage.REVIEW
+            val current = if (isStep1Photos) session.pagePhotos else session.reviewPhotos
             val remaining = WorkbookStore.MAX_PHOTOS_PER_STAGE - current.size
             if (remaining <= 0) {
                 _state.update {
@@ -401,7 +407,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             }
             val addedNames = mutableListOf<String>()
             try {
-                val prefix = if (stage == WorkbookStage.HINTS) "pagina" else "respuestas"
+                val prefix = if (isStep1Photos) "pagina" else "respuestas"
                 val existing = current.toMutableList()
                 for (source in toImport) {
                     val name = WorkbookStore.nextPhotoName(prefix, existing)
@@ -410,9 +416,9 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                     addedNames += file.name
                 }
                 val updated = updateSession { cur ->
-                    val base = if (stage == WorkbookStage.HINTS) cur.pagePhotos else cur.reviewPhotos
+                    val base = if (isStep1Photos) cur.pagePhotos else cur.reviewPhotos
                     val merged = (base + addedNames).distinct().take(WorkbookStore.MAX_PHOTOS_PER_STAGE)
-                    if (stage == WorkbookStage.HINTS) cur.copy(pagePhotos = merged) else cur.copy(reviewPhotos = merged)
+                    if (isStep1Photos) cur.copy(pagePhotos = merged) else cur.copy(reviewPhotos = merged)
                 } ?: return@launch
                 val clipped = if (sources.size > remaining) {
                     "Solo se agregaron $remaining (máximo ${WorkbookStore.MAX_PHOTOS_PER_STAGE} páginas por paso)."
@@ -422,8 +428,8 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         session = updated,
                         busy = null,
                         busyStage = null,
-                        hintsDirty = it.hintsDirty || (stage == WorkbookStage.HINTS && it.hints != null),
-                        reviewDirty = it.reviewDirty || (stage == WorkbookStage.REVIEW && it.review != null),
+                        hintsDirty = it.hintsDirty || (stage == WorkbookStage.HINTS && !updated.directReview && it.hints != null),
+                        reviewDirty = it.reviewDirty || ((stage == WorkbookStage.REVIEW || updated.directReview) && it.review != null),
                         message = clipped,
                         messageStage = if (clipped != null) stage else null,
                     )
@@ -450,17 +456,18 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
     /** Quita una foto agregada por error o movida antes de enviarla a la IA. */
     fun removePhoto(stage: WorkbookStage, name: String) {
         if (requestJob?.isActive == true || _state.value.busy != null) return
+        val isStep1Photos = stage != WorkbookStage.REVIEW
         viewModelScope.launch {
             val updated = updateSession { cur ->
-                if (stage == WorkbookStage.HINTS) cur.copy(pagePhotos = cur.pagePhotos.filterNot { it == name })
+                if (isStep1Photos) cur.copy(pagePhotos = cur.pagePhotos.filterNot { it == name })
                 else cur.copy(reviewPhotos = cur.reviewPhotos.filterNot { it == name })
             } ?: return@launch
             c.workbook.removePhoto(updated.id, name)
             _state.update {
                 it.copy(
                     session = updated,
-                    hintsDirty = it.hintsDirty || (stage == WorkbookStage.HINTS && it.hints != null && updated.pagePhotos.isNotEmpty()),
-                    reviewDirty = it.reviewDirty || (stage == WorkbookStage.REVIEW && it.review != null && updated.reviewPhotos.isNotEmpty()),
+                    hintsDirty = it.hintsDirty || (stage == WorkbookStage.HINTS && !updated.directReview && it.hints != null && updated.pagePhotos.isNotEmpty()),
+                    reviewDirty = it.reviewDirty || ((stage == WorkbookStage.REVIEW || updated.directReview) && it.review != null && (if (isStep1Photos) updated.pagePhotos else updated.reviewPhotos).isNotEmpty()),
                 )
             }
         }
@@ -469,21 +476,22 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
     /** Mueve una foto hacia la izquierda (`delta = -1`) o derecha (`delta = +1`) para fijar el orden de envío. */
     fun reorderPhoto(stage: WorkbookStage, index: Int, delta: Int) {
         if (requestJob?.isActive == true || _state.value.busy != null) return
+        val isStep1Photos = stage != WorkbookStage.REVIEW
         viewModelScope.launch {
             val updated = updateSession { cur ->
-                val list = (if (stage == WorkbookStage.HINTS) cur.pagePhotos else cur.reviewPhotos).toMutableList()
+                val list = (if (isStep1Photos) cur.pagePhotos else cur.reviewPhotos).toMutableList()
                 val target = index + delta
                 if (index !in list.indices || target !in list.indices) return@updateSession cur
                 val tmp = list[index]
                 list[index] = list[target]
                 list[target] = tmp
-                if (stage == WorkbookStage.HINTS) cur.copy(pagePhotos = list) else cur.copy(reviewPhotos = list)
+                if (isStep1Photos) cur.copy(pagePhotos = list) else cur.copy(reviewPhotos = list)
             } ?: return@launch
             _state.update {
                 it.copy(
                     session = updated,
-                    hintsDirty = it.hintsDirty || (stage == WorkbookStage.HINTS && it.hints != null),
-                    reviewDirty = it.reviewDirty || (stage == WorkbookStage.REVIEW && it.review != null),
+                    hintsDirty = it.hintsDirty || (stage == WorkbookStage.HINTS && !updated.directReview && it.hints != null),
+                    reviewDirty = it.reviewDirty || ((stage == WorkbookStage.REVIEW || updated.directReview) && it.review != null),
                 )
             }
         }
@@ -496,13 +504,14 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             _state.update { it.copy(busy = "Rotando foto…", busyStage = stage, message = null, messageStage = null) }
             try {
                 c.workbook.rotatePhoto(sessionId, name)
+                val direct = _state.value.session?.directReview == true
                 _state.update {
                     it.copy(
                         busy = null,
                         busyStage = null,
                         photoVersion = it.photoVersion + 1,
-                        hintsDirty = it.hintsDirty || (stage == WorkbookStage.HINTS && it.hints != null),
-                        reviewDirty = it.reviewDirty || (stage == WorkbookStage.REVIEW && it.review != null),
+                        hintsDirty = it.hintsDirty || (stage == WorkbookStage.HINTS && !direct && it.hints != null),
+                        reviewDirty = it.reviewDirty || ((stage == WorkbookStage.REVIEW || direct) && it.review != null),
                     )
                 }
             } catch (e: CancellationException) {
@@ -539,7 +548,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             val st = _state.value
             val session = st.session ?: return@launch
             val settings = c.settings.state.value
-            val photoNames = if (stage == WorkbookStage.HINTS) session.pagePhotos else session.reviewPhotos
+            val photoNames = if (stage == WorkbookStage.REVIEW) session.reviewPhotos else session.pagePhotos
             if (photoNames.isEmpty()) {
                 _state.update { it.copy(message = "Primero toma al menos una foto.", messageStage = stage) }
                 return@launch
@@ -571,6 +580,9 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                     }
                     val lesson = _state.value.session?.focus.orEmpty().ifEmpty { hints.grammar.filter { it.focus }.map { it.form } }
                     Prompts.workbookReview(settings.level, settings.standardLevel, hints.exercises, lesson, pageCount = pageCount)
+                }
+                WorkbookStage.DIRECT -> {
+                    Prompts.workbookDirectReview(settings.level, settings.standardLevel, requestedFocus, pageCount = pageCount)
                 }
             }
 
@@ -822,6 +834,99 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 }
                 refreshAnki()
             }
+            WorkbookStage.DIRECT -> {
+                val direct = WorkbookParser.parseDirectReview(raw)
+                val hints = direct.hints
+                val review = direct.review
+                // Vocabulario impreso: entra a tu base como "visto", sin contar como repaso.
+                val added = c.study.registerSeenWords(hints.vocab)
+                val detectedFocus = hints.grammar.filter { it.focus }.map { it.form }.distinct()
+                val ok = review.items.count { it.status == ReviewStatus.OK }
+                val hasOriginEvents = c.study.hasWorkbookEvents(sessionId)
+                val shouldApplyFsrs = !session.fsrsApplied || hasOriginEvents || replaceReview || _state.value.reviewDirty
+                var fsrsNote = ""
+                var appliedFsrs = false
+                var reviewedDelta = 0
+                if (shouldApplyFsrs) {
+                    // Sin pistas de la IA: solo lo impreso en la página cuenta como visto/sugerido ("Hard");
+                    // todo lo que recordaste por tu cuenta cuenta como recuerdo libre ("Good").
+                    val suggested = c.study.annotate(
+                        grammar = hints.grammar.map { it.form },
+                        words = hints.vocab.map { it.form to "" },
+                    ).mapNotNull { it.ref }.toSet()
+                    val analyzer = c.kiwi.analyzer()
+                    val extra = if (analyzer == null) emptyList() else {
+                        c.study.usedByAnalyzer(WorkbookPractice.cleanSentences(review), review.used, analyzer, c.dictionary)
+                    }
+                    val usage = c.study.applyWorkbookUsage(
+                        sessionId = sessionId,
+                        used = review.used + extra,
+                        suggested = suggested,
+                        now = System.currentTimeMillis(),
+                        replaceReview = replaceReview && hasOriginEvents,
+                        protectedWords = hints.vocab.map { it.form.trim() }.toSet(),
+                        protectedGrammar = hints.grammar.map { it.form.trim() }.toSet(),
+                    )
+                    appliedFsrs = true
+                    reviewedDelta = usage.reviewed
+                    val prefix = if (replaceReview && hasOriginEvents) " Repaso reemplazado:" else ""
+                    val pendingNote = when (usage.pending) {
+                        0 -> ""
+                        1 -> " 1 palabra quedó en «Por revisar»."
+                        else -> " ${usage.pending} palabras quedaron en «Por revisar»."
+                    }
+                    val kiwiNote = when (extra.size) {
+                        0 -> ""
+                        1 -> " Kiwi encontró 1 palabra de tu lista que la IA no nombró."
+                        else -> " Kiwi encontró ${extra.size} palabras de tu lista que la IA no nombró."
+                    }
+                    fsrsNote = if (usage.reviewed == 0 && !replaceReview && session.fsrsApplied) {
+                        pendingNote
+                    } else {
+                        "$prefix ${usage.reviewed} ítems repasados" +
+                            (if (usage.newWords + usage.newGrammar > 0) " (${usage.newWords + usage.newGrammar} nuevos)" else "") +
+                            ".$pendingNote$kiwiNote"
+                    }
+                }
+                val updated = updateSession { cur ->
+                    cur.copy(
+                        directReview = true,
+                        hintsRaw = null,
+                        reviewRaw = raw,
+                        focus = requestedFocus,
+                        vocabAdded = cur.vocabAdded + added,
+                        exerciseCount = hints.exercises.size,
+                        unit = hints.unit,
+                        detectedFocus = detectedFocus,
+                        fsrsApplied = cur.fsrsApplied || appliedFsrs,
+                        reviewedItems = if (replaceReview && hasOriginEvents) reviewedDelta else cur.reviewedItems + reviewedDelta,
+                        reviewOk = ok,
+                        reviewTotal = review.items.size,
+                        awaitingPaste = if (cur.awaitingPaste == WorkbookStage.DIRECT.name) null else cur.awaitingPaste,
+                    )
+                } ?: return
+                c.driveSync.request()
+                val vocabNote = if (added > 0) " $added palabras impresas pasaron a tu vocabulario." else ""
+                _state.update {
+                    it.copy(
+                        session = updated,
+                        hints = hints,
+                        review = review,
+                        busy = null,
+                        busyStage = null,
+                        hintsDirty = false,
+                        reviewDirty = false,
+                        replaceReview = false,
+                        canReplaceReview = it.canReplaceReview || appliedFsrs,
+                        awaitingPaste = if (it.awaitingPaste == WorkbookStage.DIRECT) null else it.awaitingPaste,
+                        message = "$ok de ${review.items.size} respuestas bien.$fsrsNote$vocabNote",
+                        messageStage = WorkbookStage.DIRECT,
+                    )
+                }
+                refreshPageGrammar(hints)
+                refreshVocabGloss(hints)
+                refreshAnki()
+            }
         }
     }
 
@@ -982,7 +1087,8 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         val review = _state.value.review ?: return
         val items = WorkbookPractice.drill(review)
         if (items.isEmpty()) {
-            _state.update { it.copy(message = "No hay correcciones ni versiones más naturales para practicar.", messageStage = WorkbookStage.REVIEW) }
+            val stage = if (_state.value.session?.directReview == true) WorkbookStage.DIRECT else WorkbookStage.REVIEW
+            _state.update { it.copy(message = "No hay correcciones ni versiones más naturales para practicar.", messageStage = stage) }
             return
         }
         _state.update { it.copy(drill = DrillState(items), message = null, messageStage = null) }
@@ -1045,11 +1151,12 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
 
     private fun finishDrill(d: DrillState) {
         speech?.stopListening()
+        val drillStage = if (_state.value.session?.directReview == true) WorkbookStage.DIRECT else WorkbookStage.REVIEW
         _state.update {
             it.copy(
                 drill = null,
                 message = "Dijiste bien ${d.passed.size} de ${d.items.size} correcciones.",
-                messageStage = WorkbookStage.REVIEW,
+                messageStage = drillStage,
             )
         }
         val session = _state.value.session ?: return

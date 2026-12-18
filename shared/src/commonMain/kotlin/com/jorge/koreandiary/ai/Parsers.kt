@@ -378,16 +378,8 @@ object WorkbookParser {
                 answerEnglish = o.str("rt") ?: "",
             )
         }
-        val vocabObjects = json.optJSONArray("vocab").mapObjects { o -> o.str("f")?.let { f -> f to o } }
-        val vocab = vocabObjects.map { (f, o) -> UsedItemDto(null, f, CorrectionParser.normalizeKind(o.str("t"), f), true, o.str("s")) }
-            .filterNot { it.isGrammar }
-        // Para Anki: significado en inglés y la oración de la página. Las respuestas de antes no los traen.
-        val extras = vocabObjects.associate { (f, o) -> f to WorkbookVocabExtra(o.str("en"), o.str("o"), o.str("ot")) }
-            .filterValues { it.english != null || it.sentence != null }
-        val grammar = json.optJSONArray("gram").mapObjects { o ->
-            val f = o.str("f") ?: return@mapObjects null
-            WorkbookGrammar(form = f, meaning = o.str("s"), focus = isTrue(o.opt("foco")), where = o.str("d"))
-        }.distinctBy { it.form }
+        val (vocab, extras) = parseVocab(json)
+        val grammar = parseGrammar(json)
         // Una página de explicación (student book) puede no tener ejercicios: basta con su gramática o vocabulario.
         if (exercises.isEmpty() && grammar.isEmpty() && vocab.isEmpty()) throw ParseException("No se encontraron ejercicios ni gramática en la respuesta.")
         return WorkbookHints(exercises, vocab, grammar, unit(json.opt("unidad")), extras)
@@ -399,7 +391,52 @@ object WorkbookParser {
 
     fun parseReview(raw: String): WorkbookReview {
         val json = parseObject(raw)
-        val items = json.optJSONArray("rev").mapObjects { o ->
+        val items = parseReviewItems(json).map { it.first }
+        val used = CorrectionParser.parseUsedItems(json.optJSONArray("usados"))
+        if (items.isEmpty()) throw ParseException("No se encontraron respuestas para revisar en la foto.")
+        return WorkbookReview(items, used)
+    }
+
+    /**
+     * Lee la respuesta de [Prompts.workbookDirectReview] (página ya resuelta en 1 sola llamada):
+     * construye [WorkbookReview] y un [WorkbookHints] sin pistas ni respuestas modelo, con el
+     * vocabulario, la gramática impresa, la unidad y los encabezados de cada ejercicio revisado.
+     */
+    fun parseDirectReview(raw: String): WorkbookDirectReview {
+        val json = parseObject(raw)
+        val parsedItems = parseReviewItems(json)
+        val items = parsedItems.map { it.first }
+        if (items.isEmpty()) throw ParseException("No se encontraron respuestas para revisar en la foto.")
+        val exercises = parsedItems.map { (item, ask) ->
+            WorkbookExercise(number = item.number, ask = ask, hints = emptyList(), answer = "")
+        }
+        val (vocab, extras) = parseVocab(json)
+        val grammar = parseGrammar(json)
+        val used = CorrectionParser.parseUsedItems(json.optJSONArray("usados"))
+        return WorkbookDirectReview(
+            hints = WorkbookHints(exercises, vocab, grammar, unit(json.opt("unidad")), extras),
+            review = WorkbookReview(items, used),
+        )
+    }
+
+    private fun parseVocab(json: JSONObject): Pair<List<UsedItemDto>, Map<String, WorkbookVocabExtra>> {
+        val vocabObjects = json.optJSONArray("vocab").mapObjects { o -> o.str("f")?.let { f -> f to o } }
+        val vocab = vocabObjects.map { (f, o) -> UsedItemDto(null, f, CorrectionParser.normalizeKind(o.str("t"), f), true, o.str("s")) }
+            .filterNot { it.isGrammar }
+        // Para Anki: significado en inglés y la oración de la página. Las respuestas de antes no los traen.
+        val extras = vocabObjects.associate { (f, o) -> f to WorkbookVocabExtra(o.str("en"), o.str("o"), o.str("ot")) }
+            .filterValues { it.english != null || it.sentence != null }
+        return vocab to extras
+    }
+
+    private fun parseGrammar(json: JSONObject): List<WorkbookGrammar> =
+        json.optJSONArray("gram").mapObjects { o ->
+            val f = o.str("f") ?: return@mapObjects null
+            WorkbookGrammar(form = f, meaning = o.str("s"), focus = isTrue(o.opt("foco")), where = o.str("d"))
+        }.distinctBy { it.form }
+
+    private fun parseReviewItems(json: JSONObject): List<Pair<WorkbookReviewItem, String>> =
+        json.optJSONArray("rev").mapObjects { o ->
             val n = o.str("n") ?: return@mapObjects null
             WorkbookReviewItem(
                 number = n,
@@ -414,12 +451,8 @@ object WorkbookParser {
                 explanation = o.str("x") ?: "",
                 translation = o.str("tr") ?: "",
                 fullSentence = o.str("o") ?: "",
-            )
+            ) to (o.str("e") ?: "")
         }
-        val used = CorrectionParser.parseUsedItems(json.optJSONArray("usados"))
-        if (items.isEmpty()) throw ParseException("No se encontraron respuestas para revisar en la foto.")
-        return WorkbookReview(items, used)
-    }
 
     private fun parseObject(raw: String): JSONObject = try {
         JSONObject(extractJsonObject(raw))

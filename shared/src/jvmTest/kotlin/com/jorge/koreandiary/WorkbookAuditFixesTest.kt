@@ -323,6 +323,32 @@ class WorkbookAuditFixesTest {
         assertTrue(reviewPrompt.contains("exactamente el mismo código \"n\""))
     }
 
+    @Test
+    fun directReviewPromptFixedResponseParserAndCardsWorkInOneCall() {
+        val prompt = Prompts.workbookDirectReview("4A", 4, listOf("-다는 것이다", "-다는 점이다"), pageCount = 2)
+        assertTrue(prompt.contains(Prompts.SPANISH))
+        assertTrue(prompt.contains("ya resueltas de un libro de coreano"))
+        assertTrue(prompt.contains("ignora lo que escribió a mano"))
+
+        val raw = com.jorge.koreandiary.ai.FixedResponses.answer(prompt)
+        val parsed = WorkbookParser.parseDirectReview(raw)
+        assertEquals(2, parsed.review.items.size)
+        assertEquals(2, parsed.hints.exercises.size)
+        assertTrue("Modo directo no inventa pistas ni respuestas modelo", parsed.hints.exercises.all { it.hints.isEmpty() && it.answer.isEmpty() })
+        assertEquals(listOf("-다는 것이다", "-다는 점이다"), parsed.hints.grammar.filter { it.focus }.map { it.form })
+        assertEquals(listOf("미용실"), parsed.hints.vocab.map { it.form })
+        assertEquals(3, parsed.hints.unit)
+
+        // Las tarjetas de Anki y el drill funcionan sin paso previo de pistas y sin marcar «staleHints».
+        assertFalse(WorkbookCards.hintsLackCardData(parsed.hints))
+        assertFalse(WorkbookCards.reviewLacksCardData(parsed.review))
+        val words = WorkbookCards.words(parsed.hints, KiwiFixtures.dictionary, null, null, "Workbook 4A · unidad 3", "2026-12")
+        val sentences = WorkbookCards.sentences(parsed.hints, parsed.review, listOf("-다는 것이다"), KiwiFixtures.dictionary, null, "Workbook 4A · unidad 3", "2026-12")
+        assertEquals(listOf("미용실"), words.map { it.card.word })
+        assertEquals(2, sentences.size)
+        assertEquals(1, WorkbookPractice.drill(parsed.review).size)
+    }
+
     private class FakeMemoryDrive : StudyDrive {
         private val batches = mutableListOf<List<StudyEdit>>()
         override fun user() = DriveUser("u1", "jorge@example.com")

@@ -128,6 +128,11 @@ class ImportedLessons(private val root: File) {
             }.orEmpty()
             list.ifEmpty {
                 session.optString("focus").trim().takeIf { it.isNotEmpty() }?.let(::listOf)
+                    ?: session.optJSONArray("detectedFocus")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { i ->
+                            if (arr.isNull(i)) null else arr.optString(i).trim().takeIf { it.isNotEmpty() }
+                        }
+                    }?.takeIf { it.isNotEmpty() }
                     ?: runCatching { WorkbookParser.parseHints(session.getString("hintsRaw")).grammar.filter { it.focus }.map { it.form } }.getOrDefault(emptyList())
             }
         }.map(String::trim).filter(String::isNotEmpty).distinct()

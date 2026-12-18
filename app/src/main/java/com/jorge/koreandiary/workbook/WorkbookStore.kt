@@ -37,6 +37,8 @@ data class WorkbookSession(
     /** Respuestas crudas de la IA; se vuelven a leer con WorkbookParser al abrir la sesión. */
     val hintsRaw: String? = null,
     val reviewRaw: String? = null,
+    /** True si se revisó directo desde fotos ya resueltas (1 sola llamada, sin Paso 1 de pistas). */
+    val directReview: Boolean = false,
     val vocabAdded: Int = 0,
     /** FSRS se aplicó al menos una vez en esta sesión (con `originPage = wb:<id>` desde esta versión). */
     val fsrsApplied: Boolean = false,
@@ -111,9 +113,10 @@ class WorkbookStore(private val context: Context) {
         if (_sessions.value.isEmpty()) refresh()
         val since = now - days * 24L * 60 * 60 * 1000
         return _sessions.value.filter { it.createdAt >= since }.flatMap { s ->
-            s.focus.takeIf { it.isNotEmpty() }
-                ?: s.hintsRaw?.let { raw -> runCatching { WorkbookParser.parseHints(raw).grammar.filter { it.focus }.map { it.form } }.getOrNull() }
-                ?: emptyList()
+            s.displayGrammar.ifEmpty {
+                s.hintsRaw?.let { raw -> runCatching { WorkbookParser.parseHints(raw).grammar.filter { it.focus }.map { it.form } }.getOrNull() }
+                    ?: emptyList()
+            }
         }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     }
 
@@ -288,22 +291,35 @@ class WorkbookStore(private val context: Context) {
             val reviewPhotos = readPhotoList(o, "reviewPhotos", "reviewPhoto")
             val hintsRaw = o.optString("hintsRaw").ifBlank { null }
             val reviewRaw = o.optString("reviewRaw").ifBlank { null }
+            val directReview = o.optBoolean("directReview", false)
             var unit = if (o.has("unit") && !o.isNull("unit")) o.optInt("unit").takeIf { it in 1..99 } else null
             var detectedFocus = o.optJSONArray("detectedFocus")?.let { a ->
                 (0 until a.length()).map { a.optString(it).trim() }.filter { it.isNotEmpty() }
             }
-            if (hintsRaw != null && (unit == null && !o.has("unit") || detectedFocus == null)) {
-                val parsed = runCatching { WorkbookParser.parseHints(hintsRaw) }.getOrNull()
-                if (unit == null) unit = parsed?.unit
-                if (detectedFocus == null) detectedFocus = parsed?.grammar?.filter { it.focus }?.map { it.form }.orEmpty()
-            }
             var reviewOk = o.optInt("reviewOk", 0)
             var reviewTotal = o.optInt("reviewTotal", 0)
-            if (reviewRaw != null && !o.has("reviewTotal")) {
-                val parsed = runCatching { WorkbookParser.parseReview(reviewRaw) }.getOrNull()
+            if (directReview && reviewRaw != null && (!o.has("reviewTotal") || detectedFocus == null)) {
+                val parsed = runCatching { WorkbookParser.parseDirectReview(reviewRaw) }.getOrNull()
                 if (parsed != null) {
-                    reviewTotal = parsed.items.size
-                    reviewOk = parsed.items.count { it.status == ReviewStatus.OK }
+                    if (unit == null) unit = parsed.hints.unit
+                    if (detectedFocus == null) detectedFocus = parsed.hints.grammar.filter { it.focus }.map { it.form }
+                    if (!o.has("reviewTotal")) {
+                        reviewTotal = parsed.review.items.size
+                        reviewOk = parsed.review.items.count { it.status == ReviewStatus.OK }
+                    }
+                }
+            } else {
+                if (hintsRaw != null && (unit == null && !o.has("unit") || detectedFocus == null)) {
+                    val parsed = runCatching { WorkbookParser.parseHints(hintsRaw) }.getOrNull()
+                    if (unit == null) unit = parsed?.unit
+                    if (detectedFocus == null) detectedFocus = parsed?.grammar?.filter { it.focus }?.map { it.form }.orEmpty()
+                }
+                if (reviewRaw != null && !o.has("reviewTotal")) {
+                    val parsed = runCatching { WorkbookParser.parseReview(reviewRaw) }.getOrNull()
+                    if (parsed != null) {
+                        reviewTotal = parsed.items.size
+                        reviewOk = parsed.items.count { it.status == ReviewStatus.OK }
+                    }
                 }
             }
             WorkbookSession(
@@ -314,6 +330,7 @@ class WorkbookStore(private val context: Context) {
                 reviewPhotos = reviewPhotos,
                 hintsRaw = hintsRaw,
                 reviewRaw = reviewRaw,
+                directReview = directReview,
                 vocabAdded = o.optInt("vocabAdded"),
                 fsrsApplied = o.optBoolean("fsrsApplied"),
                 reviewedItems = o.optInt("reviewedItems"),
@@ -353,6 +370,7 @@ class WorkbookStore(private val context: Context) {
             .put("reviewPhotos", org.json.JSONArray(s.reviewPhotos))
             .put("hintsRaw", s.hintsRaw ?: "")
             .put("reviewRaw", s.reviewRaw ?: "")
+            .put("directReview", s.directReview)
             .put("vocabAdded", s.vocabAdded)
             .put("fsrsApplied", s.fsrsApplied)
             .put("reviewedItems", s.reviewedItems)

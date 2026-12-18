@@ -36,6 +36,7 @@ object FixedResponses {
         "Explica cada una y muestra cómo la usaría" in prompt -> explain(prompt)
         "repasa con oraciones en las que falta una parte" in prompt -> cloze(prompt)
         "oración coreana del repaso de un estudiante" in prompt -> JSONObject().put("traduccion", "Traducción de prueba con [lo que falta].").toString()
+        ("ya resuelta de un libro de coreano" in prompt || "ya resueltas de un libro de coreano" in prompt) -> workbookDirectReview(prompt)
         "de un libro de coreano" in prompt -> workbookHints(prompt)
         ("escribió a mano en una página de su libro" in prompt || "escribió a mano en páginas consecutivas de su libro" in prompt) -> workbookReview(prompt)
         "\"f\": la forma de diccionario de la palabra de contenido" in prompt -> word(prompt)
@@ -266,6 +267,42 @@ object FixedResponses {
         return JSONObject()
             .put("rev", rev)
             .put("usados", JSONArray().put(JSONObject().put("f", "-느라고").put("t", "g").put("ok", true)))
+            .toString()
+    }
+
+    private fun workbookDirectReview(prompt: String): String {
+        val chosen = Regex("""GRAMÁTICAS? DE LA LECCIÓN \(contexto elegido por el estudiante\): ([^.]+)""").find(prompt)?.groupValues?.get(1)
+            ?.split(" · ")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        val focus = chosen.firstOrNull() ?: "-느라고"
+        val rev = JSONArray()
+            .put(
+                JSONObject().put("n", "1").put("e", "Completa la oración con la gramática de la lección.")
+                    .put("w", "숙제를 하느라고 못 가요.").put("s", "fix")
+                    .put("c", "숙제를 하느라고 못 갔어요.").put("nat", JSONObject.NULL)
+                    .put("o", "숙제를 하느라고 못 갔어요.").put("x", "Respuesta fija: usa pasado.")
+                    .put("tr", "I couldn't go because I was doing homework.")
+            )
+            .put(
+                JSONObject().put("n", "2").put("e", "Responde la pregunta.")
+                    .put("w", "주말에 이사하느라고 바빴어요.").put("s", "ok")
+                    .put("c", JSONObject.NULL).put("nat", JSONObject.NULL)
+                    .put("o", "주말에 이사하느라고 바빴어요.").put("x", "Bien.")
+                    .put("tr", "I was busy moving on the weekend.")
+            )
+        return JSONObject()
+            .put("rev", rev)
+            .put("usados", JSONArray().put(JSONObject().put("f", focus).put("t", "g").put("ok", true)))
+            .put(
+                "vocab", JSONArray()
+                    .put(JSONObject().put("f", "미용실").put("t", "n").put("s", "peluquería").put("en", "hair salon")
+                        .put("o", "미용실에 가느라고 늦었어요.").put("ot", "I was late because I went to the hair salon."))
+            )
+            .put(
+                "gram", JSONArray()
+                    .put(JSONObject().put("f", focus).put("s", "gramática de la lección").put("foco", true).put("d", "titulo"))
+                    .apply { chosen.drop(1).forEach { put(JSONObject().put("f", it).put("s", "otra forma de la lección").put("foco", true).put("d", "titulo")) } }
+            )
+            .put("unidad", 3)
             .toString()
     }
 }

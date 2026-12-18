@@ -116,9 +116,8 @@ fun WorkbookListScreen(container: AppContainer, onBack: () -> Unit, onOpen: (Lon
             Text("Workbook", style = MaterialTheme.typography.titleLarge)
         }
         Text(
-            "Sirve para cualquier página de tu libro (student book o workbook). La IA detecta su gramática y tú eliges cuál agregar a tu lista. " +
-                "Si tiene ejercicios, te da pistas para combinar la gramática de la lección con las que ya estudiaste. " +
-                "Después fotografías lo que escribiste y te dice qué está bien, qué corregir y cómo lo diría un coreano.",
+            "Sirve para cualquier página de tu libro (student book o workbook). Si la página está en blanco, pide pistas antes de resolverla; " +
+                "si ya terminaste la unidad en tu libro, toma foto y pulsa «Ya la resolví: revisar directo» en una sola llamada.",
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(vertical = 8.dp),
         )
@@ -385,8 +384,17 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
             vm.providerOptions.forEach { (id, label) -> AppToggle(label, state.provider == id) { vm.setProvider(id) } }
         }
 
-        // Paso 1: la página (una o varias fotos consecutivas si la indicación sigue en otra página).
-        StepHeader("1. La página")
+    val isDirect = session?.directReview == true
+    val step1Stage = if (isDirect) WorkbookStage.DIRECT else WorkbookStage.HINTS
+    val activeStep1Stage = when {
+        isDirect -> WorkbookStage.DIRECT
+        state.busyStage == WorkbookStage.DIRECT || state.messageStage == WorkbookStage.DIRECT ||
+            state.failed == WorkbookStage.DIRECT || state.awaitingPaste == WorkbookStage.DIRECT -> WorkbookStage.DIRECT
+        else -> WorkbookStage.HINTS
+    }
+
+    // Paso 1: la página (en blanco para pedir pistas, o ya resuelta para revisar directo en 1 sola llamada).
+    StepHeader(if (isDirect) "1. Tus páginas resueltas" else "1. La página")
         LessonPicker(
             focus = state.focus,
             recent = vm.recentGrammar,
@@ -401,27 +409,65 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                 photos = pagePhotos,
                 photoVersion = state.photoVersion,
                 enabled = state.busy == null,
-                onRemove = { vm.removePhoto(WorkbookStage.HINTS, it) },
-                onMove = { idx, delta -> vm.reorderPhoto(WorkbookStage.HINTS, idx, delta) },
-                onRotate = { vm.rotatePhoto(WorkbookStage.HINTS, it) },
+                onRemove = { vm.removePhoto(step1Stage, it) },
+                onMove = { idx, delta -> vm.reorderPhoto(step1Stage, idx, delta) },
+                onRotate = { vm.rotatePhoto(step1Stage, it) },
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val canAddMore = state.busy == null && pagePhotos.size < WorkbookStore.MAX_PHOTOS_PER_STAGE
             if (pagePhotos.isEmpty()) {
-                AppButton(onClick = { takePhoto(WorkbookStage.HINTS) }, enabled = canAddMore) { Text("Tomar foto") }
-                AppOutlinedButton(onClick = { pickPhoto(WorkbookStage.HINTS) }, enabled = canAddMore) { Text("Galería") }
+                AppButton(onClick = { takePhoto(step1Stage) }, enabled = canAddMore) { Text("Tomar foto") }
+                AppOutlinedButton(onClick = { pickPhoto(step1Stage) }, enabled = canAddMore) { Text("Galería") }
             } else {
-                AppOutlinedButton(onClick = { takePhoto(WorkbookStage.HINTS) }, enabled = canAddMore) { Text("+ Otra página") }
-                AppOutlinedButton(onClick = { pickPhoto(WorkbookStage.HINTS) }, enabled = canAddMore) { Text("+ Galería") }
+                AppOutlinedButton(onClick = { takePhoto(step1Stage) }, enabled = canAddMore) { Text("+ Otra página") }
+                AppOutlinedButton(onClick = { pickPhoto(step1Stage) }, enabled = canAddMore) { Text("+ Galería") }
             }
         }
         if (pagePhotos.isEmpty()) {
             Text(
-                "Si el ejercicio sigue en la página siguiente, puedes agregar varias fotos antes de pedir pistas.",
+                "Puedes agregar hasta ${WorkbookStore.MAX_PHOTOS_PER_STAGE} páginas consecutivas. " +
+                    "Si está en blanco pide pistas; si ya la resolviste a mano, revísala directo sin paso previo.",
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
             )
+        } else if (isDirect) {
+            if (state.canReplaceReview) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .toggleable(value = state.replaceReview, enabled = state.busy == null, role = Role.Checkbox) {
+                            vm.setReplaceReview(!state.replaceReview)
+                        }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = state.replaceReview, onCheckedChange = null, enabled = state.busy == null)
+                    Text(
+                        "Reemplazar el repaso anterior de esta página",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+            }
+            val pagesNote = if (pagePhotos.size > 1) " (${pagePhotos.size} páginas)" else ""
+            val needsDirect = state.review == null || state.reviewDirty || state.replaceReview || state.focus != session.focus
+            val directLabel = when {
+                state.replaceReview -> "Reemplazar repaso$pagesNote"
+                else -> "Revisar directo otra vez$pagesNote"
+            }
+            if (needsDirect) {
+                AppButton(
+                    onClick = { vm.request(WorkbookStage.DIRECT) },
+                    enabled = state.busy == null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(directLabel) }
+            } else {
+                AppOutlinedButton(
+                    onClick = { vm.request(WorkbookStage.DIRECT) },
+                    enabled = state.busy == null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(directLabel) }
+            }
         } else {
             val pagesNote = if (pagePhotos.size > 1) " (${pagePhotos.size} páginas)" else ""
             val needsHints = state.hints == null || state.hintsDirty || state.focus != session?.focus.orEmpty()
@@ -444,24 +490,43 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                     enabled = state.busy == null,
                 ) { Text(label) }
             }
+            if (state.hints == null && state.review == null) {
+                AppOutlinedButton(
+                    onClick = { vm.request(WorkbookStage.DIRECT) },
+                    enabled = state.busy == null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Ya la resolví: revisar directo$pagesNote") }
+            }
         }
         val ankiShowsMessage = state.hints != null &&
             (state.hints!!.vocab.isNotEmpty() || state.hints!!.exercises.isNotEmpty()) &&
             state.anki.ready && state.anki.installed
         StageFeedback(
-            stage = WorkbookStage.HINTS,
+            stage = activeStep1Stage,
             state = state,
             hasPhotos = pagePhotos.isNotEmpty(),
             showGeneralMessage = !ankiShowsMessage,
             vm = vm,
-            onPaste = { pasteFromClipboard(WorkbookStage.HINTS) },
-            onPasteManual = { pasteDialogStage = WorkbookStage.HINTS },
+            onPaste = { pasteFromClipboard(activeStep1Stage) },
+            onPasteManual = { pasteDialogStage = activeStep1Stage },
         )
 
         // Pistas por ejercicio (y la revisión de cada uno, si ya la hay).
         state.hints?.let { hints ->
             val matchedReviews = remember(hints.exercises, state.review) {
                 WorkbookPractice.matchReviews(hints.exercises, state.review?.items.orEmpty())
+            }
+            if (isDirect) {
+                state.review?.let { review ->
+                    ReviewSummaryCard(review.items, showDetailsAboveHint = false)
+                }
+                if (state.reviews.isNotEmpty()) {
+                    WorkbookReviewsPanel(
+                        reviews = state.reviews,
+                        onWord = { vm.lookupWord(it, null) },
+                        onGrammar = { vm.explainItem(it, isGrammar = true, meaning = null) },
+                    )
+                }
             }
             if (hints.grammar.isNotEmpty()) {
                 PageGrammarCard(
@@ -510,7 +575,23 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                 VocabCard(hints.vocab.map { it.form }, state.vocabGloss) { form, gloss -> vm.explainItem(form, isGrammar = false, meaning = gloss) }
             }
 
-            if (hints.exercises.isEmpty()) {
+            if (isDirect) {
+                // Practicar correcciones en voz alta (también disponible en revisión directa).
+                val drillItems = remember(state.review) { state.review?.let(WorkbookPractice::drill).orEmpty() }
+                val drill = state.drill
+                if (drill != null) {
+                    DrillCard(drill, onClose = vm::closeDrill, onHear = vm::drillHear, onListen = ::sayWithPermission, onNext = vm::drillNext)
+                } else if (drillItems.isNotEmpty()) {
+                    Text(
+                        "Di en voz alta cada corrección y cada versión más natural para fijarlas." +
+                            (session.takeIf { it.drillTotal > 0 }?.let { " Última vez: ${it.drillPassed} de ${it.drillTotal}." } ?: ""),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    AppOutlinedButton(onClick = vm::startDrill, enabled = state.busy == null, modifier = Modifier.fillMaxWidth()) {
+                        Text("Practicar correcciones")
+                    }
+                }
+            } else if (hints.exercises.isEmpty()) {
                 Text(
                     "Esta página no tiene ejercicios: solo se detectó su gramática y vocabulario.",
                     style = MaterialTheme.typography.bodySmall,
@@ -652,8 +733,8 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                     onAddWord = { text, allow -> vm.addManualWord(text, allowUnverified = allow) },
                     onDismissManualWarning = vm::dismissManualWarning,
                     onWordLookup = vm::lookupWord,
-                    onRereadHints = { vm.request(WorkbookStage.HINTS) },
-                    onRereview = { vm.request(WorkbookStage.REVIEW) },
+                    onRereadHints = { vm.request(if (isDirect) WorkbookStage.DIRECT else WorkbookStage.HINTS) },
+                    onRereview = { vm.request(if (isDirect) WorkbookStage.DIRECT else WorkbookStage.REVIEW) },
                     onPermission = { ankiPermission.launch(AnkiDroid.PERMISSION) },
                     onSend = { vm.sendToAnki() },
                     onSync = ::syncAnki,
@@ -790,10 +871,10 @@ private fun WorkbookReviewsPanel(
     }
 }
 
-/** Resumen de la revisión justo en el paso 2 para confirmar al instante qué resultó bien y qué hay que corregir. */
+/** Resumen de la revisión para confirmar al instante qué resultó bien y qué hay que corregir. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReviewSummaryCard(items: List<WorkbookReviewItem>) {
+private fun ReviewSummaryCard(items: List<WorkbookReviewItem>, showDetailsAboveHint: Boolean = true) {
     val scheme = MaterialTheme.colorScheme
     val ok = items.count { it.status == ReviewStatus.OK }
     val fix = items.count { it.status == ReviewStatus.FIX }
@@ -818,11 +899,13 @@ private fun ReviewSummaryCard(items: List<WorkbookReviewItem>) {
                     AppTag("${item.number} $mark", accent = item.status == ReviewStatus.OK)
                 }
             }
-            Text(
-                "El detalle completo aparece arriba dentro de cada ejercicio.",
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant,
-            )
+            if (showDetailsAboveHint) {
+                Text(
+                    "El detalle completo aparece arriba dentro de cada ejercicio.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
