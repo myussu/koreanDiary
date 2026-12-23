@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.window.DialogProperties
 import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.desktop.DesktopPaths
 import com.jorge.koreandiary.desktop.ui.awaitSwingDialog
@@ -42,7 +43,9 @@ internal fun AppContainer.pageSpeech() = KoreanSpeech()
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
-    AlertDialog(onDismissRequest = { if (!saving) open = false }, title = { Text("Escribir con el teclado") }, text = {
+    // Un clic fuera del cuadro no lo cierra: se perdía la página que estabas escribiendo.
+    AlertDialog(onDismissRequest = { if (!saving) open = false }, properties = DialogProperties(dismissOnClickOutside = false),
+        title = { Text("Escribir con el teclado") }, text = {
         Column {
             OutlinedTextField(draft, { draft = it }, label = { Text("Texto en coreano") }, enabled = !saving,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp))

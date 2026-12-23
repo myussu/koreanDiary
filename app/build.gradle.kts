@@ -20,6 +20,8 @@ android {
         targetSdk = 37
         versionCode = buildNumber
         versionName = "0.1.$buildNumber"
+        // Las pruebas en el emulador (src/androidTest): solo existen para la versión de prueba. Ver docs/PRUEBAS.md.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Kiwi (analizador de oraciones): la versión de su librería y del modelo que se baja.
         buildConfigField("String", "KIWI_VERSION", "\"${libs.versions.kiwi.get()}\"")
         // Solo el celular (ARM64) y el emulador (x86_64): Kiwi no trae las de 32 bits, y las de
@@ -107,4 +109,7 @@ dependencies {
     testImplementation(libs.junit)
     // org.json real para los tests de JVM (el de android.jar es un stub que lanza excepciones).
     testImplementation(libs.json)
+
+    androidTestImplementation(composeBom)
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }

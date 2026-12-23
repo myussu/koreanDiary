@@ -353,3 +353,23 @@ La implementación está en `Fsrs.kt`, `SuggestionEngine.kt`, `Repositories.kt`,
   - Emparejamiento y tarjetas: `WorkbookPractice.kt` (`matchReviews`), `WorkbookCards.kt` (`WordEdit`), `Prompts.kt`.
   - Almacén y UI Android: `WorkbookStore.kt`, `WorkbookViewModel.kt`, `WorkbookScreens.kt`, `WorkbookAnki.kt`, `WorkbookLookupUi.kt`.
   - Pruebas de regresión: `WorkbookAuditFixesTest.kt` y `WorkbookStoreTest.kt`.
+
+---
+
+## D-20 · Qué cuenta en el repaso, de dónde sale el tipo de una palabra y qué no se pierde al salir
+- **Fecha:** 2026-12-22
+- **Contexto:** Una revisión del código encontró nueve errores que Jorge aprobó arreglar, con pruebas en el emulador y en la PC, sin publicar y **sin tocar su base de estudio**. Unos calificaban mal el repaso (la IA nombra dos veces el mismo ítem, un chat externo registrado dos veces, el reemplazo olvidado tras un pegado fallido). Otros guardaban datos equivocados (adverbios de Anki como verbos, palabras a mano como sustantivos, oraciones ajenas en palabras de una sílaba). Otros perdían trabajo (salir del workbook con la IA leyendo, girar el celular, tocar fuera de un cuadro).
+- **Decisión:**
+  - **Un ítem, una calificación por revisión:** `registerUsage` junta todo lo que la IA dijo de cada ítem antes de calificar: un fallo en cualquiera de sus usos es fallo; si no, con ayuda es «difícil». Antes valía el primero y un error podía contar como acierto. `CorrectionParser.mergeUsed` hace lo mismo al leer la respuesta, y los prompts del workbook piden cada cosa una sola vez.
+  - **Tipo de una palabra:** al agregarla a mano, sale del estándar o del diccionario mientras no elijas otro. De Anki, «adverb» se mira antes que «verb».
+  - **Oraciones de una palabra (amplía D-14):** una palabra del diccionario se busca con sus partículas, conjugada o en el verbo que sale de ella (`DictionaryCloze.mention`), nunca dentro de otra: 일 no está en 내일 ni 물 en 선물. Una de una sílaba, sin diccionario, solo cuenta entera (`NounParticles`).
+  - **Cada chat externo cuenta una vez (amplía D-18):** sus eventos llevan `originPage = "xc:<id>"`; si ya hay alguno, no se vuelve a calificar. La marca `fsrsApplied` de su archivo sola no bastaba: se guarda aparte de la base, y la app podía cerrarse entre una cosa y la otra.
+  - **Revisión con un chat (amplía D-12):** que falta pegar la respuesta, y si reemplaza el repaso anterior, se recuerda hasta que se aplica (`PageViewModel.sharedReview`), aunque salgas de la página o Android cierre la app mientras estás en el chat.
+  - **Lo que el workbook le pide a la IA sigue aunque salgas** (`WorkbookViewModel.launchRequest`, en el alcance de la app), como la revisión del diario.
+  - **Lo escrito no se pierde al girar el celular** en «¿Esto es lo que escribiste?», «Pega la respuesta del chat», «¿Cómo digo?», el repaso rápido e «Importar». Los dos cuadros de la página y «Teclado» (PC) tampoco se cierran con un toque fuera; los de editar tarjetas, palabras y mazos, todavía sí. «Importar» lo guarda en un `ViewModel` y no en el estado de la pantalla, porque una lista larga pasa del tope de Android (~1 MB).
+  - **Lo ya guardado no se corrige solo:** las palabras que entraron con el tipo equivocado siguen igual, porque corregirlas en bloque cambiaría la base de estudio. Una por una, con «Editar».
+- **Cómo cambiarlo en el futuro:**
+  - Calificación y origen: `Repositories.kt` (`registerUsage`, `applyExternalChat`, `addManualWord`), `Parsers.kt` (`mergeUsed`), `AnkiStatus.kt` (`mapPos`).
+  - Oraciones: `DictionaryCloze.kt` (`mention`), `NounParticles.kt`, `WorkbookCards.kt` (`mentions`), `TargetHelp.kt` (`stemIn`).
+  - Pantallas: `PageViewModel.kt`, `PageScreen.kt`, `WorkbookViewModel.kt`, `ImportScreen.kt`, `StudyEditorDialogs.kt`, `ExternalChatScreen.kt`.
+  - Pruebas: `WordInSentenceTest.kt`, `StudyAnkiFeatureTest.kt`, `ExternalChatTest.kt`, `WorkbookAuditFixesTest.kt`; en el emulador, `EmulatorFlowsTest.kt` (cómo correrlas: `docs/PRUEBAS.md`); en la PC, `DesktopAuditFixesTest.kt`.

@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -873,8 +874,8 @@ private fun CardView(
 ) {
     val scheme = MaterialTheme.colorScheme
     val density = LocalDensity.current
-    var typing by remember { mutableStateOf(false) }
-    var typed by remember(card.code, state.index) { mutableStateOf("") }
+    var typing by rememberSaveable { mutableStateOf(false) }
+    var typed by rememberSaveable(card.code, state.index) { mutableStateOf("") }
     var padWidth by remember { mutableFloatStateOf(0f) }
     val padHeightPx = with(density) { 120.dp.toPx() }
     val answering = state.outcome == null

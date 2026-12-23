@@ -2,6 +2,7 @@ package com.jorge.koreandiary.data
 
 import androidx.room3.withWriteTransaction
 import com.jorge.koreandiary.ai.CorrectionDto
+import com.jorge.koreandiary.ai.CorrectionParser
 import com.jorge.koreandiary.ai.CorrectionResponse
 import com.jorge.koreandiary.ai.ImportPayload
 import com.jorge.koreandiary.ai.PromptItem
@@ -186,6 +187,8 @@ data class ExternalStudySummary(
     val askedNewWords: Int = 0,
     val askedNewGrammar: Int = 0,
     val pending: Int = 0,
+    /** Esta conversación ya se había registrado: no se tocó nada. */
+    val alreadyApplied: Boolean = false,
 ) {
     val totalApplied: Int get() = reviewedUsed + askedAgain + askedNewWords + askedNewGrammar + pending
 
@@ -767,7 +770,8 @@ class StudyRepository(
             byRef[ref]?.let { t -> UsedItemDto(itemRef = t.ref, form = t.label, kind = if (t.kind == "gramática") "gramatica" else t.kind, correct = false) }
         }
         val helpedRefs = helped.mapNotNull { ItemRef.parse(it) }.toSet()
-        registerUsage((fromUsed + onlyCorrected).distinctBy { it.itemRef }, helpedRefs, now, pageId = null, recordUnused = false)
+        val once = CorrectionParser.mergeUsed(fromUsed + onlyCorrected) { it.itemRef }
+        registerUsage(once, helpedRefs, now, pageId = null, recordUnused = false)
     }
 
     /**
@@ -889,12 +893,24 @@ class StudyRepository(
      * - [asked]: si ya estaba en Estudio, marca AGAIN (`preguntada`) para volver pronto; si es nuevo y
      *   validado, entra a Estudio sin estado FSRS («sin usar», para que el diario lo sugiera); si no está
      *   en el diccionario ni en el estándar, queda en «Por revisar». Si ya entró por [used], [used] prevalece.
+     *
+     * Cada conversación ([sessionId]) cuenta una sola vez: sus eventos llevan `originPage = "xc:<id>"` y, si ya
+     * hay alguno, no se vuelve a calificar nada. La marca de la sesión (`fsrsApplied`) se guarda aparte, en su
+     * archivo, y si la app se cerraba entre una cosa y la otra la conversación contaba dos veces.
      */
     suspend fun applyExternalChat(
+        sessionId: Long,
         used: List<ExternalUsedItem>,
         asked: List<ExternalAskedItem>,
         now: Long,
     ): ExternalStudySummary = db.withWriteTransaction {
+        val origin = externalChatOrigin(sessionId)
+        if (memory.eventsForOrigin(origin).isNotEmpty()) return@withWriteTransaction ExternalStudySummary(alreadyApplied = true)
+        // Lo consultado que entra como nuevo no se califica, pero deja constancia: así también cuenta una sola
+        // vez una conversación donde solo preguntaste palabras nuevas.
+        suspend fun noteAsked(ref: ItemRef) = memory.insertEvent(
+            ReviewEvent(itemType = ref.type, itemId = ref.id, at = now, kind = EventKind.ASKED, rating = null, pageId = null, originPage = origin)
+        )
         val usedDtos = used.map { u ->
             UsedItemDto(
                 itemRef = u.itemRef,
@@ -918,6 +934,7 @@ class StudyRepository(
             preferDictionaryMeaning = true,
             countedOut = counted,
             pendingFormsOut = pendingForms,
+            originPage = origin,
         )
 
         var askedAgain = 0
@@ -933,7 +950,7 @@ class StudyRepository(
                 if (mine != null) {
                     val ref = ItemRef(ItemType.GRAMMAR, mine.id)
                     if (counted.add(ref)) {
-                        review(ref, Fsrs.Rating.AGAIN, EventKind.ASKED, now, pageId = null)
+                        review(ref, Fsrs.Rating.AGAIN, EventKind.ASKED, now, pageId = null, originPage = origin)
                         askedAgain++
                     }
                     continue
@@ -945,7 +962,7 @@ class StudyRepository(
                 if (existing != null) {
                     val ref = ItemRef(ItemType.GRAMMAR, existing.id)
                     if (counted.add(ref)) {
-                        review(ref, Fsrs.Rating.AGAIN, EventKind.ASKED, now, pageId = null)
+                        review(ref, Fsrs.Rating.AGAIN, EventKind.ASKED, now, pageId = null, originPage = origin)
                         askedAgain++
                     }
                     continue
@@ -962,13 +979,14 @@ class StudyRepository(
                 val id = study.insertGrammar(point)
                 myGrammar += point.copy(id = id)
                 counted.add(ItemRef(ItemType.GRAMMAR, id))
+                noteAsked(ItemRef(ItemType.GRAMMAR, id))
                 askedNewGrammar++
             } else {
                 val mine = study.findWord(form)
                 if (mine != null) {
                     val ref = ItemRef(ItemType.WORD, mine.id)
                     if (counted.add(ref)) {
-                        review(ref, Fsrs.Rating.AGAIN, EventKind.ASKED, now, pageId = null)
+                        review(ref, Fsrs.Rating.AGAIN, EventKind.ASKED, now, pageId = null, originPage = origin)
                         askedAgain++
                     }
                     continue
@@ -990,6 +1008,7 @@ class StudyRepository(
                         )
                     )
                     counted.add(ItemRef(ItemType.WORD, id))
+                    noteAsked(ItemRef(ItemType.WORD, id))
                     askedNewWords++
                 } else if (form.any { it in '가'..'힣' } && study.findPendingWord(form) == null) {
                     study.insertPendingWord(
@@ -1206,12 +1225,17 @@ class StudyRepository(
             list.filter { !LexicalIntegrity.isKnownWord(it.baseForm, dictionary, catalog) }.map { it.id }.toSet()
         }
 
-    /** Agrega una palabra manualmente desde Estudio (autocompleta nivel/significado si faltan). */
-    suspend fun addManualWord(baseForm: String, type: String, meaning: String?, level: String?): WordSaveResult {
+    /**
+     * Agrega una palabra manualmente desde Estudio (autocompleta tipo, nivel y significado si faltan).
+     * [type] en null: no elegiste ninguno; vale el del estándar o el del diccionario, como en la ficha que
+     * ofrece el diálogo, y si nadie la conoce queda como sustantivo, que es lo que se ve marcado.
+     */
+    suspend fun addManualWord(baseForm: String, type: String?, meaning: String?, level: String?): WordSaveResult {
         val base = baseForm.trim()
         if (base.isEmpty() || base.any { it.isWhitespace() } || !base.any { it in '가'..'힣' }) return WordSaveResult.Invalid
         val std = standardWord(base)
-        val resolvedType = type.trim().lowercase().takeIf { it in WORD_KINDS || it == "otro" } ?: std?.type ?: "otro"
+        val resolvedType = if (type == null) std?.type ?: dictionaryWord(base)?.wordType ?: "sustantivo"
+        else type.trim().lowercase().takeIf { it in WORD_KINDS || it == "otro" } ?: std?.type ?: "otro"
         val resolvedMeaning = meaning?.trim()?.takeIf { it.isNotEmpty() } ?: dictionaryMeaning(base)
         val resolvedLevel = level?.trim()?.takeIf { it.isNotEmpty() && it != "desconocido" }
             ?: std?.let { "${it.level}급" } ?: "desconocido"
@@ -1541,12 +1565,14 @@ class StudyRepository(
         pendingFormsOut: MutableSet<Pair<String, Boolean>>? = null,
         originPage: String? = null,
     ): UsageSummary {
-        var reviewed = 0
         var newWords = 0
         var newGrammar = 0
         var pending = 0
         val myGrammar = study.allGrammar().toMutableList()
-        val counted = mutableSetOf<ItemRef>()
+        // La IA a veces nombra lo mismo dos veces, una bien y otra mal. Primero se junta todo y después se
+        // califica cada ítem una sola vez: si falló en una, es un fallo; si en una tuvo ayuda, «difícil».
+        // Antes valía la primera, y un error podía contar como acierto.
+        val uses = linkedMapOf<ItemRef, ItemUse>()
         for ((index, u) in used.withIndex()) {
             val resolved = resolve(
                 u, suggested, myGrammar, pageId, now,
@@ -1558,36 +1584,46 @@ class StudyRepository(
                 },
             ) ?: continue
             linkCandidates?.add(CorrectionLinkCandidate(resolved.ref, resolved.form, resolved.variants, u.correct))
-            if (resolved.ref in alreadyCounted || !counted.add(resolved.ref)) continue
-            countedOut?.add(resolved.ref)
+            if (resolved.ref in alreadyCounted) continue
             // Sin id de la IA (p. ej. en el workbook) se compara el ítem encontrado con lo que viste.
             val wasSuggested = resolved.wasSuggested || resolved.ref in suggested || index in helpedIndices
+            val before = uses[resolved.ref]
+            uses[resolved.ref] = ItemUse(
+                isNew = before?.isNew ?: resolved.isNew,
+                correct = u.correct && before?.correct != false,
+                helped = wasSuggested || before?.helped == true,
+            )
+        }
+        for ((ref, use) in uses) {
             val rating = when {
-                !u.correct -> Fsrs.Rating.AGAIN
+                !use.correct -> Fsrs.Rating.AGAIN
                 // Usarlo tras verlo sugerido o con ayuda es reconocimiento, no recuerdo libre: cuenta como "Hard".
-                wasSuggested -> Fsrs.Rating.HARD
+                use.helped -> Fsrs.Rating.HARD
                 else -> Fsrs.Rating.GOOD
             }
             val kind = when {
-                resolved.isNew -> EventKind.DISCOVERED
-                !u.correct -> EventKind.INCORRECT
-                wasSuggested -> EventKind.CORRECT_SUGGESTED
+                use.isNew -> EventKind.DISCOVERED
+                !use.correct -> EventKind.INCORRECT
+                use.helped -> EventKind.CORRECT_SUGGESTED
                 else -> EventKind.CORRECT_SPONTANEOUS
             }
-            review(resolved.ref, rating, kind, now, pageId, originPage)
-            reviewed++
-            if (resolved.isNew) {
-                if (resolved.ref.type == ItemType.WORD) newWords++ else newGrammar++
+            review(ref, rating, kind, now, pageId, originPage)
+            if (use.isNew) {
+                if (ref.type == ItemType.WORD) newWords++ else newGrammar++
             }
         }
+        countedOut?.addAll(uses.keys)
         // Sugerido y no usado: se registra sin calificación. No es un fallo.
         if (recordUnused) {
-            (suggested.filterNot { it.isStandard }.toSet() - counted).forEach { ref ->
+            (suggested.filterNot { it.isStandard }.toSet() - uses.keys).forEach { ref ->
                 memory.insertEvent(ReviewEvent(itemType = ref.type, itemId = ref.id, at = now, kind = EventKind.SUGGESTED_UNUSED, rating = null, pageId = pageId))
             }
         }
-        return UsageSummary(reviewed, newWords, newGrammar, pending)
+        return UsageSummary(uses.size, newWords, newGrammar, pending)
     }
+
+    /** Cómo te fue con un ítem en toda la revisión, aunque la IA lo haya nombrado varias veces. */
+    private data class ItemUse(val isNew: Boolean, val correct: Boolean, val helped: Boolean)
 
     /**
      * Palabras impresas en una página del workbook: se agregan a la base como "vistas" (con su nivel del
@@ -1848,6 +1884,9 @@ class StudyRepository(
 
         /** Identificador `originPage` en `review_events` para una sesión del workbook (sincronizable vía Drive). */
         fun workbookOrigin(sessionId: Long): String = "wb:$sessionId"
+
+        /** Lo mismo para una conversación externa: con esto cuenta una sola vez. */
+        fun externalChatOrigin(sessionId: Long): String = "xc:$sessionId"
 
         /** Dos semanas: lo que la revisión mira para avisar que un error se repite. */
         const val RECENT_ERRORS_MS = 14L * 24 * 60 * 60 * 1000

@@ -47,6 +47,17 @@ class CorrectionParserTest {
         assertEquals("sustantivo", r.used[1].kind)
     }
 
+    /** Lo mismo dos veces, bien y mal: queda una vez y como fallo (antes ganaba la primera). */
+    @Test
+    fun aRepeatedItemKeepsTheFailure() {
+        val r = CorrectionParser.parse(
+            """{"usados": [{"f": "친구", "t": "n", "ok": true, "id": "w1"}, {"f": "가다", "t": "v", "ok": true, "id": null},
+                {"f": "친구", "t": "n", "ok": false, "id": "w1", "s": "amigo"}, {"f": "가다", "t": "v", "ok": true, "id": null}]}"""
+        )
+        assertEquals(listOf("친구" to false, "가다" to true), r.used.map { it.form to it.correct })
+        assertEquals("amigo", r.used.first().meaning)
+    }
+
     @Test
     fun hyphenWithoutTypeIsGrammar() {
         val r = CorrectionParser.parse("""{"usados": [{"f": "-기 때문에"}]}""")

@@ -4,6 +4,7 @@ import com.jorge.koreandiary.conversation.TargetHelp
 import com.jorge.koreandiary.review.Cloze
 import com.jorge.koreandiary.review.ClozeKind
 import com.jorge.koreandiary.scene.SceneDictionary
+import kotlinx.coroutines.CompletableDeferred
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -24,7 +25,15 @@ import org.json.JSONObject
  */
 class FixedProvider : CorrectionProvider {
     override val id: String = "prueba"
-    override suspend fun complete(request: CorrectionRequest): String = FixedResponses.answer(request.prompt)
+    override suspend fun complete(request: CorrectionRequest): String {
+        gate?.await()
+        return FixedResponses.answer(request.prompt)
+    }
+
+    companion object {
+        /** Solo las pruebas la cierran: la respuesta espera a que se abra, para salir de la pantalla a mitad de un pedido. */
+        @Volatile var gate: CompletableDeferred<Unit>? = null
+    }
 }
 
 object FixedResponses {

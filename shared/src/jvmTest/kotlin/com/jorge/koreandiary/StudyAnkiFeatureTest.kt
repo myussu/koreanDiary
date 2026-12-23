@@ -184,6 +184,52 @@ class StudyAnkiFeatureTest {
         assertEquals(AnkiStage.MATURE, AnkiDecks.stageFor(cardType = 2, intervalDays = 21))
     }
 
+    /** Sin elegir tipo decide el estándar o el diccionario: antes un verbo quedaba como sustantivo. */
+    @Test
+    fun aWordAddedByHandTakesItsTypeFromTheDictionary() = runBlocking {
+        val db = memoryDb()
+        try {
+            val study = StudyRepository(db, testCatalog(), KiwiFixtures.dictionary)
+            suspend fun add(form: String, type: String?) = (study.addManualWord(form, type, null, null) as WordSaveResult.Saved).word.type
+            assertEquals("adjetivo", add("부지런하다", null))
+            assertEquals("verbo", add("먹다", null))
+            assertEquals("adverbio", add("빨리", null))
+            assertEquals("sustantivo", add("친구", null))
+            // Un nombre propio que nadie conoce: lo que el diálogo muestra marcado.
+            assertEquals("sustantivo", add("헬레틱", null))
+            // Lo que eliges a mano manda, y es lo mismo que ofrece la ficha del diálogo.
+            assertEquals("otro", add("마시다", "otro"))
+            listOf("부지런하다" to "adjetivo", "먹다" to "verbo", "빨리" to "adverbio").forEach { (form, type) ->
+                assertEquals(type, study.lookupWordDraft(form)!!.type)
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    /** «adverb» lleva «verb» dentro: los adverbios de Anki entraban a Estudio como verbos. */
+    @Test
+    fun ankiAdverbsAreNotVerbs() = runBlocking {
+        val expected = mapOf(
+            "adverb" to "adverbio", "Adverb" to "adverbio", "adverbio" to "adverbio", "부사" to "adverbio",
+            "verb" to "verbo", "verbo" to "verbo", "동사" to "verbo",
+            "adjective" to "adjetivo", "adjetivo" to "adjetivo", "형용사" to "adjetivo",
+            "noun" to "sustantivo", "bound noun" to "sustantivo", "pronoun" to "sustantivo", "numeral" to "sustantivo", "명사" to "sustantivo",
+            "determiner" to "otro", "interjection" to "otro", "" to "otro",
+        )
+        expected.forEach { (pos, type) -> assertEquals("«$pos»", type, AnkiDecks.mapPos(pos)) }
+        assertEquals("otro", AnkiDecks.mapPos(null))
+
+        val db = memoryDb()
+        try {
+            val study = StudyRepository(db, testCatalog())
+            study.importFromAnki(listOf(AnkiImportWord("빨리", AnkiDecks.mapPos("adverb"), "rápido", "1급", "Coreano::4A::Words", AnkiStage.NEW)))
+            assertEquals("adverbio", db.studyDao().findWord("빨리")!!.type)
+        } finally {
+            db.close()
+        }
+    }
+
     @Test
     fun ankiSnapshotEncodesAsJsonArrayAndMergesKeepingHighestStage() {
         val snap = AnkiSnapshot(

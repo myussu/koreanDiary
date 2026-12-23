@@ -16,12 +16,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.ai.GrammarTxtParser
 import com.jorge.koreandiary.ai.ImportParser
@@ -35,37 +37,46 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
+ * Lo que vas pegando en «Importar» y su vista previa. En un ViewModel para que girar el celular no lo borre;
+ * no en el estado guardado de la pantalla porque una lista larga pasa del tope de Android (~1 MB) y la app se
+ * cerraría al salir de ella.
+ */
+class ImportDraft(level: String) : ViewModel() {
+    var level by mutableStateOf(level)
+    var pasted by mutableStateOf("")
+    var pastedTxt by mutableStateOf("")
+    var preview by mutableStateOf<ImportPayload?>(null)
+    var message by mutableStateOf<String?>(null)
+    var saving by mutableStateOf(false)
+}
+
+/**
  * Importar tu lista: gramática en TXT (sin IA) o cualquier lista con un chat. Se compila en el celular
  * y en la PC; elegir el archivo y copiar al portapapeles los pone cada versión
  * ([rememberTextFilePicker], [rememberCopyText]).
  */
 @Composable
 fun ImportScreen(container: AppContainer, onBack: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var level by remember { mutableStateOf(container.settings.state.value.level) }
-    var pasted by remember { mutableStateOf("") }
-    var pastedTxt by remember { mutableStateOf("") }
-    var preview by remember { mutableStateOf<ImportPayload?>(null) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
+    val draft = viewModel { ImportDraft(container.settings.state.value.level) }
+    val scope = draft.viewModelScope
     val copy = rememberCopyText()
 
     val pickFile = rememberTextFilePicker { read ->
-        if (saving) return@rememberTextFilePicker
+        if (draft.saving) return@rememberTextFilePicker
         read.fold(
             onSuccess = { text ->
-                val chosenLevel = level.trim().ifEmpty { "3A" }
+                val chosenLevel = draft.level.trim().ifEmpty { "3A" }
                 scope.launch {
                     try {
-                        preview = withContext(Dispatchers.Default) { GrammarTxtParser.parse(text, chosenLevel) }
-                        message = null
+                        draft.preview = withContext(Dispatchers.Default) { GrammarTxtParser.parse(text, chosenLevel) }
+                        draft.message = null
                     } catch (e: ParseException) {
-                        message = e.message
+                        draft.message = e.message
                     }
                 }
             },
             // Un archivo de Drive sin conexión, uno que ya no está: antes esto cerraba la app.
-            onFailure = { message = it.message ?: "No se pudo leer el archivo." },
+            onFailure = { draft.message = it.message ?: "No se pudo leer el archivo." },
         )
     }
 
@@ -85,27 +96,27 @@ fun ImportScreen(container: AppContainer, onBack: () -> Unit) {
                     "Lee el formato “Unit N: patrón | patrón” (con o sin viñeta o negritas) sin usar IA. El apéndice se guarda como nivel “base”.",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                OutlinedTextField(value = level, onValueChange = { level = it }, label = { Text("Nivel de las unidades (p. ej. 3A)") }, singleLine = true)
-                AppButton(onClick = pickFile, enabled = !saving) { Text("Elegir archivo TXT") }
+                OutlinedTextField(value = draft.level, onValueChange = { draft.level = it }, label = { Text("Nivel de las unidades (p. ej. 3A)") }, singleLine = true)
+                AppButton(onClick = pickFile, enabled = !draft.saving) { Text("Elegir archivo TXT") }
                 Text("…o pega el contenido aquí:", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(
-                    value = pastedTxt,
-                    onValueChange = { pastedTxt = it },
+                    value = draft.pastedTxt,
+                    onValueChange = { draft.pastedTxt = it },
                     label = { Text("Texto de la lista de gramática") },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 240.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 240.dp).testTag("importar_txt"),
                 )
                 AppOutlinedButton(onClick = {
-                    val snapshot = pastedTxt
-                    val chosenLevel = level.trim().ifEmpty { "3A" }
+                    val snapshot = draft.pastedTxt
+                    val chosenLevel = draft.level.trim().ifEmpty { "3A" }
                     scope.launch {
                         try {
-                            preview = withContext(Dispatchers.Default) { GrammarTxtParser.parse(snapshot, chosenLevel) }
-                            message = null
+                            draft.preview = withContext(Dispatchers.Default) { GrammarTxtParser.parse(snapshot, chosenLevel) }
+                            draft.message = null
                         } catch (e: ParseException) {
-                            message = e.message
+                            draft.message = e.message
                         }
                     }
-                }, enabled = !saving && pastedTxt.isNotBlank()) { Text("Leer texto pegado") }
+                }, enabled = !draft.saving && draft.pastedTxt.isNotBlank()) { Text("Leer texto pegado") }
             }
         }
 
@@ -117,32 +128,32 @@ fun ImportScreen(container: AppContainer, onBack: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                 )
                 AppOutlinedButton(onClick = {
-                    message = if (copy(Prompts.importList("(pega tu lista aquí)"))) "Prompt copiado. Reemplaza “(pega tu lista aquí)” con tu lista."
+                    draft.message = if (copy(Prompts.importList("(pega tu lista aquí)"))) "Prompt copiado. Reemplaza “(pega tu lista aquí)” con tu lista."
                     else "No se pudo copiar: el portapapeles está ocupado. Prueba otra vez."
                 }) { Text("Copiar prompt de importación") }
                 OutlinedTextField(
-                    value = pasted,
-                    onValueChange = { pasted = it },
+                    value = draft.pasted,
+                    onValueChange = { draft.pasted = it },
                     label = { Text("Respuesta JSON del chat") },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 240.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 240.dp).testTag("importar_json"),
                 )
                 AppButton(onClick = {
-                    val snapshot = pasted
+                    val snapshot = draft.pasted
                     scope.launch {
                         try {
-                            preview = withContext(Dispatchers.Default) { ImportParser.parse(snapshot) }
-                            message = null
+                            draft.preview = withContext(Dispatchers.Default) { ImportParser.parse(snapshot) }
+                            draft.message = null
                         } catch (e: ParseException) {
-                            message = e.message
+                            draft.message = e.message
                         }
                     }
-                }, enabled = !saving && pasted.isNotBlank()) { Text("Leer respuesta") }
+                }, enabled = !draft.saving && draft.pasted.isNotBlank()) { Text("Leer respuesta") }
             }
         }
 
-        message?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
+        draft.message?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
 
-        preview?.let { payload ->
+        draft.preview?.let { payload ->
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Vista previa", style = MaterialTheme.typography.titleMedium)
@@ -150,26 +161,26 @@ fun ImportScreen(container: AppContainer, onBack: () -> Unit) {
                     (payload.words.take(5).map { "${it.baseForm} (${it.type})" } + payload.grammar.take(5).map { it.pattern })
                         .forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
                     AppButton(onClick = {
-                        saving = true
+                        draft.saving = true
                         scope.launch {
                             try {
                                 // En el alcance de la app: si sales de la pantalla antes de que termine, la
                                 // lista igual se guarda (antes se cancelaba sin aviso y no entraba nada).
                                 val r = container.appScope.async { container.study.import(payload) }.await()
-                                message = "Guardado: ${r.wordsAdded} palabras y ${r.grammarAdded} puntos de gramática. ${r.duplicates} repetidos omitidos." +
+                                draft.message = "Guardado: ${r.wordsAdded} palabras y ${r.grammarAdded} puntos de gramática. ${r.duplicates} repetidos omitidos." +
                                     (if (r.pending > 0) " ${r.pending} no están en el diccionario: quedaron en «Por revisar»." else "")
-                                preview = null
-                                pasted = ""
-                                pastedTxt = ""
+                                draft.preview = null
+                                draft.pasted = ""
+                                draft.pastedTxt = ""
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                message = "No se pudo guardar: ${e.message ?: e.javaClass.simpleName}"
+                                draft.message = "No se pudo guardar: ${e.message ?: e.javaClass.simpleName}"
                             } finally {
-                                saving = false
+                                draft.saving = false
                             }
                         }
-                    }, enabled = !saving) { Text(if (saving) "Guardando…" else "Guardar") }
+                    }, enabled = !draft.saving) { Text(if (draft.saving) "Guardando…" else "Guardar") }
                 }
             }
         }

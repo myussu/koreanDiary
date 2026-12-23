@@ -160,7 +160,7 @@ object CorrectionParser {
             if (n in corrected || sameSentence(original, suggestion)) return@mapObjects null
             NaturalDto(n, original, suggestion, o.str("explicacion") ?: "")
         }.distinctBy { it.sentence }.take(3)
-        val allUsed = (used + legacyNew).distinctBy { it.itemRef ?: "${it.kind}:${it.form}" }
+        val allUsed = mergeUsed(used + legacyNew)
         if (sentences.isEmpty() && corrections.isEmpty() && allUsed.isEmpty()) {
             throw ParseException("La respuesta no tiene oraciones, correcciones ni ítems usados.")
         }
@@ -186,6 +186,19 @@ object CorrectionParser {
             else -> o.str("resultado")?.lowercase() != "incorrecto"
         }
         UsedItemDto(ref, form, normalizeKind(o.str("t") ?: o.str("tipo"), form), ok, o.str("significado") ?: o.str("s"))
+    }
+
+    /**
+     * Cada cosa una sola vez. Si la IA la repite, una bien y otra mal, vale el fallo: antes ganaba la
+     * primera y un error podía contar como acierto en el repaso. [key]: qué cuenta como repetido. Lo que
+     * viene escrito de otra forma o con el id solo en una de las dos se junta al calificar, cuando ya se
+     * sabe qué ítem es (`StudyRepository.registerUsage`).
+     */
+    internal fun mergeUsed(
+        items: List<UsedItemDto>,
+        key: (UsedItemDto) -> Any? = { Triple(it.itemRef, it.kind, it.form) },
+    ): List<UsedItemDto> = items.groupBy(key).values.map { same ->
+        same.first().copy(correct = same.all { it.correct }, meaning = same.firstNotNullOfOrNull { it.meaning })
     }
 
     private val ITEM_REF = Regex("^(w|g|sv|sg)\\d+$")

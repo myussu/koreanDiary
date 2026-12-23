@@ -88,6 +88,25 @@ class ConversationReviewCountsTest {
         assertFalse(Prompts.contextSuggestions("3A", 3, "x", candidates, scene = false).contains("★"))
     }
 
+    /** La IA nombra dos veces el mismo objetivo, bien y mal: cuenta una vez y como fallo. */
+    @Test
+    fun aTargetNamedTwiceKeepsTheFailure() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder<AppDatabase>().setDriver(BundledSQLiteDriver()).build()
+        try {
+            val study = StudyRepository(db, StandardCatalog { emptyList() })
+            val w1 = db.studyDao().insertWord(Word(baseForm = "도서관", type = "sustantivo", source = "import"))
+            val summary = study.applyConversation(
+                targets = listOf(PromptItem("w$w1", "도서관", "sustantivo")),
+                used = listOf(UsedItemDto("w$w1", "도서관", "sustantivo", correct = true), UsedItemDto("w$w1", "도서관", "sustantivo", correct = false)),
+                corrected = emptySet(), helped = emptySet(), now = 1_000_000L,
+            )
+            assertEquals(1, summary.reviewed)
+            assertEquals(1, db.syncDao().events().single().rating)
+        } finally {
+            db.close()
+        }
+    }
+
     @Test
     fun theConversationCountsOnlyItsTargets() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder<AppDatabase>().setDriver(BundledSQLiteDriver()).build()

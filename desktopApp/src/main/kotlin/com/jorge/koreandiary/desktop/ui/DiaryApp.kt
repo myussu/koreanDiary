@@ -264,7 +264,13 @@ fun DiaryApp(
                             StudyColumn { QuickReviewScreen(c) { screen = Screen.STUDY } }
                         }
                     }
-                    Screen.IMPORT -> StudyColumn { ImportScreen(c) { screen = Screen.STUDY } }
+                    Screen.IMPORT -> key(c) {
+                        val owner = remember { object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() } }
+                        DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
+                        CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                            StudyColumn { ImportScreen(c) { screen = Screen.STUDY } }
+                        }
+                    }
                     Screen.EXTERNAL_CHAT -> ExternalChatScreen(c) { screen = Screen.HOME }
                     Screen.PAGE -> key(c, pageId) {
                         val owner = remember { object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() } }

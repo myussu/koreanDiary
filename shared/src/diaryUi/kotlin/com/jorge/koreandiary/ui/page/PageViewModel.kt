@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -682,7 +683,6 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         rereadJob?.cancel()
         recognizedForReview = null
         pendingReviewedLineCount = null
-        pendingReplaceReview = false
         setPhase(Phase.Writing)
     }
 
@@ -693,7 +693,25 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
      */
     private var recognizedForReview: String? = null
     private var pendingReviewedLineCount: Int? = null
-    @Volatile private var pendingReplaceReview: Boolean = false
+
+    /**
+     * La página se compartió con un chat y falta pegar su respuesta (null: no hay nada por pegar). El valor
+     * dice si esa revisión reemplaza el repaso anterior: se elige al compartir y vale hasta que la respuesta
+     * se aplique, aunque un pegado falle o cierres el diálogo para volver al chat.
+     */
+    val sharedReview: StateFlow<Boolean?> = sharedReviews.map { it[pageId] }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, sharedReviews.value[pageId])
+    private var sharedReviewRestored = false
+
+    /**
+     * Lo que Android le guardó a la pantalla, por si cerró la app mientras estabas en el chat. Solo vale la
+     * primera vez: al girar el celular manda lo que este ViewModel ya sabe.
+     */
+    fun restoreSharedReview(replaces: Boolean?) {
+        if (sharedReviewRestored) return
+        sharedReviewRestored = true
+        if (replaces != null) sharedReviews.update { if (pageId in it) it else it + (pageId to replaces) }
+    }
 
     // ---------- Significado y ejemplos de las sugerencias ----------
 
@@ -1194,7 +1212,6 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         setPhase(Phase.Busy("Preparando la revisión…"))
         val reviewedLines = pendingReviewedLineCount
         pendingReviewedLineCount = null
-        pendingReplaceReview = replaceReview
         viewModelScope.launch {
             val page = persist {
                 it.copy(
@@ -1267,6 +1284,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
                     settings.profile, settings.level, settings.standardLevel, items, text, hasImage = _state.value.strokes.isNotEmpty(),
                     scene = isScene, ideas = ideas, customScene = custom, recentErrors = recent,
                 )
+                sharedReviews.update { it + (pageId to replaceReview) }
                 _shareIntents.send(PageShare(prompt, _state.value.strokes, width.toInt(), height.toInt(), lineHeight))
                 setPhase(Phase.AwaitingPaste, "Pega aquí la respuesta que te dé el chat.")
             }
@@ -1277,12 +1295,10 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
 
     fun submitPasted(raw: String) {
         if (_state.value.phase is Phase.Busy) return
-        val replace = pendingReplaceReview
-        pendingReplaceReview = false
         setPhase(Phase.Busy("Aplicando la respuesta…"))
         viewModelScope.launch {
             try {
-                val applied = applyResponse(raw, replace)
+                val applied = applyResponse(raw, replaceReview = sharedReviews.value[pageId] == true)
                 if (applied == null && _state.value.phase is Phase.Busy) setPhase(Phase.Writing)
             } catch (e: ParseException) {
                 setPhase(Phase.AwaitingPaste, "No se pudo leer la respuesta: ${e.message}")
@@ -1302,6 +1318,8 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         // Una sola transacción: correcciones, FSRS y el estado "revisada" quedan todos o ninguno.
         // Con Kiwi, lo de tu lista que usaste bien y la IA no nombró también cuenta para el repaso.
         val summary = c.study.applyCorrection(page, response, System.currentTimeMillis(), analyzer = c.kiwi.analyzer(), replaceReview = replaceReview)
+        // Recién aplicada deja de esperarse la respuesta del chat: si antes algo falló, se puede pegar de nuevo.
+        sharedReviews.update { it - pageId }
         if (deleted) return null
         // Si esta instancia ya se cerró (el usuario salió o reabrió otra), actualizamos solo estado/escena
         // sobre la fila viva de la base sin tocar `page_ink`, `reviewedLineCount` ni `confirmedText`.
@@ -1464,6 +1482,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         val page = _state.value.page ?: return
         deleted = true
         saveJob?.cancel()
+        sharedReviews.update { it - pageId }
         viewModelScope.launch {
             c.diary.deletePage(page.id)
             c.sceneImages.delete(page.id)
@@ -1622,6 +1641,8 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
         private val reviewing = MutableStateFlow<Set<Long>>(emptySet())
         /** Resultado real (éxito o error) de la última revisión en segundo plano por página. */
         private val reviewOutcomes = ConcurrentHashMap<Long, ReviewOutcome>()
+        /** Páginas compartidas con un chat cuya respuesta falta pegar; quedan aunque salgas de la página. */
+        private val sharedReviews = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
         /** Guardados/borrados finales de `onCleared()` en curso por `pageId`, para que reabrir espere. */
         private val closingJobs = ConcurrentHashMap<Long, Job>()
 

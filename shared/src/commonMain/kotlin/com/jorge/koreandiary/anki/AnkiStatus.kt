@@ -193,9 +193,11 @@ object AnkiDecks {
     fun mapPos(pos: String?): String {
         val p = pos?.trim()?.lowercase().orEmpty()
         return when {
-            p.contains("verb") || p.startsWith("verbo") || p.startsWith("동사") -> "verbo"
-            p.contains("adj") || p.startsWith("adjetivo") || p.startsWith("형용사") -> "adjetivo"
-            p.contains("adv") || p.startsWith("adverbio") || p.startsWith("부사") -> "adverbio"
+            // El adverbio va antes que el verbo: «adverb» y «adverbio» llevan «verb» dentro, y todos los
+            // adverbios de Anki entraban a Estudio como verbos.
+            p.contains("adv") || p.startsWith("부사") -> "adverbio"
+            p.contains("verb") || p.startsWith("동사") -> "verbo"
+            p.contains("adj") || p.startsWith("형용사") -> "adjetivo"
             p.contains("noun") || p.contains("pronoun") || p.contains("numeral") ||
                 p.startsWith("sustantivo") || p.startsWith("명사") || p.startsWith("대명사") -> "sustantivo"
             else -> "otro"

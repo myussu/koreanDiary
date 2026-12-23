@@ -229,7 +229,7 @@ class ExternalChatTest {
             assertEquals(ExternalStudyAction.SKIP, preview.askedActions["gramatica_invalida" to true])
 
             // 2. Aplicar a Estudio
-            val summary = repo.applyExternalChat(used, asked, now)
+            val summary = repo.applyExternalChat(sessionId = 1L, used = used, asked = asked, now = now)
             assertEquals(4, summary.reviewedUsed) // 약속, 회의, 줄이다, -느라고
             assertEquals(1, summary.newUsedWords) // 줄이다
             assertEquals(1, summary.newUsedGrammar) // -느라고
@@ -284,6 +284,57 @@ class ExternalChatTest {
             assertTrue(hintsWithSelf.first { it.pattern == "-느라고" }.alreadyMine)
             val hintsExcludingSelf = repo.suggestGrammarDrafts("느라고", excludeId = newGrammar.id)
             assertFalse(hintsExcludingSelf.first { it.pattern == "-느라고" }.alreadyMine)
+        } finally {
+            db.close()
+        }
+    }
+
+    /**
+     * La marca «ya registrada» se guarda aparte de la base: si la app se cerraba justo entre las dos cosas (o
+     * salías de la pantalla), el botón volvía a aparecer y la conversación contaba dos veces en el repaso.
+     */
+    @Test
+    fun theSameConversationNeverCountsTwice() = runBlocking {
+        val db = memoryDb()
+        try {
+            val repo = StudyRepository(db, testCatalog(), KiwiFixtures.dictionary)
+            val dao = db.studyDao()
+            val known = dao.insertWord(Word(baseForm = "약속", type = "sustantivo", source = ItemSource.IMPORT))
+            dao.insertWord(Word(baseForm = "밀리다", type = "verbo", source = ItemSource.IMPORT))
+            val used = listOf(ExternalUsedItem("약속", "sustantivo", correct = true, helped = false))
+            val asked = listOf(ExternalAskedItem("밀리다", "verbo"), ExternalAskedItem("미루다", "verbo"))
+
+            assertFalse(repo.applyExternalChat(sessionId = 7L, used = used, asked = asked, now = 1_000L).alreadyApplied)
+            val events = db.syncDao().events()
+            val memory = db.memoryDao().get(ItemType.WORD, known)
+            assertEquals(setOf(StudyRepository.externalChatOrigin(7L)), events.map { it.originPage }.toSet())
+
+            val again = repo.applyExternalChat(sessionId = 7L, used = used, asked = asked, now = 9_000L)
+            assertTrue(again.alreadyApplied)
+            assertEquals(0, again.totalApplied)
+            assertEquals(events, db.syncDao().events())
+            assertEquals(memory, db.memoryDao().get(ItemType.WORD, known))
+
+            // Otra conversación con la misma palabra sí cuenta.
+            assertEquals(1, repo.applyExternalChat(sessionId = 8L, used = used, asked = emptyList(), now = 9_000L).reviewedUsed)
+            assertEquals(2, db.memoryDao().ratedEventsForItem(ItemType.WORD, known).size)
+        } finally {
+            db.close()
+        }
+    }
+
+    /** Solo palabras nuevas consultadas: no se califican, y la segunda vez tampoco pasan por olvidadas. */
+    @Test
+    fun aConversationWithOnlyNewQuestionsAlsoCountsOnce() = runBlocking {
+        val db = memoryDb()
+        try {
+            val repo = StudyRepository(db, testCatalog(), KiwiFixtures.dictionary)
+            val asked = listOf(ExternalAskedItem("미루다", "verbo"))
+            assertEquals(1, repo.applyExternalChat(sessionId = 7L, used = emptyList(), asked = asked, now = 1_000L).askedNewWords)
+            val word = db.studyDao().findWord("미루다")!!
+            assertTrue(repo.applyExternalChat(sessionId = 7L, used = emptyList(), asked = asked, now = 9_000L).alreadyApplied)
+            assertNull("Sigue «sin usar»", db.memoryDao().get(ItemType.WORD, word.id))
+            assertTrue(db.memoryDao().ratedEventsForItem(ItemType.WORD, word.id).isEmpty())
         } finally {
             db.close()
         }

@@ -49,6 +49,7 @@ import com.jorge.koreandiary.workbook.WorkbookPractice
 import com.jorge.koreandiary.workbook.WorkbookSession
 import com.jorge.koreandiary.workbook.WorkbookStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -61,6 +62,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.YearMonth
+import java.util.concurrent.ConcurrentHashMap
 
 /** Paso del workbook: pistas de la página, revisión del paso 2 o revisión directa de una página ya resuelta. */
 enum class WorkbookStage { HINTS, REVIEW, DIRECT }
@@ -196,55 +198,65 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         val default = settings.defaultProvider.takeIf { c.isConfigured(it) }
             ?: providerOptions.first().first
         _state.update { it.copy(provider = default) }
-        loadJob = viewModelScope.launch {
-            val session = c.workbook.load(sessionId) ?: return@launch
-            var parseWarning: String? = null
-            val direct = if (session.directReview && session.reviewRaw != null) {
-                runCatching { WorkbookParser.parseDirectReview(session.reviewRaw) }
-                    .onFailure { parseWarning = "No se pudo leer la revisión guardada: revisa otra vez para regenerarla." }
-                    .getOrNull()
-            } else null
-            val hints = direct?.hints ?: session.hintsRaw?.let { raw ->
-                runCatching { WorkbookParser.parseHints(raw) }
-                    .onFailure { parseWarning = "No se pudieron leer las pistas guardadas: pide pistas otra vez si falta contenido." }
-                    .getOrNull()
-            }
-            val review = direct?.review ?: if (session.directReview) null else session.reviewRaw?.let { raw ->
-                runCatching { WorkbookParser.parseReview(raw) }
-                    .onFailure {
-                        parseWarning = parseWarning ?: "No se pudo leer la revisión guardada: revisa otra vez para regenerarla."
-                    }
-                    .getOrNull()
-            }
-            val savedPaste = session.awaitingPaste?.let { runCatching { WorkbookStage.valueOf(it) }.getOrNull() }
-            val myGrammar = c.study.allGrammarPoints()
-            val hasOriginEvents = c.study.hasWorkbookEvents(sessionId)
-            _state.update {
-                it.copy(
-                    session = session,
-                    hints = hints,
-                    review = review,
-                    provider = if (savedPaste != null) ProviderId.SHARE else it.provider,
-                    awaitingPaste = savedPaste,
-                    myGrammar = myGrammar,
-                    canReplaceReview = hasOriginEvents,
-                    // Con pistas o revisión directa ya pedidas, la de esa vez; si no, la última que practicaste.
-                    focus = if (hints != null || review != null) session.focus else defaultFocus(myGrammar),
-                    message = parseWarning ?: it.message,
-                    messageStage = if (parseWarning != null) (if (session.directReview) WorkbookStage.DIRECT else WorkbookStage.HINTS) else it.messageStage,
-                )
-            }
-            hints?.let {
-                refreshPageGrammar(it)
-                refreshVocabGloss(it)
-            }
-            refreshAnki()
+        // Se mira antes de leer la sesión: si el pedido termina mientras se lee, igual se vuelve a leer.
+        val running = requests[sessionId]
+        loadJob = viewModelScope.launch { loadSession() }
+        viewModelScope.launch {
+            loadJob.join()
+            if (running != null) follow(running)
+            showOutcome()
         }
         viewModelScope.launch {
             c.study.observeWorkbookReviews(sessionId).collect { list ->
                 _state.update { it.copy(reviews = list, canReplaceReview = it.canReplaceReview || list.isNotEmpty()) }
             }
         }
+    }
+
+    /** Lee la sesión del disco y la muestra: al abrir, y otra vez si la IA terminó mientras no estabas. */
+    private suspend fun loadSession() {
+        val session = c.workbook.load(sessionId) ?: return
+        var parseWarning: String? = null
+        val direct = if (session.directReview && session.reviewRaw != null) {
+            runCatching { WorkbookParser.parseDirectReview(session.reviewRaw) }
+                .onFailure { parseWarning = "No se pudo leer la revisión guardada: revisa otra vez para regenerarla." }
+                .getOrNull()
+        } else null
+        val hints = direct?.hints ?: session.hintsRaw?.let { raw ->
+            runCatching { WorkbookParser.parseHints(raw) }
+                .onFailure { parseWarning = "No se pudieron leer las pistas guardadas: pide pistas otra vez si falta contenido." }
+                .getOrNull()
+        }
+        val review = direct?.review ?: if (session.directReview) null else session.reviewRaw?.let { raw ->
+            runCatching { WorkbookParser.parseReview(raw) }
+                .onFailure {
+                    parseWarning = parseWarning ?: "No se pudo leer la revisión guardada: revisa otra vez para regenerarla."
+                }
+                .getOrNull()
+        }
+        val savedPaste = session.awaitingPaste?.let { runCatching { WorkbookStage.valueOf(it) }.getOrNull() }
+        val myGrammar = c.study.allGrammarPoints()
+        val hasOriginEvents = c.study.hasWorkbookEvents(sessionId)
+        _state.update {
+            it.copy(
+                session = session,
+                hints = hints,
+                review = review,
+                provider = if (savedPaste != null) ProviderId.SHARE else it.provider,
+                awaitingPaste = savedPaste,
+                myGrammar = myGrammar,
+                canReplaceReview = hasOriginEvents,
+                // Con pistas o revisión directa ya pedidas, la de esa vez; si no, la última que practicaste.
+                focus = if (hints != null || review != null) session.focus else defaultFocus(myGrammar),
+                message = parseWarning ?: it.message,
+                messageStage = if (parseWarning != null) (if (session.directReview) WorkbookStage.DIRECT else WorkbookStage.HINTS) else it.messageStage,
+            )
+        }
+        hints?.let {
+            refreshPageGrammar(it)
+            refreshVocabGloss(it)
+        }
+        refreshAnki()
     }
 
     /** Guarda o limpia la etiqueta corta de la sesión (p. ej. «4A pág. 84»). */
@@ -261,7 +273,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
     /** Borra un borrador vacío («sin foto») al salir hacia atrás para no llenar la lista de entradas vacías. */
     fun deleteIfEmptyDraft() {
         val session = _state.value.session ?: return
-        if (deleted || _state.value.busy != null || requestJob?.isActive == true) return
+        if (deleted || _state.value.busy != null || requestActive) return
         if (!session.isEmptyDraft) return
         deleted = true
         c.appScope.launch { c.workbook.delete(sessionId) }
@@ -455,7 +467,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
 
     /** Quita una foto agregada por error o movida antes de enviarla a la IA. */
     fun removePhoto(stage: WorkbookStage, name: String) {
-        if (requestJob?.isActive == true || _state.value.busy != null) return
+        if (requestActive || _state.value.busy != null) return
         val isStep1Photos = stage != WorkbookStage.REVIEW
         viewModelScope.launch {
             val updated = updateSession { cur ->
@@ -475,7 +487,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
 
     /** Mueve una foto hacia la izquierda (`delta = -1`) o derecha (`delta = +1`) para fijar el orden de envío. */
     fun reorderPhoto(stage: WorkbookStage, index: Int, delta: Int) {
-        if (requestJob?.isActive == true || _state.value.busy != null) return
+        if (requestActive || _state.value.busy != null) return
         val isStep1Photos = stage != WorkbookStage.REVIEW
         viewModelScope.launch {
             val updated = updateSession { cur ->
@@ -499,7 +511,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
 
     /** Rota 90° en sentido horario una foto guardada (p. ej. captura o toma de costado). */
     fun rotatePhoto(stage: WorkbookStage, name: String) {
-        if (requestJob?.isActive == true || _state.value.busy != null) return
+        if (requestActive || _state.value.busy != null) return
         viewModelScope.launch {
             _state.update { it.copy(busy = "Rotando foto…", busyStage = stage, message = null, messageStage = null) }
             try {
@@ -529,9 +541,62 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         }
     }
 
-    /** El pedido a la IA en curso, para cortarlo si borras la página. */
-    private var requestJob: Job? = null
+    /** Hay un pedido a la IA en curso para esta página, de esta pantalla o de una que ya cerraste. */
+    private val requestActive: Boolean get() = requests[sessionId]?.job?.isActive == true
     @Volatile private var deleted = false
+    @Volatile private var cleared = false
+
+    /**
+     * Un pedido a la IA (o una respuesta pegada) a la vez por página, y en el alcance de la app: si sales
+     * mientras la IA lee la página, su respuesta igual se guarda (antes se perdía, con el pedido ya gastado).
+     * Si vuelves, la pantalla nueva lo sigue ([follow]) y cuenta cómo terminó.
+     */
+    private fun launchRequest(stage: WorkbookStage, block: suspend () -> Unit) {
+        // Guarda síncrona de reentrada: evita doble petición de visión/cuota y doble FSRS en toques rápidos.
+        if (requestActive) return
+        outcomes.remove(sessionId)
+        val job = c.appScope.launch(Dispatchers.Main.immediate, CoroutineStart.LAZY) {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        busy = null,
+                        busyStage = null,
+                        message = "No se pudo terminar: ${e.message ?: e.javaClass.simpleName}",
+                        messageStage = stage,
+                    )
+                }
+            }
+            // Ya no hay pantalla que lo muestre: queda para cuando vuelvas.
+            if (cleared) outcomes[sessionId] = _state.value.run { Outcome(message, messageStage, failed, alternative) }
+        }
+        val request = Request(stage, job, this)
+        requests[sessionId] = request
+        job.invokeOnCompletion { requests.remove(sessionId, request) }
+        job.start()
+    }
+
+    /** Saliste mientras la IA leía la página y volviste: se ve en qué va y, al terminar, lo que trajo. */
+    private suspend fun follow(request: Request) {
+        if (request.job.isActive) {
+            val there = request.screen._state.value
+            _state.update { it.copy(busy = there.busy ?: "La IA sigue con esta página…", busyStage = there.busyStage ?: request.stage) }
+            request.job.join()
+        }
+        if (!deleted) loadSession()
+        _state.update { it.copy(busy = null, busyStage = null) }
+    }
+
+    /** Cómo terminó un pedido que siguió sin ti; si falló, con «Reintentar» y «Probar con …». */
+    private fun showOutcome() {
+        val outcome = outcomes.remove(sessionId) ?: return
+        _state.update {
+            it.copy(message = outcome.message, messageStage = outcome.stage, failed = outcome.failed, alternative = outcome.alternative)
+        }
+    }
 
     /** Actualización atómica en disco: nunca guarda sobre una sesión borrada ni pisa cambios concurrentes. */
     private suspend fun updateSession(transform: (WorkbookSession) -> WorkbookSession): WorkbookSession? {
@@ -542,16 +607,14 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
     }
 
     fun request(stage: WorkbookStage) {
-        // Guarda síncrona de reentrada: evita doble petición de visión/cuota y doble FSRS en toques rápidos.
-        if (requestJob?.isActive == true) return
-        requestJob = viewModelScope.launch {
+        launchRequest(stage) {
             val st = _state.value
-            val session = st.session ?: return@launch
+            val session = st.session ?: return@launchRequest
             val settings = c.settings.state.value
             val photoNames = if (stage == WorkbookStage.REVIEW) session.reviewPhotos else session.pagePhotos
             if (photoNames.isEmpty()) {
                 _state.update { it.copy(message = "Primero toma al menos una foto.", messageStage = stage) }
-                return@launch
+                return@launchRequest
             }
             val photos = withContext(Dispatchers.IO) {
                 photoNames.map { c.workbook.file(session.id, it) }.filter { it.exists() }
@@ -563,7 +626,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         messageStage = stage,
                     )
                 }
-                return@launch
+                return@launchRequest
             }
             val pageCount = photos.size
             val requestedFocus = st.focus
@@ -576,7 +639,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 WorkbookStage.REVIEW -> {
                     val hints = st.hints ?: run {
                         _state.update { it.copy(message = "Primero pide las pistas de la página.", messageStage = stage) }
-                        return@launch
+                        return@launchRequest
                     }
                     val lesson = _state.value.session?.focus.orEmpty().ifEmpty { hints.grammar.filter { it.focus }.map { it.form } }
                     Prompts.workbookReview(settings.level, settings.standardLevel, hints.exercises, lesson, pageCount = pageCount)
@@ -597,19 +660,19 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         messageStage = stage,
                     )
                 }
-                return@launch
+                return@launchRequest
             }
             // Leer una foto de letra impresa y a mano es lo más difícil que hace la app: va con el modelo más
             // fuerte (en Gemini, el de las explicaciones), salvo que hayas elegido otro al fallar.
             val model = currentModel()
             val api = model?.let { c.providerFor(it) } ?: run {
                 _state.update { it.copy(message = "Falta configurar ese proveedor en Ajustes › IA.", messageStage = stage) }
-                return@launch
+                return@launchRequest
             }
             val limit = settings.dailyLimit(model.providerId)
             if (c.settings.usageToday(model.providerId) >= limit) {
                 fail(stage, model, "Llegaste al límite diario de ${model.label} ($limit).")
-                return@launch
+                return@launchRequest
             }
             val pagesSuffix = if (pageCount > 1) " ($pageCount páginas)" else ""
             _state.update {
@@ -695,11 +758,9 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
 
     fun submitPaste(raw: String, stageOverride: WorkbookStage? = null) {
         val stage = stageOverride ?: _state.value.awaitingPaste ?: return
-        // Guarda síncrona: evita aplicar FSRS dos veces con un doble toque al pegar.
-        if (requestJob?.isActive == true) return
         val requestedFocus = _state.value.focus
         val replaceReview = _state.value.replaceReview
-        requestJob = viewModelScope.launch {
+        launchRequest(stage) {
             try {
                 handle(stage, raw, requestedFocus = requestedFocus, replaceReview = replaceReview)
                 _state.update { it.copy(awaitingPaste = if (it.awaitingPaste == stage) null else it.awaitingPaste) }
@@ -1175,6 +1236,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         _state.update { st -> st.drill?.let { st.copy(drill = transform(it)) } ?: st }
 
     override fun onCleared() {
+        cleared = true
         speech?.release()
         super.onCleared()
     }
@@ -1565,7 +1627,11 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         // Primero se corta el pedido a la IA: antes, su respuesta llegaba después de borrar, metía el
         // vocabulario de la página en tu lista y la página borrada volvía a aparecer.
         deleted = true
-        requestJob?.cancel()
+        requests[sessionId]?.let {
+            // También en la pantalla que lo empezó, si ya la cerraste.
+            it.screen.deleted = true
+            it.job.cancel()
+        }
         viewModelScope.launch {
             c.workbook.delete(sessionId)
             c.driveSync.request()
@@ -1583,5 +1649,18 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         return names.mapNotNull { name ->
             c.workbook.file(session.id, name).takeIf { it.exists() }?.let { name to it }
         }
+    }
+
+    /** Un pedido en curso y la pantalla que lo empezó (puede que ya la hayas cerrado). */
+    private class Request(val stage: WorkbookStage, val job: Job, val screen: WorkbookViewModel)
+
+    /** Cómo terminó un pedido cuando ya habías salido de la página. */
+    private class Outcome(val message: String?, val stage: WorkbookStage?, val failed: WorkbookStage?, val alternative: ExplainOption?)
+
+    companion object {
+        /** Pedidos en curso por página: siguen aunque salgas de ella. */
+        private val requests = ConcurrentHashMap<Long, Request>()
+        /** Resultados que todavía no viste, por página. */
+        private val outcomes = ConcurrentHashMap<Long, Outcome>()
     }
 }

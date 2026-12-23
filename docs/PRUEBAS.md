@@ -72,6 +72,23 @@ actívalo como teclado y usa:
 adb shell am broadcast -a ADB_INPUT_TEXT --es msg '어제 친구를 만났어요.'
 ```
 
+## Pruebas automáticas en el emulador
+
+`app/src/androidTest` abre la app entera y prueba sola lo que solo pasa en Android: salir del workbook mientras la
+IA lee la página, girar el celular, tocar fuera de un diálogo, revisar otra vez con un chat y agregar una palabra a
+mano. Usa las respuestas fijas: no gasta IA ni pide claves.
+
+```bash
+# En Git Bash, con el emulador encendido. ANDROID_SERIAL elige el equipo: sin él corren en todos los conectados, también en tu celular
+ANDROID_SERIAL=emulator-5554 ./gradlew :app:connectedDebugAndroidTest
+```
+
+- Corren en «Diario prueba», nunca en tu app: si el identificador fuera el de tu app, se detienen antes de escribir.
+- Al terminar, Gradle desinstala «Diario prueba» **con sus datos**. Si tenías algo armado ahí para probar a mano, se pierde.
+- El informe queda en `app/build/reports/androidTests/connected` y las capturas en `app/build/outputs/connected_android_test_additional_output`.
+- `FixedProvider.gate` deja a la IA esperando a mitad de un pedido hasta que la prueba la suelta.
+- GitHub Actions no las corre (no tiene emulador): córrelas aquí antes de publicar un cambio en una pantalla.
+
 ## Leer la pantalla y tocar
 
 Los `testTag` salen como `resource-id` (la raíz tiene `testTagsAsResourceId`, y cada diálogo con etiquetas también, porque un diálogo es otra ventana). Los botones también se
@@ -90,6 +107,9 @@ adb shell input tap X Y
 | `aviso_cierre` | aviso de cierre por error |
 | `hoja` | el lienzo de la página |
 | `confirmar_texto`, `texto_de_prueba` | el texto a confirmar en Revisar y su botón de prueba |
+| `reemplazar_repaso` | la casilla «Reemplazar el repaso anterior de esta página» en Revisar |
+| `estudio_agregar`, `editor_palabra_forma`, `editor_palabra_guardar` | agregar una palabra a mano en Estudio |
+| `importar_txt`, `importar_json` | los campos para pegar de «Importar» |
 | `repaso_recuadro`, `repaso_prueba_bien`, `repaso_prueba_mal`, `repaso_copia_comprobar`, `repaso_copia_bien`, `repaso_copia_mal`, `repaso_oracion`, `repaso_palabra`, `repaso_palabra_agregar`, `repaso_palabra_partes`, `diccionario`, `diccionario_todo`, `repaso_usa`, `repaso_traducir`, `repaso_traduccion`, `repaso_casi`, `explicacion_partes` | el repaso rápido |
 
 ### Escribir en la hoja
@@ -142,6 +162,8 @@ agrega el detalle del aviso o el logcat.
   - arriba, la línea de niveles (bien / corregir / más natural).
 - [ ] «Descartar» en la más natural la quita.
 - [ ] Reescribir debajo y «Verificar»: marca como reescrita la que coincide; «Hecho» marca a mano.
+- [ ] Revisar otra vez con un chat: en una página ya revisada, «Revisar» → «Reemplazar el repaso anterior de esta página» → «Compartir con un chat». «Pegar» queda al lado de «Revisar» aunque cierres el cuadro, salgas de la página, gires el celular o el primer pegado no se pueda leer. Al pegar la respuesta buena, desaparece y el repaso anterior queda reemplazado.
+- [ ] En «¿Esto es lo que escribiste?», «Pega la respuesta del chat» y «¿Cómo digo?», girar el celular no borra lo escrito, y un toque fuera de los dos cuadros no los cierra («Cancelar», «Cerrar» o atrás, sí).
 - [ ] La página del diario cuenta para la racha en cuanto tiene algo escrito, aunque tenga correcciones pendientes.
 - [ ] «Descartar» una más natural y «Hecho» en una corrección cambian el aviso de abajo por lo que queda («Queda 1 corrección por reescribir», «Todas las correcciones reescritas ✓»).
 - [ ] Con «+ Línea» activo, el aviso sale encima de la barra y no tapa el primer renglón.
@@ -161,6 +183,9 @@ agrega el detalle del aviso o el logcat.
 
 - [ ] «Importar» con un TXT de gramática (`Unit 1: V-고 싶다 | A/V-(으)니까`): entra a «Gramática».
 - [ ] «Importar» › «Leer respuesta» con un JSON copiado de un chat con barras de Markdown (`{ "palabras": \[ { "forma_base": "가다", "tipo": "verbo" } \], "gramatica": \[\] }`): lo lee igual. Uno roto de verdad avisa en una o dos líneas («JSON inválido: … (carácter N, cerca de «…»)»), sin repetir el texto entero.
+- [ ] «Importar»: con algo pegado, girar el celular no lo borra.
+- [ ] Vocabulario › «+ Agregar»: al escribir 먹다 se marca solo «Verbo», y con 빨리, «Adverbio». Si tocas otro tipo, queda el tuyo.
+- [ ] «Chat externo» (tercera pestaña de «Hablar y escuchar») › «Registrar en Estudio» y volver atrás enseguida: al abrir otra vez esa conversación sale lo que se registró, sin el botón, y cada palabra cuenta una sola vez.
 - [ ] Pestañas Resumen, Vocabulario, Gramática, Por revisar y Para agregar.
 - [ ] Diccionario: revisar una página (respuestas fijas) agrega a la lista las palabras que existen (con significado del diccionario) y manda a «Por revisar» las que no. Importar una lista con una palabra inventada dice «… no están en el diccionario: quedaron en «Por revisar».». Ajustes › General › Fuentes nombra el 한국어기초사전.
 - [ ] Tocar un ítem de la lista abre su memoria, tus oraciones y lo que te corrigieron.
@@ -212,6 +237,8 @@ agrega el detalle del aviso o el logcat.
 - [ ] Con respuestas fijas: dos ejercicios con pistas, vocabulario y gramática (★ la de la lección); elegir cuáles entran a tu lista.
 - [ ] Foto de las respuestas: el primero «corregir», el segundo «más natural», el resto «bien».
 - [ ] Mientras lee, dice con qué modelo («Leyendo la página con gemini-3.8-flash…»).
+- [ ] Salir mientras lee (atrás) no pierde la respuesta: si vuelves antes, sigue «Leyendo la página…» con los botones apagados; si vuelves
+  después, están las pistas, o el motivo del fallo con «Reintentar». Con respuestas fijas contesta al instante: a mano, con una clave real.
 - [ ] «Gramática que practicas» › «Cambiar»: marcar dos (las recientes o con el buscador) → el título dice «GRAMÁTICAS QUE PRACTICAS» y
   «Pedir pistas otra vez con estas gramáticas». Con respuestas fijas, las dos salen con ★ en la gramática de la página. «Detectar en la
   página» las quita. Al abrir otra página nueva vienen elegidas las mismas.
@@ -289,6 +316,7 @@ En Ajustes › IA, «Usar respuestas fijas de prueba» hace lo mismo que la vers
 
 - [ ] Inicio: «Nueva página», «Escenas», «Estudio», «Ajustes» y «?».
 - [ ] Estudio: las cinco pestañas en una columna centrada. «Importar» › «Elegir archivo TXT» abre el diálogo de Windows (lee los TXT del Bloc de notas, en UTF-8 o UTF-16); «Copiar prompt de importación» deja el prompt en el portapapeles.
+- [ ] En «Teclado» de la página, «¿Esto es lo que escribiste?» y «Pega la respuesta del chat», un clic fuera del cuadro no lo cierra ni borra lo escrito.
 - [ ] Repaso rápido: responder en el recuadro con el lápiz o el ratón y «Comprobar» (Windows lee la letra; hace falta «Escritura a mano» del idioma coreano), o con «Teclado». La rueda del ratón sobre el recuadro no mueve lo escrito. «Escuchar» usa la voz coreana de Windows; si no está instalada, lo dice.
 - [ ] «Prueba de vocabulario» hasta «Listo»; cerrar la app y abrirla: «Tu nivel» sigue mostrando el resultado.
 - [ ] Ajustes: los grupos General, Escritura, IA y Escenas en una página; «Guardar ajustes».

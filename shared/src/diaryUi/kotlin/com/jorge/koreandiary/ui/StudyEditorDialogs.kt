@@ -50,6 +50,9 @@ private val WORD_TYPES = listOf(
     "otro" to "Otro",
 )
 
+/** El tipo que se ve mientras el diccionario no diga otro (y el que queda si no conoce la palabra). */
+private const val DEFAULT_WORD_TYPE = "sustantivo"
+
 /** Diálogo para agregar una palabra nueva o editar una existente (forma, tipo, significado y nivel). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -62,7 +65,10 @@ internal fun AddOrEditWordDialog(
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     var baseForm by rememberSaveable(initial?.id) { mutableStateOf(initial?.baseForm.orEmpty()) }
-    var type by rememberSaveable(initial?.id) { mutableStateOf(initial?.type ?: "sustantivo") }
+    var type by rememberSaveable(initial?.id) { mutableStateOf(initial?.type ?: DEFAULT_WORD_TYPE) }
+    // En una palabra nueva el tipo sigue al diccionario hasta que tocas uno: antes quedaba «Sustantivo»
+    // aunque fuera un verbo, si no tocabas la ficha del diccionario.
+    var typePicked by rememberSaveable(initial?.id) { mutableStateOf(initial != null) }
     var meaning by rememberSaveable(initial?.id) { mutableStateOf(initial?.meaning.orEmpty()) }
     var level by rememberSaveable(initial?.id) { mutableStateOf(initial?.level?.takeUnless { it == "desconocido" }.orEmpty()) }
     var hint by remember { mutableStateOf<WordDraftHint?>(null) }
@@ -78,10 +84,12 @@ internal fun AddOrEditWordDialog(
         if (q.isEmpty() || q.any { it.isWhitespace() } || !q.any { it in '가'..'힣' }) {
             hint = null
             wordCheck = null
+            if (!typePicked) type = DEFAULT_WORD_TYPE
             return@LaunchedEffect
         }
         delay(220)
         hint = if (initial == null || q != initial.baseForm) container.study.lookupWordDraft(q) else null
+        if (!typePicked) type = hint?.type ?: DEFAULT_WORD_TYPE
         wordCheck = container.study.checkWord(q, container.soundAlike)
     }
 
@@ -107,6 +115,7 @@ internal fun AddOrEditWordDialog(
                             .border(1.dp, scheme.outlineVariant)
                             .clickable {
                                 type = h.type
+                                typePicked = initial != null
                                 h.meaning?.takeIf { it.isNotBlank() }?.let { meaning = it }
                                 if (h.level != "desconocido") level = h.level
                             }
@@ -154,6 +163,7 @@ internal fun AddOrEditWordDialog(
                                     AppButton(onClick = {
                                         baseForm = s.entry.form
                                         type = s.entry.wordType
+                                        typePicked = initial != null
                                         error = null
                                         confirmUnverified = false
                                     }) { Text("Usar «${s.entry.form}»") }
@@ -172,7 +182,7 @@ internal fun AddOrEditWordDialog(
                 Text("Tipo", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     WORD_TYPES.forEach { (id, label) ->
-                        AppToggle(label, type == id) { type = id }
+                        AppToggle(label, type == id) { type = id; typePicked = true }
                     }
                 }
                 OutlinedTextField(
@@ -217,7 +227,9 @@ internal fun AddOrEditWordDialog(
                             }
                             val result = container.appScope.async {
                                 if (initial == null) {
-                                    container.study.addManualWord(baseForm, type, meaning, level)
+                                    // Sin elegir tipo lo decide el diccionario al guardar: puedes tocar «Guardar» antes
+                                    // de que aparezca su ficha.
+                                    container.study.addManualWord(baseForm, type.takeIf { typePicked }, meaning, level)
                                 } else {
                                     container.study.updateWord(initial.id, baseForm, type, meaning, level)
                                 }
