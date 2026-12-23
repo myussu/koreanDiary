@@ -104,7 +104,8 @@ class MainActivity : ComponentActivity() {
  * girar el celular. Al volver atrás se limpia el de la página que se fue: así corre su `onCleared`
  * (guardado final y borrar la página si quedó vacía) y su tinta y su historial de deshacer salen de
  * la memoria. Sin esto, todos los ViewModels vivían en la Activity hasta cerrar la app.
- * El workbook y la conversación siguen en la Activity: sus pedidos a la IA no deben cortarse al salir.
+ * La conversación sigue en la Activity: sus pedidos a la IA no deben cortarse al salir. El workbook tiene
+ * el suyo, y lo que le pide a la IA corre en el alcance de la app (ver `WorkbookViewModel.launchRequest`).
  */
 class RouteViewModelStores : ViewModel() {
     private val stores = HashMap<String, ViewModelStore>()
@@ -181,7 +182,14 @@ private fun AppNavigation(container: AppContainer) {
                         QuickReviewScreen(container, onBack = ::pop)
                     }
                 }
-                route == "import" -> ImportScreen(container, onBack = ::pop)
+                // Lo que pegas vive en su ViewModel: girar el celular no lo borra; al salir se empieza de cero.
+                route == "import" -> {
+                    val store = routeStores.storeFor(keys.last())
+                    val owner = remember(store) { object : ViewModelStoreOwner { override val viewModelStore = store } }
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                        ImportScreen(container, onBack = ::pop)
+                    }
+                }
                 // Ajustes y Dibujos se abren uno desde el otro: si ya se vino del otro, se vuelve a él en vez de apilar ciclos.
                 route.startsWith("settings") -> SettingsScreen(
                     container,

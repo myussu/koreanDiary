@@ -4,6 +4,7 @@ import com.jorge.koreandiary.dictionary.DictEntry
 import com.jorge.koreandiary.dictionary.DictionaryExplain
 import com.jorge.koreandiary.dictionary.GrammarMatch
 import com.jorge.koreandiary.dictionary.KoreanDictionary
+import com.jorge.koreandiary.dictionary.NounParticles
 import com.jorge.koreandiary.dictionary.SentenceAnalyzer
 import com.jorge.koreandiary.dictionary.SentenceLemmas
 import kotlin.random.Random
@@ -209,6 +210,67 @@ object DictionaryCloze {
         return if (other != null && other != form) null else old
     }
 
+    /**
+     * Dónde usa la oración esta palabra del diccionario, para elegir la oración de una tarjeta; null si no
+     * la usa. Aquí no se califica nada, así que un sustantivo vale también donde [wordBlank] no lo da por
+     * seguro: con varias partículas (친구들이랑, 도서관까지만), si la otra lectura es una palabra más rara
+     * (배가), en el verbo que sale de él (공부 → 공부했어요) y en un compuesto escrito junto que el
+     * diccionario no tiene (한국사람).
+     *
+     * Lo que no vale es otra palabra que lo lleva dentro: 일 no está en 내일, ni 물 en 선물, ni 모자 en 모자라요.
+     */
+    fun mention(dictionary: KoreanDictionary, sentence: String, label: String, kind: ClozeKind, analyzer: SentenceAnalyzer? = null): ClozeBlank? {
+        val form = label.trim()
+        if (kind != ClozeKind.VERB && form !in sentence) return null
+        wordBlank(dictionary, sentence, form, kind, analyzer)?.let { return it }
+        val own = dictionary.entries(form).filter { !it.grammar }
+        if (kind == ClozeKind.VERB || own.isEmpty()) return null
+        val analyzed = analyzer?.let { a -> runCatching { SentenceLemmas.words(a, dictionary, sentence) }.getOrNull() }
+        return tokens(sentence).firstNotNullOfOrNull { t ->
+            // 3개를, 10분: el número va pegado a lo que cuenta.
+            val number = t.text.takeWhile(Char::isDigit).length
+            val at = t.text.indexOf(form, number)
+            if (at < 0) return@firstNotNullOfOrNull null
+            val word = analyzed?.firstOrNull { it.start <= t.start && t.start < it.end }
+            val uses = if (word != null) {
+                word.lemma?.let { derives(dictionary, own, form, it) } == true || SentenceLemmas.hasPiece(word, form)
+            } else {
+                usesWithoutAnalyzer(dictionary, own, form, t.text.substring(number), at - number)
+            }
+            if (uses) ClozeBlank(t.start + at, form) else null
+        }
+    }
+
+    /** [mention] en una sola palabra de la oración ([word], con [form] en la posición [at]), solo con el diccionario. */
+    private fun usesWithoutAnalyzer(dictionary: KoreanDictionary, own: List<DictEntry>, form: String, word: String, at: Int): Boolean {
+        val readings = dictionary.baseForms(word)
+        return when {
+            readings.any { derives(dictionary, own, form, it.form) } -> true
+            // 배가 también es «el doble», pero casi nadie la usa: es 배 + 가. 별로, en cambio, es tan común como 별.
+            at == 0 && readings.any { it.form == form } ->
+                readings.none { !it.isVerb && it.form != form && it.form.startsWith(form) && rarity(it) <= rarity(own.first()) }
+            readings.isNotEmpty() -> false
+            form.length == 1 -> at == 0 && NounParticles.follow(form, word.substring(1))
+            else -> at == 0 || dictionary.isWord(word.take(at))
+        }
+    }
+
+    /**
+     * ¿[lemma] sale de [form] (공부 → 공부하다)? Con una sílaba, solo si lo dice el diccionario de su
+     * significado más común: 일 → 일하다 sí, pero 원하다 no sale de 원 (la moneda) ni 피하다 de 피.
+     */
+    private fun derives(dictionary: KoreanDictionary, own: List<DictEntry>, form: String, lemma: String): Boolean {
+        if (lemma == form || !lemma.startsWith(form)) return false
+        if (form.length > 1 && lemma.removePrefix(form) in LIGHT_VERBS) return true
+        val from = if (form.length > 1) own else own.take(1)
+        return from.any { e ->
+            dictionary.detail(e)?.related.orEmpty().any { (type, word) -> type == DERIVED && word.trimEnd(Char::isDigit) == lemma }
+        }
+    }
+
+    /** Cuanto menor, más común; las que no tienen nivel son las menos usadas. */
+    private fun rarity(entry: DictEntry): Int = if (entry.level == 0) 9 else entry.level
+
     /** La gramática con cualquiera de sus formas: las palabras que la llevan; una partícula, solo ella. */
     fun grammarBlank(sentence: String, family: List<DictEntry>): ClozeBlank? {
         for (e in family) {
@@ -230,6 +292,11 @@ object DictionaryCloze {
             val core = m.value.drop(lead).trimEnd { it in TRAILING }
             if (core.isEmpty()) null else ClozeBlank(m.range.first + lead, core)
         }.toList()
+
+    /** Con lo que un sustantivo se vuelve verbo o adjetivo: 공부하다, 준비되다, 공부시키다. */
+    private val LIGHT_VERBS = setOf("하다", "되다", "시키다", "받다", "당하다", "스럽다", "롭다")
+    /** «Palabra derivada», como la marca el diccionario. */
+    private const val DERIVED = "파생어"
 
     private const val MIN_LENGTH = 6
     private const val MAX_LENGTH = 40

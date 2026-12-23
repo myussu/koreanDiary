@@ -315,6 +315,46 @@ class WorkbookAuditFixesTest {
         assertEquals(expectedOffline, byForm.getValue("줄이다").card.meaningEn)
     }
 
+    /**
+     * La IA a veces nombra lo mismo dos veces, bien en un ejercicio y mal en otro. Antes valía la primera
+     * y el fallo se perdía: la palabra quedaba como acertada en el repaso.
+     */
+    @Test
+    fun anItemListedTwiceCountsOnceAndTheFailureWins() = runBlocking {
+        val db = newDb()
+        try {
+            val study = StudyRepository(db, StandardCatalog { emptyList() }, KiwiFixtures.dictionary)
+            val review = WorkbookParser.parseReview(
+                """{"rev": [{"n": "1", "w": "친구를 만났어요", "s": "ok", "c": null, "nat": null, "o": "친구를 만났어요.", "x": "x", "tr": "I met a friend."},
+                            {"n": "2", "w": "친구을 만났어요", "s": "fix", "c": "친구를 만났어요", "nat": null, "o": "친구를 만났어요.", "x": "x", "tr": "I met a friend."}],
+                    "usados": [{"f": "친구", "t": "n", "ok": true}, {"f": "만나다", "t": "v", "ok": true}, {"f": "친구", "t": "n", "ok": false}]}"""
+            )
+            val summary = study.applyWorkbookUsage(sessionId = 200L, used = review.used, suggested = emptySet(), now = 1_000_000L)
+            assertEquals("Cada palabra cuenta una vez", 2, summary.reviewed)
+            assertEquals(2, summary.newWords)
+            val ratings = db.syncDao().events().associate { e -> db.studyDao().wordsByIds(listOf(e.itemId)).single().baseForm to e.rating }
+            assertEquals(mapOf("친구" to 1, "만나다" to 3), ratings)
+
+            // En el orden contrario y con la palabra ya en tu lista: igual, y como fallo (no como nueva).
+            val again = listOf(UsedItemDto(null, "만나다", "verbo", false), UsedItemDto(null, "만나다", "verbo", true))
+            study.applyWorkbookUsage(sessionId = 201L, used = again, suggested = emptySet(), now = 2_000_000L)
+            val last = db.syncDao().events().single { it.originPage == StudyRepository.workbookOrigin(201L) }
+            assertEquals(1, last.rating)
+            assertEquals(EventKind.INCORRECT, last.kind)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun workbookPromptsAskForEachItemOnce() {
+        val exercise = WorkbookExercise("1", "Completa", emptyList(), "")
+        listOf(Prompts.workbookReview("4A", 4, listOf(exercise)), Prompts.workbookDirectReview("4A", 4, emptyList())).forEach { prompt ->
+            assertTrue(prompt.contains("una vez cada cosa"))
+            assertTrue(prompt.contains("false si lo usó mal en alguna respuesta"))
+        }
+    }
+
     @Test
     fun promptsInstructUniqueMultiPageExerciseNumbers() {
         val hintsPrompt = Prompts.workbookHints("4A", 4, emptyList(), emptyList(), pageCount = 2)

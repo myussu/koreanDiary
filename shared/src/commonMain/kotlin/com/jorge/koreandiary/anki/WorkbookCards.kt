@@ -8,6 +8,7 @@ import com.jorge.koreandiary.dictionary.DictionaryExplain
 import com.jorge.koreandiary.dictionary.GrammarMatch
 import com.jorge.koreandiary.dictionary.KoreanDictionary
 import com.jorge.koreandiary.dictionary.LexicalIntegrity
+import com.jorge.koreandiary.dictionary.NounParticles
 import com.jorge.koreandiary.dictionary.SentenceAnalyzer
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
 import com.jorge.koreandiary.dictionary.VerbUsage
@@ -398,14 +399,28 @@ object WorkbookCards {
         }
     }
 
-    /** ¿[sentence] usa [form]? Tal cual, por su raíz (만나다 → 만나), conjugada (긴장되다 → 긴장됐는데) o por el diccionario. */
-    internal fun mentions(sentence: String, form: String, verb: Boolean, dictionary: KoreanDictionary?, analyzer: SentenceAnalyzer?): Boolean {
-        if (sentence.contains(form)) return true
-        if (verb && form.length > 2 && sentence.contains(form.removeSuffix("다"))) return true
+    /**
+     * ¿[sentence] usa [form]? Con sus partículas, conjugada (긴장되다 → 긴장됐는데) o en el verbo que sale de ella
+     * (공부 → 공부했어요). Nunca dentro de otra palabra: antes bastaba con que las letras estuvieran ahí, y la
+     * tarjeta de 일 podía llevar una oración con 내일 y la de 물, una con 선물 (D-14).
+     */
+    internal fun mentions(sentence: String, form: String, verb: Boolean, dictionary: KoreanDictionary?, analyzer: SentenceAnalyzer?): Boolean =
+        startOf(sentence, form, verb, dictionary, analyzer) != null
+
+    /** Dónde usa [sentence] la palabra [form]; null si no la usa. */
+    private fun startOf(sentence: String, form: String, verb: Boolean, dictionary: KoreanDictionary?, analyzer: SentenceAnalyzer?): Int? {
+        if (form.isEmpty()) return null
         val kind = if (verb) ClozeKind.VERB else ClozeKind.WORD
-        val fromDict = dictionary?.let { d -> runCatching { DictionaryCloze.wordBlank(d, sentence, form, kind, analyzer) }.getOrNull() }
-        if (fromDict != null) return true
-        return dictionary == null && Cloze.blankIn(sentence, form, kind) != null
+        if (dictionary != null && dictionary.isWord(form)) {
+            return runCatching { DictionaryCloze.mention(dictionary, sentence, form, kind, analyzer) }.getOrNull()?.start
+        }
+        // Lo que el diccionario no tiene (un nombre propio, una expresión como «마음에 들다») se busca tal cual o
+        // por su raíz; una sílaba suelta, solo entera.
+        if (form.length == 1) return NounParticles.wholeWord(sentence, form).takeIf { it >= 0 }
+        return sentence.indexOf(form).takeIf { it >= 0 }
+            ?: sentence.indexOf(form.removeSuffix("다")).takeIf { it >= 0 && verb && form.length > 2 }
+            ?: if (dictionary == null) Cloze.blankIn(sentence, form, kind)?.start
+            else runCatching { DictionaryCloze.wordBlank(dictionary, sentence, form, kind, analyzer) }.getOrNull()?.start
     }
 
     /**
@@ -460,11 +475,7 @@ object WorkbookCards {
      * (`의도는`, `만났어요`), como las tarjetas de Maru. Si no la encuentra, la forma de diccionario.
      */
     fun surfaceIn(sentence: String, form: String, verb: Boolean, dictionary: KoreanDictionary?, analyzer: SentenceAnalyzer?): String {
-        val kind = if (verb) ClozeKind.VERB else ClozeKind.WORD
-        val start = dictionary?.let { d -> runCatching { DictionaryCloze.wordBlank(d, sentence, form, kind, analyzer) }.getOrNull() }?.start
-            ?: Cloze.blankIn(sentence, form, kind)?.start
-            ?: sentence.indexOf(if (verb) form.removeSuffix("다") else form).takeIf { it >= 0 && (!verb || form.length > 2) }
-            ?: return form
+        val start = startOf(sentence, form, verb, dictionary, analyzer) ?: return form
         return tokenAt(sentence, start) ?: form
     }
 

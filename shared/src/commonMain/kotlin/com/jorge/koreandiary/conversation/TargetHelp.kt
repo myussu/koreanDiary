@@ -2,6 +2,7 @@ package com.jorge.koreandiary.conversation
 
 import com.jorge.koreandiary.ai.PromptItem
 import com.jorge.koreandiary.data.standard.GrammarKeys
+import com.jorge.koreandiary.dictionary.NounParticles
 import com.jorge.koreandiary.review.Cloze
 import com.jorge.koreandiary.review.ClozeKind
 
@@ -31,13 +32,15 @@ object TargetHelp {
     /**
      * ¿Aparece la palabra en el texto? Reconoce conjugaciones contraídas e irregulares (긴장되다 →
      * 긴장됐는데, 만나다 → 만났어요, 공부하다 → 공부했어요) sin falsos positivos de raíces de una
-     * sílaba (가다 no coincide con 가방).
+     * sílaba (가다 no coincide con 가방, ni 일 con 내일).
      */
     fun stemIn(label: String, text: String): Boolean {
         val form = label.trim()
         if (form.isEmpty()) return false
         val isVerb = form.length > 1 && form.endsWith("다")
         if (isVerb && Cloze.blankIn(text, form, ClozeKind.VERB) != null) return true
+        // Una palabra de una sílaba solo cuenta entera, con sus partículas: 일이 sí, 내일 no.
+        if (form.length == 1) return NounParticles.wholeWord(text, form) >= 0
         val stem = when {
             form.length > 2 && form.endsWith("하다") -> form.dropLast(2)
             isVerb -> form.dropLast(1)

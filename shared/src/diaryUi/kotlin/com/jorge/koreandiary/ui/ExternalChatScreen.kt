@@ -67,6 +67,7 @@ import com.jorge.koreandiary.data.ItemRef
 import com.jorge.koreandiary.data.db.ItemType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -952,16 +953,21 @@ private fun ExternalSessionDetail(
                         applyingStudy = true
                         studyError = null
                         try {
-                            val result = container.study.applyExternalChat(
-                                used = chosenUsed,
-                                asked = chosenAsked,
-                                now = System.currentTimeMillis(),
-                            )
-                            val desc = result.describe()
-                            container.externalChats.update(session.id) { cur ->
-                                cur.copy(fsrsApplied = true, studySummaryText = desc)
-                            }
-                            container.driveSync.request()
+                            // En el alcance de la app: si sales de la pantalla a la mitad, igual queda anotado
+                            // que esta conversación ya contó (antes, al volver, se podía registrar otra vez).
+                            container.appScope.async {
+                                val result = container.study.applyExternalChat(
+                                    sessionId = session.id,
+                                    used = chosenUsed,
+                                    asked = chosenAsked,
+                                    now = System.currentTimeMillis(),
+                                )
+                                val text = if (result.alreadyApplied) "" else result.describe()
+                                container.externalChats.update(session.id) { cur ->
+                                    cur.copy(fsrsApplied = true, studySummaryText = text.ifBlank { cur.studySummaryText })
+                                }
+                                container.driveSync.request()
+                            }.await()
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {

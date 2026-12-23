@@ -77,6 +77,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -191,6 +192,14 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
     }
 
     val sharing = HandlePageShare(vm)
+    // Android puede cerrar la app mientras estás en el chat: se le deja anotado que falta pegar la respuesta
+    // (y si reemplaza el repaso anterior), porque el ViewModel no sobrevive a eso.
+    val sharedReview by vm.sharedReview.collectAsStateWithLifecycle()
+    var savedSharedReview by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(vm) {
+        vm.restoreSharedReview(savedSharedReview)
+        vm.sharedReview.collect { savedSharedReview = it }
+    }
     val haptics = LocalHapticFeedback.current
     LaunchedEffect(vm) {
         vm.feedback.collect {
@@ -552,7 +561,8 @@ fun PageScreen(container: AppContainer, pageId: Long, onBack: () -> Unit) {
                 }
                 val busy = state.phase is Phase.Busy
                 if (keyboardEntryAvailable && page != null) KeyboardEntry(vm, page.confirmedText.orEmpty(), !busy && state.phase == Phase.Writing)
-                if (page?.status == PageStatus.PENDING) {
+                // También al revisar otra vez con un chat: la página sigue «Revisada», pero falta su respuesta.
+                if (page?.status == PageStatus.PENDING || sharedReview != null) {
                     AppTextButton(onClick = vm::openPaste, enabled = !busy) { Text("Pegar") }
                 }
                 if (pendingCorrections > 0) {
@@ -980,11 +990,16 @@ private fun HowToSayPanel(
     val pasteText = rememberPasteText()
     val scheme = MaterialTheme.colorScheme
     val focus = LocalFocusManager.current
-    var idea by remember { mutableStateOf("") }
-    var editing by remember { mutableStateOf(true) }
-    var expanded by remember { mutableStateOf(true) }
+    var idea by rememberSaveable { mutableStateOf("") }
+    var editing by rememberSaveable { mutableStateOf(true) }
+    var expanded by rememberSaveable { mutableStateOf(true) }
+    // Al girar el celular estos efectos corren otra vez con lo mismo de antes: sin recordar qué ya se mostró,
+    // plegaban la pregunta que estabas escribiendo o la cambiaban por lo último que dictaste.
+    var shownResult by rememberSaveable { mutableStateOf(0) }
+    var heard by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(state) {
-        if (state is HowTo.Result) {
+        if (state is HowTo.Result && state.hashCode() != shownResult) {
+            shownResult = state.hashCode()
             editing = false
             expanded = true
             focus.clearFocus()
@@ -992,6 +1007,8 @@ private fun HowToSayPanel(
     }
     // Lo que vas dictando aparece en el campo; al terminar de hablar se pregunta solo.
     LaunchedEffect(voice.text) {
+        if (voice.text == heard) return@LaunchedEffect
+        heard = voice.text
         if (voice.text.isNotEmpty()) idea = voice.text
     }
     fun ask() {
@@ -1368,11 +1385,13 @@ private fun ConfirmDialog(
     onConfirm: (String, String, Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var text by remember(phase.text, phase.textVersion) { mutableStateOf(phase.text) }
-    var replaceReview by remember(phase.alreadyReviewed) { mutableStateOf(false) }
+    // Lo corregido a mano sobrevive a girar el celular y a un toque fuera del cuadro («Cancelar» o atrás cierran).
+    var text by rememberSaveable(phase.text, phase.textVersion) { mutableStateOf(phase.text) }
+    var replaceReview by rememberSaveable(phase.alreadyReviewed) { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text("¿Esto es lo que escribiste?") },
         text = {
             Column(Modifier.testIds().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1454,9 +1473,10 @@ private const val TEST_TEXT = "어제 친구을 만나요. 공원에 갔어요."
 @Composable
 private fun PasteDialog(onSubmit: (String) -> Unit, onDismiss: () -> Unit) {
     val pasteText = rememberPasteText()
-    var text by remember { mutableStateOf("") }
+    var text by rememberSaveable { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text("Pega la respuesta del chat") },
         text = {
             Column {

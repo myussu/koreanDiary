@@ -92,6 +92,9 @@ object SentenceLemmas {
         }.toList()
     }
 
+    /** ¿Una de las piezas de [word] es [form] como palabra (공부 en 공부했어요), no como partícula ni terminación? */
+    internal fun hasPiece(word: SentenceWord, form: String): Boolean = word.pieces.any { it.form == form && it.tag in NOMINALES }
+
     /** La palabra más larga de las piezas que el diccionario tiene, rearmada con el analizador. */
     private fun withDictionary(analyzer: SentenceAnalyzer, dictionary: KoreanDictionary, ms: List<Morph>): String? {
         for (j in ms.size downTo 1) {
