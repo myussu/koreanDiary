@@ -35,14 +35,6 @@ impl Trazo {
         (min + max) / 2.0
     }
 
-    fn min_x(&self) -> f32 {
-        self.puntos.iter().map(|p| p.x).fold(f32::MAX, f32::min)
-    }
-
-    fn max_x(&self) -> f32 {
-        self.puntos.iter().map(|p| p.x).fold(f32::MIN, f32::max)
-    }
-
     /// Igual que `InkStroke.lineIndex`: la línea es la del centro vertical del trazo.
     pub fn linea(&self, alto_linea: f32) -> usize {
         if !alto_linea.is_finite() || alto_linea < 1e-4 {
@@ -117,61 +109,135 @@ pub fn por_lineas(trazos: &[Trazo], alto_linea: f32) -> Vec<(usize, Vec<Trazo>)>
     for t in trazos.iter().filter(|t| !t.puntos.is_empty()) {
         lineas.entry(t.linea(alto_linea)).or_default().push(t.clone());
     }
-    lineas.into_iter().map(|(n, ts)| (n, orden_espacial(&ts))).collect()
+    lineas.into_iter().map(|(n, ts)| (n, orden_espacial(&ts, alto_linea))).collect()
 }
 
-/// Copia de `InkOrdering.spatialOrder` (sin reescribir tiempos: Windows no los recibe).
+/// Volver atrás más que esto (en altos de renglón) no pasa dentro de una sílaba: es una reescritura.
+const ATRAS_LEJOS: f32 = 0.8;
+/// Borrar y volver a escribir toma más que esto (ms); entre dos trazos seguidos casi nunca pasa tanto.
+const PAUSA_MS: i64 = 700;
+/// Hasta qué distancia una vocal a la derecha y arriba es de la misma sílaba que el 받침, al escribirlo.
+const ALCANCE_AL_ESCRIBIR: f32 = 0.35;
+/// Lo mismo al devolver un tramo a su lugar, más corto: a la derecha ya puede estar la sílaba siguiente.
+const ALCANCE_AL_UBICAR: f32 = 0.2;
+/// Un tramo más ancho que esto no es una vocal suelta (ㅏ, ㅓ, ㅣ), sino una sílaba.
+const ANCHO_VOCAL: f32 = 0.18;
+
+/// Copia de `InkOrdering.spatialOrder` (sin reescribir tiempos: Windows no los recibe). Se cambian juntas.
 ///
-/// Agrupa los trazos que se solapan en horizontal (sílabas/palabras), ordena los grupos de
-/// izquierda a derecha y, dentro de cada grupo, respeta los tramos escritos de corrido. Así una
-/// sílaba borrada y reescrita a mitad de línea vuelve a su lugar.
-pub fn orden_espacial(trazos: &[Trazo]) -> Vec<Trazo> {
-    let validos: Vec<&Trazo> = trazos.iter().filter(|t| !t.puntos.is_empty()).collect();
-    if validos.len() <= 1 {
-        return validos.into_iter().cloned().collect();
+/// Lo escrito de corrido se deja como está, aunque la pluma vuelva atrás: en 꾸, 났 o 많 el 받침 o la
+/// vocal empiezan más a la izquierda que la primera consonante, y ordenar esos trazos por su posición
+/// desarmaba la sílaba. Solo se mueve lo reescrito: una sílaba borrada y vuelta a escribir a mitad de
+/// línea queda al final, y ese tramo vuelve entero a su lugar.
+pub fn orden_espacial(trazos: &[Trazo], alto_linea: f32) -> Vec<Trazo> {
+    let mut ordenados: Vec<&Trazo> = Vec::with_capacity(trazos.len());
+    let mut tramo: Vec<&Trazo> = Vec::new();
+    for t in trazos.iter().filter(|t| !t.puntos.is_empty()) {
+        if !tramo.is_empty() && empieza_tramo(t, &tramo, &ordenados, alto_linea) {
+            ubicar(&mut tramo, &mut ordenados, alto_linea);
+        }
+        tramo.push(t);
     }
-    let mut limites: Vec<(usize, f32, f32)> =
-        validos.iter().enumerate().map(|(i, t)| (i, t.min_x(), t.max_x())).collect();
-    // sortedBy de Kotlin es estable, igual que sort_by.
-    limites.sort_by(|a, b| a.1.total_cmp(&b.1));
+    ubicar(&mut tramo, &mut ordenados, alto_linea);
+    ordenados.into_iter().cloned().collect()
+}
 
-    let mut grupos: Vec<Vec<usize>> = Vec::new();
-    let mut max_grupo = f32::NEG_INFINITY;
-    for (i, min_x, max_x) in limites {
-        if grupos.is_empty() || min_x > max_grupo {
-            grupos.push(vec![i]);
-            max_grupo = max_x;
-        } else {
-            grupos.last_mut().unwrap().push(i);
-            max_grupo = max_grupo.max(max_x);
+/// ¿`t` ya no sigue lo que se venía escribiendo en `tramo`? `previos`: lo escrito antes de ese tramo.
+fn empieza_tramo(t: &Trazo, tramo: &[&Trazo], previos: &[&Trazo], alto: f32) -> bool {
+    let caja = Caja::de(&[t]);
+    let derecha = Caja::de(tramo).max_x;
+    // Hacia adelante solo se corta al pasar por encima de algo que ya estaba.
+    if caja.min_x > derecha {
+        return previos.iter().map(|p| Caja::de(&[p])).any(|p| p.centro_x() > derecha && p.centro_x() < caja.min_x);
+    }
+    if derecha - caja.max_x > alto * ATRAS_LEJOS {
+        return true;
+    }
+    let anterior = tramo[tramo.len() - 1];
+    let pausa = t.puntos[0].t.saturating_sub(anterior.puntos[anterior.puntos.len() - 1].t);
+    if (0..=PAUSA_MS).contains(&pausa) {
+        return false;
+    }
+    // Tras una pausa, lo delata un trazo de más a la derecha que se lee después; pegado no cuenta: es la misma letra.
+    tramo.iter().map(|o| Caja::de(&[o])).any(|o| {
+        let separado = o.min_x - caja.max_x > alto * 0.1 || o.min_y > caja.max_y;
+        separado && o.centro_x() >= caja.centro_x() && lectura(&caja, &o, alto, ALCANCE_AL_ESCRIBIR) < 0
+    })
+}
+
+/// Pone `tramo` entero donde menos trazos quedan del lado equivocado; si da igual, al final. Lo deja vacío.
+fn ubicar<'a>(tramo: &mut Vec<&'a Trazo>, ordenados: &mut Vec<&'a Trazo>, alto: f32) {
+    if tramo.is_empty() {
+        return;
+    }
+    let caja = Caja::de(tramo);
+    let lados: Vec<i32> = ordenados.iter().map(|o| lectura(&caja, &Caja::de(&[o]), alto, ALCANCE_AL_UBICAR)).collect();
+    let mut mal = lados.iter().filter(|l| **l > 0).count() as i32; // con el tramo delante de todo
+    let mut mejor = mal;
+    let mut lugar = 0;
+    for (i, lado) in lados.iter().enumerate() {
+        mal -= lado;
+        if mal <= mejor {
+            mejor = mal;
+            lugar = i + 1;
         }
     }
+    ordenados.splice(lugar..lugar, tramo.drain(..));
+}
 
-    let mut ordenados = Vec::with_capacity(validos.len());
-    for mut grupo in grupos {
-        grupo.sort_unstable();
-        let mut tramos: Vec<Vec<usize>> = Vec::new();
-        let mut ultimo: isize = -2;
-        let mut max_tramo = f32::NEG_INFINITY;
-        for idx in grupo {
-            let (min_x, max_x) = (validos[idx].min_x(), validos[idx].max_x());
-            if tramos.is_empty() || idx as isize != ultimo + 1 || min_x > max_tramo {
-                tramos.push(vec![idx]);
-                max_tramo = max_x;
-            } else {
-                tramos.last_mut().unwrap().push(idx);
-                max_tramo = max_tramo.max(max_x);
-            }
-            ultimo = idx as isize;
-        }
-        tramos.sort_by(|a, b| {
-            let ma = a.iter().map(|&i| validos[i].min_x()).fold(f32::MAX, f32::min);
-            let mb = b.iter().map(|&i| validos[i].min_x()).fold(f32::MAX, f32::min);
-            ma.total_cmp(&mb)
-        });
-        ordenados.extend(tramos.into_iter().flatten().map(|i| validos[i].clone()));
+/// Qué se lee primero: -1 el tramo `caja`, 1 el trazo `o`, 0 si da igual (uno encima del otro).
+fn lectura(caja: &Caja, o: &Caja, alto: f32, alcance: f32) -> i32 {
+    let roce = alto * 0.05;
+    let vertical = if caja.centro_y() < o.centro_y() && caja.max_y <= o.min_y + roce {
+        -1
+    } else if caja.centro_y() > o.centro_y() && caja.min_y >= o.max_y - roce {
+        1
+    } else {
+        0
+    };
+    let encima = caja.max_x.min(o.max_x) - caja.min_x.max(o.min_x);
+    let angosto = (caja.max_x - caja.min_x).min(o.max_x - o.min_x);
+    if encima >= 0.0 && encima >= angosto / 2.0 {
+        return vertical;
     }
-    ordenados
+    let a_la_izquierda = caja.centro_x() < o.centro_x();
+    // La vocal va a la derecha y arriba del 받침, pero se escribe antes.
+    let misma_silaba = -encima <= alto * alcance;
+    if a_la_izquierda && vertical > 0 && misma_silaba {
+        return 1;
+    }
+    if !a_la_izquierda && vertical < 0 && misma_silaba && caja.max_x - caja.min_x <= alto * ANCHO_VOCAL {
+        return -1;
+    }
+    if a_la_izquierda { -1 } else { 1 }
+}
+
+struct Caja {
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+}
+
+impl Caja {
+    fn de(trazos: &[&Trazo]) -> Caja {
+        let mut c = Caja { min_x: f32::MAX, max_x: f32::MIN, min_y: f32::MAX, max_y: f32::MIN };
+        for p in trazos.iter().flat_map(|t| &t.puntos) {
+            c.min_x = c.min_x.min(p.x);
+            c.max_x = c.max_x.max(p.x);
+            c.min_y = c.min_y.min(p.y);
+            c.max_y = c.max_y.max(p.y);
+        }
+        c
+    }
+
+    fn centro_x(&self) -> f32 {
+        (self.min_x + self.max_x) / 2.0
+    }
+
+    fn centro_y(&self) -> f32 {
+        (self.min_y + self.max_y) / 2.0
+    }
 }
 
 #[cfg(test)]
@@ -223,7 +289,7 @@ mod tests {
         let a = trazo(0.0, 0.1, 0.05);
         let c = trazo(0.4, 0.5, 0.05);
         let b = trazo(0.2, 0.3, 0.05);
-        let orden = orden_espacial(&[a.clone(), c.clone(), b.clone()]);
+        let orden = orden_espacial(&[a.clone(), c.clone(), b.clone()], 0.15);
         assert_eq!(orden, vec![a, b, c]);
     }
 
@@ -233,8 +299,62 @@ mod tests {
         let t1 = trazo(0.10, 0.20, 0.05);
         let t2 = trazo(0.12, 0.18, 0.06);
         let t3 = trazo(0.11, 0.19, 0.07);
-        let orden = orden_espacial(&[t1.clone(), t2.clone(), t3.clone()]);
+        let orden = orden_espacial(&[t1.clone(), t2.clone(), t3.clone()], 0.15);
         assert_eq!(orden, vec![t1, t2, t3]);
+    }
+
+    /// «꾸많았» trazo por trazo (x0, y0, x1, y1), con las mismas formas que `InkOrderingTest` (alto 100).
+    fn silabas() -> Vec<Vec<[f32; 4]>> {
+        vec![
+            vec![[4., 10., 24., 40.], [30., 10., 54., 44.], [0., 48., 52., 54.], [30., 56., 32., 80.]],
+            vec![
+                [73., 10., 75., 40.], [72., 10., 96., 40.], [73., 40., 94., 42.], [110., 8., 114., 42.], [114., 24., 124., 26.],
+                [66., 58., 88., 80.], [96., 56., 110., 58.], [92., 62., 114., 64.], [98., 66., 114., 84.],
+            ],
+            vec![
+                [146., 10., 164., 32.], [178., 8., 181., 32.], [184., 26., 194., 28.],
+                [138., 56., 148., 74.], [144., 62., 160., 70.], [161., 54., 176., 74.], [170., 60., 184., 70.],
+            ],
+        ]
+    }
+
+    /// Escribe las sílabas en ese orden, con `entre` ms entre trazos y `pausa` ms antes de cada sílaba.
+    fn escribir(silabas: &[Vec<[f32; 4]>], entre: i64, pausa: i64) -> Vec<Trazo> {
+        let mut t = 0;
+        let mut trazos = Vec::new();
+        for silaba in silabas {
+            t += pausa - entre;
+            for [x0, y0, x1, y1] in silaba {
+                t += entre;
+                trazos.push(Trazo { puntos: vec![Punto { x: *x0, y: *y0, t, p: 0.5 }, Punto { x: *x1, y: *y1, t: t + 100, p: 0.5 }] });
+                t += 100;
+            }
+        }
+        trazos
+    }
+
+    fn formas(trazos: &[Trazo]) -> Vec<[f32; 4]> {
+        trazos.iter().map(|t| [t.puntos[0].x, t.puntos[0].y, t.puntos[1].x, t.puntos[1].y]).collect()
+    }
+
+    #[test]
+    fn lo_escrito_de_corrido_no_se_desarma() {
+        let s = silabas();
+        let escrito = s.concat();
+        assert_eq!(formas(&orden_espacial(&escribir(&s, 150, 150), 100.)), escrito);
+        // Pensar antes de cada trazo tampoco lo cambia.
+        assert_eq!(formas(&orden_espacial(&escribir(&s, 5_000, 5_000), 100.)), escrito);
+    }
+
+    #[test]
+    fn cualquier_silaba_reescrita_vuelve_a_su_lugar() {
+        let s = silabas();
+        for k in 0..s.len() {
+            let mut orden = s.clone();
+            let reescrita = orden.remove(k);
+            orden.push(reescrita);
+            assert_eq!(formas(&orden_espacial(&escribir(&orden, 150, 1_500), 100.)), s.concat(), "sílaba {k}");
+        }
     }
 
     #[test]

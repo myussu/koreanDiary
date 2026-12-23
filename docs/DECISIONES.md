@@ -373,3 +373,16 @@ La implementación está en `Fsrs.kt`, `SuggestionEngine.kt`, `Repositories.kt`,
   - Oraciones: `DictionaryCloze.kt` (`mention`), `NounParticles.kt`, `WorkbookCards.kt` (`mentions`), `TargetHelp.kt` (`stemIn`).
   - Pantallas: `PageViewModel.kt`, `PageScreen.kt`, `WorkbookViewModel.kt`, `ImportScreen.kt`, `StudyEditorDialogs.kt`, `ExternalChatScreen.kt`.
   - Pruebas: `WordInSentenceTest.kt`, `StudyAnkiFeatureTest.kt`, `ExternalChatTest.kt`, `WorkbookAuditFixesTest.kt`; en el emulador, `EmulatorFlowsTest.kt` (cómo correrlas: `docs/PRUEBAS.md`); en la PC, `DesktopAuditFixesTest.kt`.
+
+## D-21 · En qué orden recibe los trazos el reconocedor de letra
+- **Fecha:** 2026-12-23
+- **Contexto:** «Revisar» leía mal letra clara: 자구 por 자꾸, 없었어요 por 입었어요, 많이어요 por 많이 났어요. Los reconocedores (ML Kit y Windows Ink) dependen del orden de los trazos, y desde el 2026-11-05 la app los ordenaba de izquierda a derecha en cada renglón, para que una palabra borrada y reescrita volviera a su lugar. Esa regla desarmaba sílabas escritas normalmente: en 꾸, 났, 었 o 많 el 받침 o la vocal empiezan más a la izquierda que la primera consonante. La PC tenía la misma regla copiada, así que parte de la mala lectura que motivó D-10 venía de aquí y no de Windows Ink.
+- **Decisión:**
+  - **Lo escrito de corrido no se reordena.** Los trazos van en el orden en que se escribieron.
+  - **Solo se mueve lo reescrito, y entero.** Un tramo es una reescritura si la pluma vuelve atrás más de 0,8 renglones, si tras una pausa de más de 0,7 s escribe a la izquierda de algo que se lee después, o si salta por encima de lo que ya estaba. Ese tramo va donde menos trazos quedan del lado equivocado. Un 받침 bajo su vocal no es una reescritura, aunque se piense mucho antes de escribirlo.
+  - **La misma regla en el celular y en la PC** (Kotlin y Rust): se cambian juntas.
+- **Medido** con cuatro renglones copiados de capturas reales: ML Kit fallaba en las mismas sílabas que en el celular y ahora lee todas bien, también con cada sílaba borrada y reescrita (33 de 33). Windows Ink pasó de «모많이 있어요» y «옷을 요있어요» a «많이 났어요» y «옷을입었어요». Lo que queda son espacios.
+- **Opciones descartadas:**
+  - *Quitar el orden y mandar siempre los trazos como se escribieron:* una palabra reescrita en medio se leería al final del renglón.
+  - *Leer siempre la imagen con IA:* gasta cuota y necesita red (D-10); el problema no era el reconocedor.
+- **Cómo cambiarlo en el futuro:** `InkOrdering` en `shared/src/commonMain/kotlin/com/jorge/koreandiary/ink/Ink.kt` y `orden_espacial` en `desktop/prueba-reconocedor/src/tinta.rs`; pruebas en `InkOrderingTest.kt` y en el mismo `tinta.rs`.

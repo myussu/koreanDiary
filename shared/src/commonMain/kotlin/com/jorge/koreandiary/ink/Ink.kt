@@ -46,6 +46,7 @@ data class InkStroke(val points: List<InkPoint>) {
         maxY = if (empty) 0f else y1
     }
 
+    val centerX: Float get() = (minX + maxX) / 2f
     val centerY: Float get() = (minY + maxY) / 2f
 
     fun lineIndex(lineHeight: Float): Int = floor(centerY / lineHeight).toInt().coerceAtLeast(0)
@@ -203,53 +204,109 @@ class InkJsonWriter {
 /**
  * Prepara los trazos de una línea para el reconocedor, que depende del ORDEN de escritura.
  *
- * Al borrar y reescribir una palabra, sus trazos nuevos quedan al final aunque estén a la mitad
- * de la línea; y tras reiniciar el celular los tiempos guardados pueden quedar invertidos.
- * Aquí se agrupan los trazos que se solapan en horizontal (sílabas/palabras), los grupos se
- * ordenan de izquierda a derecha y dentro de cada grupo se respeta el orden original.
- * Luego se reescriben los tiempos para que sean crecientes, conservando la duración de cada trazo.
+ * Lo escrito de corrido se deja como está, aunque la pluma vuelva atrás: en 꾸, 났 o 많 el 받침 o la
+ * vocal empiezan más a la izquierda que la primera consonante, y ordenar esos trazos por su posición
+ * desarmaba la sílaba (ML Kit leía 자구 por 자꾸 y 샀어요 por 났어요, 2026-12-23).
+ *
+ * Solo se mueve lo reescrito. Al borrar y reescribir una palabra, sus trazos nuevos quedan al final
+ * aunque estén a la mitad de la línea: ese tramo vuelve entero a su lugar. Luego se reescriben los
+ * tiempos para que sean crecientes (tras reiniciar el celular pueden quedar invertidos), conservando
+ * la duración de cada trazo.
+ *
+ * `orden_espacial` en `desktop/prueba-reconocedor/src/tinta.rs` es una copia: se cambian juntas.
  */
 object InkOrdering {
     private const val GAP_MS = 60L
 
-    fun spatialOrder(strokes: List<InkStroke>): List<InkStroke> {
-        val valid = strokes.filter { it.points.isNotEmpty() }
-        if (valid.size <= 1) return retime(valid)
-        val bounds = valid.mapIndexed { i, s -> Triple(i, s.points.minOf { it.x }, s.points.maxOf { it.x }) }
-            .sortedBy { it.second }
-        val clusters = mutableListOf<MutableList<Int>>()
-        var clusterMaxX = Float.NEGATIVE_INFINITY
-        for ((i, minX, maxX) in bounds) {
-            if (clusters.isEmpty() || minX > clusterMaxX) {
-                clusters += mutableListOf(i)
-                clusterMaxX = maxX
-            } else {
-                clusters.last() += i
-                clusterMaxX = maxOf(clusterMaxX, maxX)
+    /** Volver atrás más que esto (en altos de renglón) no pasa dentro de una sílaba: es una reescritura. */
+    private const val FAR_BACK = 0.8f
+
+    /** Borrar y volver a escribir toma más que esto; entre dos trazos seguidos casi nunca pasa tanto. */
+    private const val PAUSE_MS = 700L
+
+    /** Hasta qué distancia una vocal a la derecha y arriba es de la misma sílaba que el 받침, al escribirlo. */
+    private const val WRITING_REACH = 0.35f
+
+    /** Lo mismo al devolver un tramo a su lugar, más corto: a la derecha ya puede estar la sílaba siguiente. */
+    private const val PLACING_REACH = 0.2f
+
+    /** Un tramo más ancho que esto no es una vocal suelta (ㅏ, ㅓ, ㅣ), sino una sílaba. */
+    private const val VOWEL_WIDTH = 0.18f
+
+    fun spatialOrder(strokes: List<InkStroke>, lineHeight: Float): List<InkStroke> {
+        var ordered = emptyList<InkStroke>()
+        var run = mutableListOf<InkStroke>()
+        for (s in strokes) {
+            if (s.points.isEmpty()) continue
+            if (run.isNotEmpty() && startsRun(s, run, ordered, lineHeight)) {
+                ordered = place(run, ordered, lineHeight)
+                run = mutableListOf()
+            }
+            run += s
+        }
+        return retime(place(run, ordered, lineHeight))
+    }
+
+    /** ¿[s] ya no sigue lo que se venía escribiendo en [run]? [older]: lo escrito antes de ese tramo. */
+    private fun startsRun(s: InkStroke, run: List<InkStroke>, older: List<InkStroke>, lineHeight: Float): Boolean {
+        val right = run.maxOf { it.maxX }
+        // Hacia adelante solo se corta al pasar por encima de algo que ya estaba.
+        if (s.minX > right) return older.any { it.centerX > right && it.centerX < s.minX }
+        if (right - s.maxX > lineHeight * FAR_BACK) return true
+        val pause = s.points.first().t - run.last().points.last().t
+        if (pause in 0..PAUSE_MS) return false
+        // Tras una pausa, lo delata un trazo de más a la derecha que se lee después; pegado no cuenta: es la misma letra.
+        val box = Box(listOf(s))
+        return run.any {
+            val apart = it.minX - s.maxX > lineHeight * 0.1f || it.minY > s.maxY
+            apart && it.centerX >= s.centerX && reading(box, it, lineHeight, WRITING_REACH) < 0
+        }
+    }
+
+    /** Pone [run] entero donde menos trazos de [ordered] quedan del lado equivocado; si da igual, al final. */
+    private fun place(run: List<InkStroke>, ordered: List<InkStroke>, lineHeight: Float): List<InkStroke> {
+        if (ordered.isEmpty() || run.isEmpty()) return ordered + run
+        val box = Box(run)
+        val sides = ordered.map { reading(box, it, lineHeight, PLACING_REACH) }
+        var wrong = sides.count { it > 0 } // con el tramo delante de todo
+        var best = wrong
+        var at = 0
+        sides.forEachIndexed { i, side ->
+            wrong -= side
+            if (wrong <= best) {
+                best = wrong
+                at = i + 1
             }
         }
-        // Dentro de cada grupo: tramos escritos de corrido (índices consecutivos que avanzan o se solapan),
-        // ordenados de izquierda a derecha. Así una sílaba reescrita en medio de una palabra queda en su lugar.
-        val ordered = clusters.flatMap { c ->
-            val segments = mutableListOf<MutableList<Int>>()
-            var lastIdx = -2
-            var segMaxX = Float.NEGATIVE_INFINITY
-            for (idx in c.sorted()) {
-                val minX = valid[idx].points.minOf { it.x }
-                val maxX = valid[idx].points.maxOf { it.x }
-                if (segments.isEmpty() || idx != lastIdx + 1 || minX > segMaxX) {
-                    segments += mutableListOf(idx)
-                    segMaxX = maxX
-                } else {
-                    segments.last() += idx
-                    segMaxX = maxOf(segMaxX, maxX)
-                }
-                lastIdx = idx
-            }
-            segments.sortedBy { seg -> seg.minOf { valid[it].points.minOf { p -> p.x } } }
-                .flatten().map { valid[it] }
+        return ordered.subList(0, at) + run + ordered.subList(at, ordered.size)
+    }
+
+    /** Qué se lee primero: -1 el tramo [box], 1 el trazo [s], 0 si da igual (uno encima del otro). */
+    private fun reading(box: Box, s: InkStroke, lineHeight: Float, reach: Float): Int {
+        val touch = lineHeight * 0.05f
+        val vertical = when {
+            box.centerY < s.centerY && box.maxY <= s.minY + touch -> -1
+            box.centerY > s.centerY && box.minY >= s.maxY - touch -> 1
+            else -> 0
         }
-        return retime(ordered)
+        val overlap = minOf(box.maxX, s.maxX) - maxOf(box.minX, s.minX)
+        val narrow = minOf(box.maxX - box.minX, s.maxX - s.minX)
+        if (overlap >= 0f && overlap >= narrow / 2) return vertical
+        val boxIsLeft = box.centerX < s.centerX
+        // La vocal va a la derecha y arriba del 받침, pero se escribe antes.
+        val sameSyllable = -overlap <= lineHeight * reach
+        if (boxIsLeft && vertical > 0 && sameSyllable) return 1
+        if (!boxIsLeft && vertical < 0 && sameSyllable && box.maxX - box.minX <= lineHeight * VOWEL_WIDTH) return -1
+        return if (boxIsLeft) -1 else 1
+    }
+
+    private class Box(strokes: List<InkStroke>) {
+        val minX = strokes.minOf { it.minX }
+        val maxX = strokes.maxOf { it.maxX }
+        val minY = strokes.minOf { it.minY }
+        val maxY = strokes.maxOf { it.maxY }
+        val centerX get() = (minX + maxX) / 2
+        val centerY get() = (minY + maxY) / 2
     }
 
     private fun retime(strokes: List<InkStroke>): List<InkStroke> {
