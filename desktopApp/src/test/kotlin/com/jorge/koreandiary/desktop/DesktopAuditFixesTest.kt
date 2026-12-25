@@ -167,12 +167,12 @@ class DesktopAuditFixesTest {
             waitForText("Chat externo")
             onNodeWithText("Chat externo").performClick()
             waitForText("Planes", substring = true)
-            onAllNodesWithText("Planes", substring = true)[0].performScrollTo().performClick()
+            openSession()
             waitForText("Registrar en Estudio (2)")
             onNodeWithText("Registrar en Estudio (2)").performScrollTo().performClick()
             onNodeWithText("‹ Sesiones").performScrollTo().performClick()
             waitForText("Planes", substring = true)
-            onAllNodesWithText("Planes", substring = true)[0].performScrollTo().performClick()
+            openSession()
             waitForText("Registrado en Estudio", substring = true)
             assertTrue(onAllNodesWithText("Registrar en Estudio", substring = true).fetchSemanticsNodes().isEmpty())
             screenshot("chat-externo-registrado")
@@ -242,7 +242,7 @@ class DesktopAuditFixesTest {
             waitForText("Chat externo")
             onNodeWithText("Chat externo").performClick()
             waitForText("Planes", substring = true)
-            onAllNodesWithText("Planes", substring = true)[0].performScrollTo().performClick()
+            openSession()
             waitForText("Registrar en Estudio (3)")
             waitForText("No en dicc.")
             onAllNodesWithText("No en dicc.").assertCountEquals(2)
@@ -251,6 +251,17 @@ class DesktopAuditFixesTest {
     }
 
     private fun uiTest(block: suspend ComposeUiTest.() -> Unit) = runComposeUiTest(testTimeout = 5.minutes, block = block)
+
+    /**
+     * Abre la sesión «Planes» de la lista. Las sugerencias de arriba llegan un poco después y la corren hacia abajo: si es justo
+     * entre acercarla y el clic, el clic cae en otro lado y hay que repetirlo (el 2026-12-25 frenó la versión de la PC en Actions).
+     */
+    private fun ComposeUiTest.openSession() = waitUntil(timeoutMillis = 20_000) {
+        mainClock.advanceTimeBy(32)
+        val open = onAllNodesWithText("‹ Sesiones").fetchSemanticsNodes().isNotEmpty()
+        if (!open) onAllNodesWithText("Planes", substring = true)[0].performScrollTo().performClick()
+        open
+    }
 
     private fun ComposeUiTest.waitForText(label: String, substring: Boolean = false) = waitUntil(timeoutMillis = 20_000) {
         mainClock.advanceTimeBy(32)
