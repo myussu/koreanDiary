@@ -10,6 +10,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
+/** No se pudo, y [message] ya dice por qué en español; cualquier otro error es de AnkiDroid, en inglés. */
+class AnkiStop(message: String) : IllegalStateException(message)
+
+private fun stop(why: String): Nothing = throw AnkiStop(why)
+
 /**
  * Manda a AnkiDroid las tarjetas del workbook ([WorkbookCards]) con audio: lo que ya está en Anki no se repite,
  * el audio sale de un pedido a la voz de Gemini por página (cortado por las pausas, [CardAudio]) o, si no hay,
@@ -92,8 +97,8 @@ class AnkiMiner(private val c: AppContainer) {
         createMissing: Boolean,
         progress: (String) -> Unit,
     ): Outcome = withContext(Dispatchers.IO) {
-        check(droid.installed()) { "AnkiDroid no está instalado." }
-        check(droid.permitted()) { "falta el permiso para usar AnkiDroid." }
+        if (!droid.installed()) stop("AnkiDroid no está instalado.")
+        if (!droid.permitted()) stop("Falta el permiso para usar AnkiDroid.")
         progress("Buscando los tipos de nota de Maru…")
         var wordType = if (words.isEmpty()) null else droid.noteType(MaruCards.WORD_MODEL)
         var sentenceType = if (sentences.isEmpty()) null else droid.noteType(MaruCards.SENTENCE_MODEL)
@@ -104,7 +109,7 @@ class AnkiMiner(private val c: AppContainer) {
         if (missing.isNotEmpty()) {
             if (!createMissing) return@withContext Outcome.MissingTypes(missing.map { it.name })
             for (spec in missing) {
-                val created = droid.createNoteType(spec) ?: error("AnkiDroid no pudo crear «${spec.name}».")
+                val created = droid.createNoteType(spec) ?: stop("AnkiDroid no pudo crear «${spec.name}».")
                 if (spec == MaruCards.WORD_NOTE_TYPE) wordType = created else sentenceType = created
             }
         }
@@ -116,8 +121,8 @@ class AnkiMiner(private val c: AppContainer) {
         val alreadyKeys = (words.map { WorkbookCards.key(it) } + sentences.map { WorkbookCards.key(it) }).filter { it in already }.toSet()
         if (newWords.isEmpty() && newSentences.isEmpty()) return@withContext Outcome.Sent(0, 0, alreadyKeys.size, alreadyKeys, null)
 
-        val wordDeckId = if (newWords.isEmpty()) null else droid.deckId(wordDeck) ?: error("AnkiDroid no pudo abrir el mazo «$wordDeck».")
-        val sentenceDeckId = if (newSentences.isEmpty()) null else droid.deckId(sentenceDeck) ?: error("AnkiDroid no pudo abrir el mazo «$sentenceDeck».")
+        val wordDeckId = if (newWords.isEmpty()) null else droid.deckId(wordDeck) ?: stop("AnkiDroid no pudo abrir el mazo «$wordDeck».")
+        val sentenceDeckId = if (newSentences.isEmpty()) null else droid.deckId(sentenceDeck) ?: stop("AnkiDroid no pudo abrir el mazo «$sentenceDeck».")
 
         val audio = sounds(CardAudio.texts(newWords, newSentences), progress)
         progress("Pasando el audio a AnkiDroid…")
@@ -170,7 +175,7 @@ class AnkiMiner(private val c: AppContainer) {
     suspend fun addMeaning(card: WordCard, noteId: Long, progress: (String) -> Unit): AnkiSendResult = withContext(Dispatchers.IO) {
         progress("Buscando tu tarjeta en AnkiDroid…")
         val type = wordType()
-        fun now() = notesOf(type, listOf(card.word)).firstOrNull { it.id == noteId } ?: error(CardMeanings.goneMessage(card))
+        fun now() = notesOf(type, listOf(card.word)).firstOrNull { it.id == noteId } ?: stop(CardMeanings.goneMessage(card))
         // Antes de grabar el sonido, para no gastar cuota si la tarjeta ya no está o ya lo dice.
         if (now().toAnkiNote().says(card)) return@withContext CardMeanings.meaningResult(card, added = false, note = null)
         val audio = sounds(listOf(card.sentence.trim()).filter { it.isNotEmpty() }, progress)
@@ -179,7 +184,7 @@ class AnkiMiner(private val c: AppContainer) {
         // Grabar tarda: se escribe sobre lo que la nota dice ahora.
         val note = now()
         val examples = CardMeanings.withMeaning(note.fields, card, sound[card.sentence.trim()].orEmpty())
-        if (examples != null) check(droid.update(type, note, mapOf("Examples" to examples))) { "AnkiDroid no cambió la tarjeta." }
+        if (examples != null && !droid.update(type, note, mapOf("Examples" to examples))) stop("AnkiDroid no cambió la tarjeta.")
         CardMeanings.meaningResult(card, added = examples != null, note = noteOf(audio, sound))
     }
 
@@ -190,12 +195,12 @@ class AnkiMiner(private val c: AppContainer) {
         if (notesOf(type, listOf(card.word)).any { it.toAnkiNote().says(card) }) {
             return@withContext CardMeanings.meaningResult(card, added = false, note = null)
         }
-        val deckId = droid.deckId(deck) ?: error("AnkiDroid no pudo abrir el mazo «$deck».")
+        val deckId = droid.deckId(deck) ?: stop("AnkiDroid no pudo abrir el mazo «$deck».")
         val audio = sounds(CardAudio.texts(listOf(card), emptyList()), progress)
         val sound = stored(audio)
         progress("Agregando la tarjeta…")
         val fields = CardMeanings.apart(MaruCards.wordFields(card, sound[card.word.trim()].orEmpty(), sound[card.sentence.trim()].orEmpty()))
-        check(droid.addNotes(type, deckId, listOf(MaruCards.inOrder(type.fields, fields) to card.tags)) == 1) { "AnkiDroid no agregó la tarjeta." }
+        if (droid.addNotes(type, deckId, listOf(MaruCards.inOrder(type.fields, fields) to card.tags)) != 1) stop("AnkiDroid no agregó la tarjeta.")
         // La tarjeta nueva ya está: que la otra no se pueda cambiar no la deshace, se avisa.
         val other = runCatching {
             for (note in notesOf(type, listOf(card.word))) {
@@ -206,9 +211,9 @@ class AnkiMiner(private val c: AppContainer) {
     }
 
     private fun wordType(): AnkiDroid.NoteType {
-        check(droid.installed()) { "AnkiDroid no está instalado." }
-        check(droid.permitted()) { "falta el permiso para usar AnkiDroid." }
-        return droid.noteType(MaruCards.WORD_MODEL) ?: error("Falta el tipo de nota «${MaruCards.WORD_MODEL}» en AnkiDroid.")
+        if (!droid.installed()) stop("AnkiDroid no está instalado.")
+        if (!droid.permitted()) stop("Falta el permiso para usar AnkiDroid.")
+        return droid.noteType(MaruCards.WORD_MODEL) ?: stop("Falta el tipo de nota «${MaruCards.WORD_MODEL}» en AnkiDroid.")
     }
 
     private class Audio(val files: Map<String, File>, val note: String?)

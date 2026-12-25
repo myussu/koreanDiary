@@ -10,6 +10,8 @@ Cambios: se guardan palabras, gramática, modismos y refranes, con la traducció
 algunos ejemplos, la pronunciación y los sinónimos y contrarios; la app cambia algunas palabras
 de España por las de Perú al mostrarlas. Estos archivos se comparten con la misma licencia.
 Formato: tools/build_dictionary.py
+verb_en.tsv y senses_en.tsv: la traducción al inglés del mismo diccionario
+(tools/import_verb_en_from_nikl.py y tools/import_senses_en_from_nikl.py), con la misma licencia.
 
 Significado de cada hanja (훈음, hanja.jsonl): data/hanja/hanja.txt de libhangul,
 https://github.com/libhangul/libhangul

@@ -7,6 +7,8 @@ import com.jorge.koreandiary.anki.AnkiDecks
 import com.jorge.koreandiary.anki.AnkiImportWord
 import com.jorge.koreandiary.anki.AnkiSnapshot
 import com.jorge.koreandiary.anki.AnkiStage
+import com.jorge.koreandiary.anki.WordCard
+import com.jorge.koreandiary.anki.WorkbookCards
 import com.jorge.koreandiary.data.DiaryRepository
 import com.jorge.koreandiary.data.db.GrammarPoint
 import com.jorge.koreandiary.data.db.PageKind
@@ -228,6 +230,42 @@ class StudyAnkiFeatureTest {
         } finally {
             db.close()
         }
+    }
+
+    /** Maru escribe el nivel en inglés: «TOPIK 1» o, si solo lo dice el diccionario, «Beginner». */
+    @Test
+    fun theLevelOfAMaruCardIsReadAsOurs() = runBlocking {
+        val expected = mapOf(
+            "TOPIK 1" to "1급", "TOPIK 6" to "6급", "topik 3" to "3급", "<span class=\"level\">TOPIK 2</span>" to "2급",
+            "Beginner" to "초급", "Intermediate" to "중급", "Advanced" to "고급",
+            // Lo que ya entendía, y lo que no es un nivel conocido, queda como está.
+            "1급" to "1급", "초급" to "초급", "4A" to "4A", "TOPIK 7" to "TOPIK 7", "TOPIK II" to "TOPIK II",
+            "" to "desconocido", "  " to "desconocido", "desconocido" to "desconocido",
+        )
+        expected.forEach { (raw, level) -> assertEquals("«$raw»", level, AnkiDecks.mapLevel(raw)) }
+        assertEquals("desconocido", AnkiDecks.mapLevel(null))
+
+        val db = memoryDb()
+        try {
+            val study = StudyRepository(db, testCatalog())
+            fun word(form: String, level: String) = AnkiImportWord(form, "sustantivo", "x", AnkiDecks.mapLevel(level), "2 Media", AnkiStage.NEW)
+            study.importFromAnki(listOf(word("의도", "Beginner"), word("장점", "TOPIK 5"), word("헬레틱", "Advanced")))
+            suspend fun level(form: String) = db.studyDao().findWord(form)!!.level
+            assertEquals("El estándar es más preciso que el diccionario", "4급", level("의도"))
+            assertEquals("Un nivel del 1 al 6 de la tarjeta manda, como antes", "5급", level("장점"))
+            assertEquals("Fuera del estándar, el del diccionario", "고급", level("헬레틱"))
+        } finally {
+            db.close()
+        }
+    }
+
+    /** En el celular, lo que solo está en la PC también cuenta como «ya en Anki»: el chat externo mandaba repetidas 가수 y 저녁. */
+    @Test
+    fun theSnapshotSaysWhichCardsYouAlreadyHave() {
+        val pc = AnkiSnapshot(1L, listOf("가수", "저녁").associateWith { AnkiCardInfo(it, "2 Media", AnkiStage.LEARNING) })
+        val cards = listOf(WordCard("가수"), WordCard(" 저녁 "), WordCard("저녁밥"))
+        assertEquals(cards.take(2).map(WorkbookCards::key).toSet(), pc.keysOf(cards))
+        assertTrue(pc.keysOf(emptyList()).isEmpty())
     }
 
     @Test

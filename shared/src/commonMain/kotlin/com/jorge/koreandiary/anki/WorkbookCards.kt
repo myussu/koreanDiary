@@ -4,8 +4,10 @@ import com.jorge.koreandiary.ai.WorkbookHints
 import com.jorge.koreandiary.ai.WorkbookReview
 import com.jorge.koreandiary.ai.ReviewStatus
 import com.jorge.koreandiary.data.standard.StandardCatalog
+import com.jorge.koreandiary.dictionary.BothMeanings
 import com.jorge.koreandiary.dictionary.DictionaryExplain
 import com.jorge.koreandiary.dictionary.GrammarMatch
+import com.jorge.koreandiary.dictionary.Hangul
 import com.jorge.koreandiary.dictionary.KoreanDictionary
 import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.NounParticles
@@ -79,7 +81,10 @@ object WorkbookCards {
     fun aiMeaningNote(card: WordCard): String =
         "«${card.meaningEs}», según la IA: no coincide con los del diccionario. Revísalo antes de enviarla."
 
-    /** Tarjeta `Maru Korean` a partir de una palabra de Estudio (sin IA: usa diccionario, estándar y tus oraciones). */
+    /**
+     * Tarjeta `Maru Korean` a partir de una palabra de Estudio (sin IA: usa diccionario, estándar y tus oraciones).
+     * [meaningEs]: el de tu lista; si lleva también el inglés ([BothMeanings]), cada uno va en su campo.
+     */
     fun studyWordCard(
         form: String,
         kind: String,
@@ -93,20 +98,21 @@ object WorkbookCards {
     ): WordCard {
         val base = form.trim()
         val verb = isVerb(base, kind, dictionary)
-        val candidateSentence = sentence?.trim().orEmpty()
+        val candidateSentence = sentence?.trim().orEmpty().takeIf(::hasContext).orEmpty()
         // Nunca adjuntar a la tarjeta de Anki una oración que realmente no contenga la palabra.
         val at = if (candidateSentence.isEmpty()) null else startOf(candidateSentence, base, verb, dictionary, analyzer)
         val cleanSentence = if (at != null) candidateSentence else ""
         // Entre varias que se escriben igual, la que dicen tu tipo y tu significado (D-22): 크다 adjetivo no es «crecer».
-        val choice = senseOf(dictionary, base, kind, meaningEs, cleanSentence, at, typeFirst = true)
+        val listed = BothMeanings.spanish(meaningEs)
+        val choice = senseOf(dictionary, base, kind, listed, cleanSentence, at, typeFirst = true)
         val entry = choice?.entry
         val pos = englishPos(entry?.pos) ?: englishKind(kind)
-        val saved = meaningEs?.trim()?.takeIf { it.isNotEmpty() }
+        val saved = listed?.trim()?.takeIf { it.isNotEmpty() }
             ?.takeUnless { m -> dictionary != null && runCatching { WordSense.filledFromAnother(dictionary, base, kind, m) }.getOrDefault(false) }
+            ?.let { m -> dictionary?.let { runCatching { WordSense.whole(it, base, m) }.getOrNull() } ?: m }
         val gloss = saved ?: choice?.gloss.orEmpty()
         val cardLevel = level.takeUnless { it.isBlank() || it == "desconocido" }
-            ?: catalog?.let { runCatching { it.word(base) }.getOrNull() }?.let { "${it.level}급" }
-            ?: entry?.level?.let(::dictionaryLevel).orEmpty()
+            ?: CardLevel.of(base, entry, dictionary, catalog)
         val verbUsage = if (pos == "verb" || entry?.pos == "동사") {
             dictionary?.let {
                 runCatching {
@@ -118,8 +124,8 @@ object WorkbookCards {
             ?: verbUsage?.cardText.orEmpty()
         return WordCard(
             word = base,
-            surface = at?.let { tokenAt(cleanSentence, it) } ?: base,
-            meaningEn = "",
+            surface = at?.let { tokenAt(cleanSentence, it, base) } ?: base,
+            meaningEn = BothMeanings.english(meaningEs),
             meaningEs = gloss,
             pronunciation = entry?.let { e -> runCatching { dictionary?.detail(e)?.pronunciation }.getOrNull() }.orEmpty(),
             pos = pos.orEmpty(),
@@ -263,7 +269,7 @@ object WorkbookCards {
         dictionary: KoreanDictionary?,
         analyzer: SentenceAnalyzer?,
         allowSingleFallback: Boolean,
-    ): Pair<String, String>? = sentences.firstOrNull { mentions(it.first, form, verb, dictionary, analyzer) }
+    ): Pair<String, String>? = sentences.firstOrNull { hasContext(it.first) && mentions(it.first, form, verb, dictionary, analyzer) }
         ?: if (allowSingleFallback && sentences.size == 1) sentences.first() else null
 
     internal fun isVerb(form: String, kind: String?, dictionary: KoreanDictionary?): Boolean =
@@ -335,14 +341,13 @@ object WorkbookCards {
             ?: verbUsage?.cardText.orEmpty()
         val card = WordCard(
             word = form,
-            surface = at?.let { tokenAt(sentence, it) } ?: form,
+            surface = at?.let { tokenAt(sentence, it, form) } ?: form,
             meaningEn = meaningEn.trim(),
             meaningEs = glossEs,
             pronunciation = entry?.let { e -> runCatching { dictionary?.detail(e)?.pronunciation }.getOrNull() }.orEmpty(),
             pos = pos.orEmpty(),
             usage = cardUsage,
-            level = catalog?.let { runCatching { it.word(form) }.getOrNull() }?.let { "${it.level}급" }
-                ?: entry?.level?.let(::dictionaryLevel).orEmpty(),
+            level = CardLevel.of(form, entry, dictionary, catalog),
             sentence = sentence,
             translation = if (sentence.isEmpty()) "" else translation.trim(),
             source = source,
@@ -472,6 +477,9 @@ object WorkbookCards {
         }
     }
 
+    /** ¿Sirve de oración para una tarjeta? Con una sola palabra («부지런하다.») no enseña cómo se usa (D-29). */
+    fun hasContext(sentence: String): Boolean = sentence.trim().split(SPACES).count { w -> w.any(Char::isLetterOrDigit) } > 1
+
     /**
      * ¿[sentence] usa [form]? Con sus partículas, conjugada (긴장되다 → 긴장됐는데) o en el verbo que sale de ella
      * (공부 → 공부했어요). Nunca dentro de otra palabra: antes bastaba con que las letras estuvieran ahí, y la
@@ -557,17 +565,32 @@ object WorkbookCards {
      */
     fun surfaceIn(sentence: String, form: String, verb: Boolean, dictionary: KoreanDictionary?, analyzer: SentenceAnalyzer?): String {
         val start = startOf(sentence, form, verb, dictionary, analyzer) ?: return form
-        return tokenAt(sentence, start) ?: form
+        return tokenAt(sentence, start, form) ?: form
     }
 
-    private fun tokenAt(sentence: String, at: Int): String? {
+    /**
+     * La palabra de [sentence] que pasa por [at]. Si [form] son varias (환경 오염), también las que siguen, mientras empiecen
+     * como las suyas (들다, 들어요); si no, solo la primera.
+     */
+    private fun tokenAt(sentence: String, at: Int, form: String): String? {
         if (at !in sentence.indices) return null
         var from = at
         while (from > 0 && !sentence[from - 1].isWhitespace()) from--
-        var to = at
-        while (to < sentence.length && !sentence[to].isWhitespace()) to++
+        fun endOf(start: Int): Int = (start until sentence.length).firstOrNull { sentence[it].isWhitespace() } ?: sentence.length
+        val first = endOf(at)
+        var to = first
+        for (word in form.trim().split(SPACES).drop(1)) {
+            val next = (to until sentence.length).firstOrNull { !sentence[it].isWhitespace() }
+            if (next == null || !startsAlike(sentence[next], word[0])) {
+                to = first
+                break
+            }
+            to = endOf(next)
+        }
         return sentence.substring(from, to).trim('.', '!', '?', ',', '…', '"', '\'', '“', '”', '(', ')').takeIf { it.isNotEmpty() }
     }
+
+    private fun startsAlike(a: Char, b: Char): Boolean = a == b || Hangul.parts(a)?.initial?.let { it == Hangul.parts(b)?.initial } == true
 
     /** La categoría del diccionario en inglés, con los nombres de Maru. */
     fun englishPos(pos: String?): String? = when (pos?.trim()) {
@@ -598,4 +621,6 @@ object WorkbookCards {
         3 -> "고급"
         else -> null
     }
+
+    private val SPACES = Regex("\\s+")
 }

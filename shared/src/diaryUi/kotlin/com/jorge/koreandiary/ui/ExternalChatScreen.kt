@@ -49,8 +49,8 @@ import androidx.compose.ui.unit.sp
 import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.ai.ParseException
 import com.jorge.koreandiary.ai.PromptItem
-import com.jorge.koreandiary.anki.AnkiBatchOutcome
 import com.jorge.koreandiary.anki.AnkiCase
+import com.jorge.koreandiary.anki.AnkiDecks
 import com.jorge.koreandiary.anki.ConversationCards
 import com.jorge.koreandiary.anki.ConversationSentenceProposal
 import com.jorge.koreandiary.anki.ConversationWordOrigin
@@ -556,10 +556,10 @@ private fun ExternalSessionDetail(
         }
     }
 
-    LaunchedEffect(proposals, session.id, permissionTick) {
+    LaunchedEffect(proposals, session.id, permissionTick, wordDeck) {
         val loaded = proposals ?: return@LaunchedEffect
         val live = runCatching {
-            container.anki.existingKeys(loaded.second.map { it.card }, loaded.first.map { it.card })
+            container.anki.existingKeys(loaded.second.map { it.card }, loaded.first.map { it.card }, wordDeck)
         }.getOrDefault(emptySet())
         liveExisting = live
         if (live.isNotEmpty()) selectedAnki = selectedAnki - live
@@ -569,9 +569,33 @@ private fun ExternalSessionDetail(
     var editingDecks by remember { mutableStateOf(false) }
     var editingSentenceKey by remember { mutableStateOf<String?>(null) }
     var showPracticedWords by remember(session.id) { mutableStateOf(false) }
-    var sendingProgress by remember(session.id) { mutableStateOf<String?>(null) }
+    // El envío sigue aunque salgas de aquí: al volver se ve en qué va o cómo terminó (D-28).
+    val sendId = "xc:${session.id}"
+    val sends by container.ankiSends.all.collectAsState()
+    val send = sends[sendId]
+    val sendingProgress = send?.step
     var ankiMessage by remember(session.id) { mutableStateOf<String?>(null) }
     var missingTypesDialog by remember(session.id) { mutableStateOf<List<String>?>(null) }
+
+    LaunchedEffect(send?.outcome) {
+        val done = send?.outcome ?: return@LaunchedEffect
+        selectedAnki = selectedAnki - done.keys
+        liveExisting = liveExisting + done.keys
+        val card = send.card
+        when {
+            card != null -> {
+                ankiCases = ankiCases - done.keys
+                caseNote = done.message?.let { card to it }
+            }
+            done.missingTypes.isNotEmpty() -> missingTypesDialog = done.missingTypes
+            else -> ankiMessage = done.message
+        }
+        container.ankiSends.seen(sendId)
+    }
+
+    suspend fun saveSent(keys: Set<String>) {
+        container.externalChats.update(session.id) { cur -> cur.copy(ankiSent = cur.ankiSent + keys) }
+    }
 
     val requestAnkiPermission = rememberAnkiPermissionRequester { granted ->
         permissionTick++
@@ -589,67 +613,15 @@ private fun ExternalSessionDetail(
         val chosenSentences = sentenceProposals.filter { WorkbookCards.key(it.card) in selectedAnki && WorkbookCards.key(it.card) !in alreadyInAnki }
             .map { it.card }
         if (chosenWords.isEmpty() && chosenSentences.isEmpty()) return
-        scope.launch {
-            sendingProgress = "Preparando tarjetas para Anki…"
-            ankiMessage = null
-            try {
-                when (
-                    val outcome = container.anki.sendBatch(
-                        words = chosenWords,
-                        sentences = chosenSentences,
-                        wordDeck = wordDeck,
-                        sentenceDeck = sentenceDeck,
-                        createMissing = createMissing,
-                        progress = { sendingProgress = it },
-                    )
-                ) {
-                    is AnkiBatchOutcome.MissingTypes -> {
-                        missingTypesDialog = outcome.names
-                    }
-                    is AnkiBatchOutcome.Sent -> {
-                        if (outcome.keys.isNotEmpty()) {
-                            container.externalChats.update(session.id) { cur ->
-                                cur.copy(ankiSent = cur.ankiSent + outcome.keys)
-                            }
-                            selectedAnki = selectedAnki - outcome.keys
-                            liveExisting = liveExisting + outcome.keys
-                        }
-                        ankiMessage = outcome.message
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                ankiMessage = e.message ?: "No se pudieron mandar las tarjetas a Anki."
-            } finally {
-                sendingProgress = null
-            }
-        }
+        ankiMessage = null
+        container.ankiSends.batch(sendId, chosenWords, chosenSentences, wordDeck, sentenceDeck, createMissing, ::saveSent)
     }
 
     /** Suma el significado de la palabra a la tarjeta que ya tienes o, con [apart], le hace la suya (D-24). */
     fun putInAnki(card: WordCard, apart: Boolean) {
         val key = WorkbookCards.key(card)
         val case = ankiCases[key] ?: return
-        if (sendingProgress != null) return
-        scope.launch {
-            val step: (String) -> Unit = { text ->
-                sendingProgress = text
-                caseNote = key to text
-            }
-            step("Preparando…")
-            try {
-                val result = if (apart) container.anki.sendApart(card, wordDeck, step) else container.anki.addMeaning(card, case.note, step)
-                if (result.sent || result.alreadyExists) {
-                    container.externalChats.update(session.id) { cur -> cur.copy(ankiSent = cur.ankiSent + key) }
-                    liveExisting = liveExisting + key
-                    ankiCases = ankiCases - key
-                }
-                caseNote = key to result.message
-            } finally {
-                sendingProgress = null
-            }
-        }
+        container.ankiSends.meaning(sendId, card, case, wordDeck, apart, ::saveSent)
     }
 
     // ─── Diálogos ───
@@ -721,14 +693,10 @@ private fun ExternalSessionDetail(
             confirmButton = {
                 AppButton(
                     onClick = {
-                        val w = wordDeckDraft.trim()
-                        val s = sentenceDeckDraft.trim()
                         container.settings.update { cur ->
-                            val defW = cur.ankiDeck(words = true)
-                            val defS = cur.ankiDeck(words = false)
                             cur.copy(
-                                ankiConvWordDeck = if (w.isEmpty() || w == defW) "" else w,
-                                ankiConvSentenceDeck = if (s.isEmpty() || s == defS) "" else s,
+                                ankiConvWordDeck = AnkiDecks.chosenDeck(wordDeckDraft, cur.ankiDeck(words = true)),
+                                ankiConvSentenceDeck = AnkiDecks.chosenDeck(sentenceDeckDraft, cur.ankiDeck(words = false)),
                             )
                         }
                         editingDecks = false
@@ -1095,7 +1063,7 @@ private fun ExternalSessionDetail(
                             inAnki = inAnki,
                             enabled = sendingProgress == null,
                             case = ankiCases[key],
-                            caseNote = caseNote?.takeIf { it.first == key }?.second,
+                            caseNote = sendingProgress?.takeIf { send.card == key } ?: caseNote?.takeIf { it.first == key }?.second,
                             onPut = { apart -> putInAnki(proposal.card, apart) },
                             onToggle = {
                                 if (!inAnki) {
@@ -1129,7 +1097,7 @@ private fun ExternalSessionDetail(
                                 inAnki = inAnki,
                                 enabled = sendingProgress == null,
                                 case = ankiCases[key],
-                                caseNote = caseNote?.takeIf { it.first == key }?.second,
+                                caseNote = sendingProgress?.takeIf { send.card == key } ?: caseNote?.takeIf { it.first == key }?.second,
                                 onPut = { apart -> putInAnki(proposal.card, apart) },
                                 onToggle = {
                                     if (!inAnki) {

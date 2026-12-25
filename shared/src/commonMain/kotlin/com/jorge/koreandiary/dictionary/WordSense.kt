@@ -84,6 +84,48 @@ object WordSense {
         return Choice(usual.entry, null, said, usual.decided, byAi = true)
     }
 
+    /**
+     * El español de una palabra que solo se sabe en inglés, como las tarjetas de Evita (D-28): el del significado del
+     * diccionario que en inglés dice lo mismo. 네 «yes» es «sí» y no «tú», su primera entrada; «to write; to use» son dos
+     * de 쓰다, y van los dos. Null si ninguno coincide y tiene varios: mejor solo en inglés que con el significado de otra.
+     * Llamar fuera del hilo principal: lee el diccionario.
+     */
+    fun inSpanish(dictionary: KoreanDictionary, form: String, english: String): String? {
+        val senses = dictionary.entries(form).filter { !it.grammar }.flatMap { e ->
+            val inEnglish = dictionary.englishOfSenses(e)
+            dictionary.detail(e)?.senses.orEmpty().mapIndexed { i, s ->
+                s to inEnglish.getOrNull(i).orEmpty().split(';').flatMap(::englishItems)
+            }
+        }
+        val found = english.split(';').map(::englishItems).filter { it.isNotEmpty() }.mapNotNull { said ->
+            senses.filter { (_, items) -> said.any { it in items } }.maxWithOrNull(
+                compareBy(
+                    { (_, items) -> said.count { it in items } },
+                    { (_, items) -> said.first() in items },
+                    { (s, _) -> s.lemma != null },
+                    // Lo primero que dice en inglés es lo más propio de ese significado.
+                    { (_, items) -> -items.indexOfFirst { it in said } },
+                ),
+            )?.let { (s, _) -> clearSpanish(form, s) }
+        }
+        val all = found.ifEmpty { senses.mapNotNull { (s, _) -> clearSpanish(form, s) }.distinct().takeIf { it.size == 1 }.orEmpty() }
+        return all.distinct().joinToString("; ").takeIf { it.isNotEmpty() }
+    }
+
+    /** Las traducciones de un sentido, hasta [MAX_STUDY] letras y sin las que solo escriben el coreano con nuestras letras. */
+    private fun clearSpanish(form: String, sense: DictSense): String? {
+        val lemma = sense.lemma?.let(PeruSpanish::adaptLemma) ?: return gloss(sense)
+        val all = lemma.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val clear = all.filterNot { spelledOut(form, it) }.ifEmpty { all }
+        return clear.reduceOrNull { text, next -> if (text.length + next.length + 2 <= MAX_STUDY) "$text, $next" else text }
+    }
+
+    /** Lo que dice un texto en inglés, una por una y sin lo que cambia de un diccionario a otro: «to be big, books» → big, book. */
+    private fun englishItems(text: String): List<String> =
+        text.lowercase().replace(PARENTHESES, " ").split(',', '/', '·')
+            .map { it.replace(NOT_ENGLISH, " ").trim().replace(SPACES, " ").replace(ENGLISH_START, "").replace(PLURAL, "$1") }
+            .filter { it.isNotEmpty() }.distinct()
+
     /** ¿Alguna traducción de [sense] es algo de [meaning], o su definición dice todas las palabras de [part]? Ver [there]. */
     private fun says(sense: DictSense?, meaning: String, part: String): Boolean {
         val lemma = listOfNotNull(sense?.lemma?.let(PeruSpanish::adaptLemma), sense?.lemma).joinToString(", ")
@@ -126,8 +168,29 @@ object WordSense {
     private fun sounds(text: String): String =
         plain(text).filter { it in 'a'..'z' }.replace("kk", "g").replace('k', 'g').replace('t', 'd').replace('p', 'b').replace('l', 'r')
 
-    /** La traducción de un sentido como se guarda en Estudio: todas las del diccionario, en el español de Perú. */
-    fun studyMeaning(sense: DictSense?): String? = (sense?.lemma ?: sense?.definition)?.let(PeruSpanish::adaptLemma)?.take(80)
+    /**
+     * La traducción de un sentido como se guarda en Estudio: todas las del diccionario, en el español de Perú, o su
+     * definición. Hasta [MAX_STUDY] letras: las traducciones que quepan enteras y, de una definición, palabras enteras.
+     */
+    fun studyMeaning(sense: DictSense?): String? {
+        val text = whole(sense) ?: return null
+        if (text.length <= MAX_STUDY) return text
+        text.take(MAX_STUDY + 1).substringBeforeLast(',', "").trim().takeIf { sense?.lemma != null && it.isNotEmpty() }?.let { return it }
+        return text.take(MAX_STUDY).substringBeforeLast(' ').trimEnd(',', ';', ' ') + "…"
+    }
+
+    private fun whole(sense: DictSense?): String? = (sense?.lemma ?: sense?.definition)?.let(PeruSpanish::adaptLemma)
+
+    /** ¿[text] es [sense] como se guarda en Estudio, o como se guardaba hasta D-29, cortado en la letra 80? */
+    private fun savedFrom(text: String, sense: DictSense?): Boolean =
+        text == studyMeaning(sense)?.trim() || text == whole(sense)?.take(MAX_STUDY)?.trim()
+
+    /** [meaning] sin cortar a media palabra, si es uno del diccionario que se guardó así («…perplejidad, in»); si no, igual. */
+    fun whole(dictionary: KoreanDictionary, form: String, meaning: String): String {
+        if (meaning.length < MAX_STUDY - 1) return meaning
+        val senses = dictionary.entries(form).filter { !it.grammar }.flatMap { dictionary.detail(it)?.senses.orEmpty() }
+        return senses.firstOrNull { savedFrom(meaning.trim(), it) }?.let(::studyMeaning) ?: meaning
+    }
 
     /**
      * ¿[meaning] es el que la app guardó por ti tomándolo de otra palabra de otro tipo que se escribe igual? Hasta D-22
@@ -137,13 +200,13 @@ object WordSense {
         val words = dictionary.entries(form).filter { !it.grammar }
         val first = words.firstOrNull() ?: return false
         if (type !in TYPES || first.wordType == type || words.none { it.wordType == type }) return false
-        return !meaning.isNullOrBlank() && meaning.trim() == studyMeaning(dictionary.detail(first)?.senses?.firstOrNull())?.trim()
+        return !meaning.isNullOrBlank() && savedFrom(meaning.trim(), dictionary.detail(first)?.senses?.firstOrNull())
     }
 
     /** ¿[meaning] es el que la app guarda cuando nada le dice cuál es: el de la más común, o el de la más común de su [type]? */
     fun filledByDefault(dictionary: KoreanDictionary, form: String, type: String?, meaning: String?): Boolean {
         val text = meaning?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-        return listOf(null, type).any { studyMeaning(of(dictionary, form, it)?.sense)?.trim() == text }
+        return listOf(null, type).any { savedFrom(text, of(dictionary, form, it)?.sense) }
     }
 
     /**
@@ -273,6 +336,7 @@ object WordSense {
     private val FINALS = "- k k k n n n t l k m l l l p l m p p t t ng t t k t p t".split(' ').map { it.trim('-') }
     private const val MAX_HOMONYMS = 12
     private const val MAX_DEFINITION = 60
+    private const val MAX_STUDY = 80
     private const val MIN_WORD = 3
     private val TYPES = setOf("sustantivo", "verbo", "adjetivo", "adverbio")
     private val SPACES = Regex("\\s+")
@@ -281,6 +345,10 @@ object WordSense {
     private val SYNONYM_BREAK = Regex("[,;/·](?![^(]*\\))") // fuera de un paréntesis: «usar (gorro/lentes), escribir»
     private val ARTICLE = Regex("^(?:el|la|los|las|un|una|unos|unas) ")
     private val NOT_LETTERS = Regex("[^a-z]+")
+    private val PARENTHESES = Regex("[(\\[][^)\\]]*[)\\]]")
+    private val NOT_ENGLISH = Regex("[^a-z' -]+")
+    private val ENGLISH_START = Regex("^(?:to be|to|be|an?|the) ")
+    private val PLURAL = Regex("(\\w{3,}[^su\\W])s$")
     private val OBJECT_SLOT = Regex("\\d(?:[가-힣/]*/)?[을를](?![가-힣])")
     private val INFLECTIONS = setOf("", "s", "es", "se")
     private val STOPWORDS = setOf(

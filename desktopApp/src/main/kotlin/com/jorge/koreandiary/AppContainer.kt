@@ -1,6 +1,7 @@
 package com.jorge.koreandiary
 
 import com.jorge.koreandiary.ai.WorkbookParser
+import com.jorge.koreandiary.anki.AnkiSends
 import com.jorge.koreandiary.anki.AnkiStudyBridge
 import com.jorge.koreandiary.conversation.ExternalChatStore
 import com.jorge.koreandiary.data.*
@@ -72,6 +73,7 @@ class AppContainer(val database: AppDatabase) : DiaryAi {
         audio = ankiAudio,
     )
     val anki: AnkiStudyBridge = desktopAnki
+    val ankiSends = AnkiSends(appScope, anki)
     val driveSync = StudySync(database, File(DesktopPaths.dataDir, "drive-link.json"), "desktop", driveAuth, services,
         { settings.state.value.let { StudyLevels(it.level, it.grammarLevels, it.vocabTest) } },
         { levels -> settings.update { it.copy(level = levels.level, grammarLevels = levels.grammar, vocabTest = levels.vocabTest) } },

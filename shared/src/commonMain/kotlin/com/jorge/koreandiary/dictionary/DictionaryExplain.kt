@@ -44,8 +44,9 @@ object DictionaryExplain {
             .map { (e, d) -> Triple(e, d, d.senses.filter { it.lemma != null || it.definition != null }) }
             .filter { it.third.isNotEmpty() }
         if (details.isEmpty()) return null
+        val spanish = BothMeanings.spanish(meaning)
         val pick = details.flatMap { (e, d, ss) -> ss.indices.map { Pick(e, d, ss, it) } }
-            .maxWithOrNull(compareBy { score(meaning, it.senses[it.main]) })
+            .maxWithOrNull(compareBy { score(spanish, it.senses[it.main]) })
             ?: return null
         return WordChoice(pick.entry, pick.detail, pick.senses, pick.main, details.filter { it.first != pick.entry }.map { it.first to it.third })
     }

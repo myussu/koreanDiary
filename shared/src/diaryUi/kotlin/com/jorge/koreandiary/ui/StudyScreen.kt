@@ -54,10 +54,13 @@ import com.jorge.koreandiary.ai.ExplainParser
 import com.jorge.koreandiary.ai.ItemExplanation
 import com.jorge.koreandiary.ai.ProviderException
 import com.jorge.koreandiary.anki.AnkiCardInfo
+import com.jorge.koreandiary.anki.AnkiDecks
 import com.jorge.koreandiary.anki.AnkiImportWord
 import com.jorge.koreandiary.anki.AnkiStage
+import com.jorge.koreandiary.anki.WorkbookCards
 import com.jorge.koreandiary.data.ExplanationStore
 import com.jorge.koreandiary.data.ItemRef
+import com.jorge.koreandiary.data.MissingSpanish
 import com.jorge.koreandiary.data.ItemSource
 import com.jorge.koreandiary.data.ItemUsage
 import com.jorge.koreandiary.data.LevelReport
@@ -67,6 +70,7 @@ import com.jorge.koreandiary.data.db.MemoryState
 import com.jorge.koreandiary.data.db.PendingWord
 import com.jorge.koreandiary.data.db.Word
 import com.jorge.koreandiary.data.standard.StdWord
+import com.jorge.koreandiary.dictionary.BothMeanings
 import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
 import com.jorge.koreandiary.dictionary.VerbUsage
@@ -176,6 +180,16 @@ fun StudyScreen(
     val pendingAnkiImport = remember(rawNewFromAnki, wordForms) {
         rawNewFromAnki.filter { it.baseForm !in wordForms }
     }
+    /** Lo que dice cada tarjeta: de ahí se sabe qué palabras tuyas se quedaron solo con el inglés. */
+    var ankiWords by remember { mutableStateOf<List<AnkiImportWord>>(emptyList()) }
+    val foundSpanish by produceState(emptyList<MissingSpanish>(), ankiWords, words) {
+        value = container.study.missingSpanish(ankiWords, words)
+    }
+    val missingSpanish = remember(foundSpanish, words) {
+        val now = words.associate { it.id to it.meaning?.trim() }
+        foundSpanish.filter { now[it.id] == it.now }
+    }
+    var addingSpanish by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
     val now = remember { System.currentTimeMillis() }
@@ -191,6 +205,7 @@ fun StudyScreen(
                 ankiOther = res.otherCollection
                 if (res.available) {
                     rawNewFromAnki = res.newWords
+                    ankiWords = res.words
                     if (!silent) {
                         val total = res.snapshot?.cards?.size ?: 0
                         ankiNote = when {
@@ -294,10 +309,8 @@ fun StudyScreen(
     val defaultDeck = settings.copy(ankiWordDeck = "").ankiDeck(words = true)
 
     fun saveTargetDeck(raw: String) {
-        val clean = raw.trim()
         container.settings.update { s ->
-            val def = s.copy(ankiWordDeck = "").ankiDeck(words = true)
-            s.copy(ankiWordDeck = if (clean.isEmpty() || clean == def) "" else clean)
+            s.copy(ankiWordDeck = AnkiDecks.chosenDeck(raw, s.copy(ankiWordDeck = "").ankiDeck(words = true)))
         }
     }
 
@@ -324,6 +337,20 @@ fun StudyScreen(
                 ankiBusy = false
             }
         }
+    }
+
+    if (addingSpanish) {
+        MissingSpanishDialog(
+            words = missingSpanish,
+            onAdd = { chosen ->
+                addingSpanish = false
+                scope.launch {
+                    val done = container.appScope.async { container.study.addSpanish(chosen) }.await()
+                    ankiNote = "Listo: $done ${if (done == 1) "palabra tiene" else "palabras tienen"} ahora los dos idiomas. Lo que no te guste se cambia con «Editar»."
+                }
+            },
+            onDismiss = { addingSpanish = false },
+        )
     }
 
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -371,6 +398,7 @@ fun StudyScreen(
                     stateMap = stateMap,
                     ankiSnapshot = ankiSnapshot,
                     pendingAnkiImport = pendingAnkiImport,
+                    missingSpanish = missingSpanish.size,
                     targetDeck = targetDeck,
                     defaultDeck = defaultDeck,
                     ankiNeedsPermission = container.anki.needsPermission(),
@@ -385,6 +413,7 @@ fun StudyScreen(
                     onRefreshAnki = { runAnkiRefresh(silent = false) },
                     onAcceptOtherAnki = { runAnkiRefresh(silent = false, acceptOther = true) },
                     onImportAnki = ::importNewFromAnki,
+                    onAddSpanish = { addingSpanish = true },
                     onSaveDeck = ::saveTargetDeck,
                     onOpenWordFilter = { filter ->
                         ankiFilter = filter
@@ -558,6 +587,7 @@ private fun SummaryTab(
     stateMap: Map<Pair<String, Long>, MemoryState>,
     ankiSnapshot: com.jorge.koreandiary.anki.AnkiSnapshot?,
     pendingAnkiImport: List<AnkiImportWord>,
+    missingSpanish: Int,
     targetDeck: String,
     defaultDeck: String,
     ankiNeedsPermission: Boolean,
@@ -572,6 +602,7 @@ private fun SummaryTab(
     onRefreshAnki: () -> Unit,
     onAcceptOtherAnki: () -> Unit,
     onImportAnki: () -> Unit,
+    onAddSpanish: () -> Unit,
     onSaveDeck: (String) -> Unit,
     onOpenWordFilter: (WordAnkiFilter) -> Unit,
     onOpenHardestItem: (ItemRef) -> Unit,
@@ -592,6 +623,7 @@ private fun SummaryTab(
                         stateMap = stateMap,
                         snapshot = ankiSnapshot,
                         pendingImport = pendingAnkiImport,
+                        missingSpanish = missingSpanish,
                         targetDeck = targetDeck,
                         defaultDeck = defaultDeck,
                         sourceLabel = container.anki.sourceLabel,
@@ -603,6 +635,7 @@ private fun SummaryTab(
                         onRefresh = onRefreshAnki,
                         onAcceptOther = onAcceptOtherAnki,
                         onImportNew = onImportAnki,
+                        onAddSpanish = onAddSpanish,
                         onSaveDeck = onSaveDeck,
                         onOpenFilter = onOpenWordFilter,
                     )
@@ -623,6 +656,7 @@ private fun SummaryTab(
                 stateMap = stateMap,
                 snapshot = ankiSnapshot,
                 pendingImport = pendingAnkiImport,
+                missingSpanish = missingSpanish,
                 targetDeck = targetDeck,
                 defaultDeck = defaultDeck,
                 sourceLabel = container.anki.sourceLabel,
@@ -634,6 +668,7 @@ private fun SummaryTab(
                 onRefresh = onRefreshAnki,
                 onAcceptOther = onAcceptOtherAnki,
                 onImportNew = onImportAnki,
+                onAddSpanish = onAddSpanish,
                 onSaveDeck = onSaveDeck,
                 onOpenFilter = onOpenWordFilter,
             )
@@ -1047,34 +1082,52 @@ private fun WordDetailPane(
                         dictionary = container.dictionary,
                         form = word.baseForm,
                         sentence = usage?.sentences?.firstOrNull(),
-                        meaningEs = word.meaning,
+                        meaningEs = BothMeanings.spanish(word.meaning),
                     )
                 } else null
                 WordPrefix.combinedUsage(container.dictionary, word.baseForm, verb).takeIf { it.isNotBlank() }
             }.getOrNull()
         }
     }
-    var sendingAnki by remember(word.id) { mutableStateOf(false) }
+    // El envío sigue aunque salgas de aquí: al volver se ve en qué va o cómo terminó (D-28).
+    val sendId = "word:${word.id}"
+    val sends by container.ankiSends.all.collectAsStateWithLifecycle()
+    val send = sends[sendId]
+    val sendingAnki = send?.step != null
     var ankiMessage by remember(word.id) { mutableStateOf<String?>(null) }
+    var missingAnkiTypes by remember(word.id) { mutableStateOf<List<String>>(emptyList()) }
+    val syncAnki = rememberAnkiSyncLauncher { err -> ankiMessage = err }
     var unverifiedAnkiCheck by remember(word.id) { mutableStateOf<LexicalIntegrity.WordCheck?>(null) }
     var confirmingRemove by remember(word.id) { mutableStateOf(false) }
     var removing by remember(word.id) { mutableStateOf(false) }
 
-    fun sendNow() {
-        sendingAnki = true
+    LaunchedEffect(send?.outcome) {
+        val done = send?.outcome ?: return@LaunchedEffect
+        ankiMessage = done.message?.takeIf { it.isNotEmpty() }
+        missingAnkiTypes = done.missingTypes
+        container.ankiSends.seen(sendId)
+    }
+
+    fun sendNow(createMissing: Boolean = false) {
         ankiMessage = null
         unverifiedAnkiCheck = null
-        scope.launch {
-            try {
-                val resolvedUsage = usage ?: withContext(Dispatchers.Default) {
-                    container.study.itemUsage(ref, word.baseForm, analyzer = container.kiwi.loadedOrNull())
-                }
-                val res = container.anki.sendWord(word, targetDeck, resolvedUsage.sentences.firstOrNull())
-                ankiMessage = res.message
-            } finally {
-                sendingAnki = false
+        missingAnkiTypes = emptyList()
+        val known = usage
+        container.ankiSends.word(sendId, word, targetDeck, createMissing) {
+            val resolvedUsage = known ?: withContext(Dispatchers.Default) {
+                container.study.itemUsage(ref, word.baseForm, analyzer = container.kiwi.loadedOrNull())
             }
+            resolvedUsage.sentences.firstOrNull(WorkbookCards::hasContext)
         }
+    }
+
+    if (missingAnkiTypes.isNotEmpty()) {
+        MissingAnkiTypesDialog(
+            names = missingAnkiTypes,
+            onCreate = { sendNow(createMissing = true) },
+            onSync = syncAnki,
+            onDismiss = { missingAnkiTypes = emptyList() },
+        )
     }
 
     Column(Modifier.padding(top = 6.dp, start = if (showHeader) 0.dp else 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1153,7 +1206,7 @@ private fun WordDetailPane(
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     AppButton(onClick = { unverifiedAnkiCheck = null; onEdit() }) { Text("Editar") }
-                    AppOutlinedButton(enabled = !sendingAnki, onClick = ::sendNow) { Text("Mandar de todos modos") }
+                    AppOutlinedButton(enabled = !sendingAnki, onClick = { sendNow() }) { Text("Mandar de todos modos") }
                     AppTextButton(onClick = { unverifiedAnkiCheck = null }) { Text("Cancelar") }
                 }
             }

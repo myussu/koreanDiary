@@ -73,6 +73,9 @@ data class AnkiSnapshot(
             .sortedBy { it.key.lowercase() }
             .map { it.key to it.value }
 
+    /** Las claves ([WorkbookCards.key]) de las palabras de [words] que ya están en esta foto (de las oraciones no guarda nada). */
+    fun keysOf(words: List<WordCard>): Set<String> = words.filter { it.word.trim() in cards }.map(WorkbookCards::key).toSet()
+
     /** Mapa liviano `forma -> etapa` para el motor de sugerencias. */
     fun stageByWord(): Map<String, AnkiStage> = cards.mapValues { it.value.stage }
 
@@ -109,10 +112,13 @@ data class AnkiSnapshot(
 data class AnkiImportWord(
     val baseForm: String,
     val type: String,
+    /** En español; null si la tarjeta no lo tiene. */
     val meaning: String?,
     val level: String,
     val deck: String,
     val stage: AnkiStage,
+    /** En inglés; null si la tarjeta no lo tiene. Las de Evita solo están en inglés. */
+    val meaningEn: String? = null,
 )
 
 /**
@@ -182,6 +188,46 @@ object AnkiDecks {
         return withoutWords.ifEmpty { trimmed.ifEmpty { ROOT } }
     }
 
+    /**
+     * El nombre de un mazo como lo guarda Anki: sin espacios alrededor de cada parte ni `::` de más («Coreano :: 4A::» →
+     * `Coreano::4A`). Vacío si no queda nada.
+     */
+    fun cleanDeck(raw: String): String {
+        val parts = raw.split("::").map { it.trim(' ', ':', '\t', '\u00a0') }.filter { it.isNotEmpty() }
+        return parts.mapIndexed { i, p -> if (i == 0 && p.equals(ROOT, ignoreCase = true)) ROOT else p }.joinToString("::")
+    }
+
+    /** Qué guardar cuando eliges un mazo: vacío si no escribiste nada o es [default], el que ya iba (sigue a tu nivel si lo cambias). */
+    fun chosenDeck(raw: String, default: String): String = cleanDeck(raw).takeUnless { it.equals(default, ignoreCase = true) }.orEmpty()
+
+    /**
+     * El mazo [name] como está escrito en Anki, que no distingue mayúsculas: si ya tiene «Coreano::4A::Words», «coreano::4a::words»
+     * es ese. Si no existe, sus mazos de arriba van como están escritos ahí.
+     */
+    fun deckIn(existing: Collection<String>, name: String): String {
+        val clean = cleanDeck(name)
+        if (clean in existing) return clean
+        val parts = clean.split("::")
+        for (n in parts.size downTo 1) {
+            val top = parts.take(n).joinToString("::")
+            val there = existing.firstOrNull { it.equals(top, ignoreCase = true) } ?: continue
+            return (listOf(there) + parts.drop(n)).joinToString("::")
+        }
+        return clean
+    }
+
+    /**
+     * El campo con la palabra en una nota del tipo [model]: `Word` en «Maru Korean» y `Korean` en «Korean Vocab» (D-02),
+     * también si Anki les agregó algo al nombre al sincronizar («Maru Korean-1a2b3»). Null en cualquier otro tipo: su primer
+     * campo puede ser una oración entera o lo que sea (D-29).
+     */
+    fun wordField(model: String): String? = when {
+        model.contains("Sentence", ignoreCase = true) -> null
+        model.startsWith(MaruCards.WORD_MODEL, ignoreCase = true) -> "Word"
+        model.startsWith("Korean Vocab", ignoreCase = true) -> "Korean"
+        else -> null
+    }
+
     /** Etapa simple a partir del `type` y el `interval` de una tarjeta de Anki. */
     fun stageFor(cardType: Int, intervalDays: Int): AnkiStage = when {
         cardType == 0 -> AnkiStage.NEW
@@ -201,6 +247,24 @@ object AnkiDecks {
             p.contains("noun") || p.contains("pronoun") || p.contains("numeral") ||
                 p.startsWith("sustantivo") || p.startsWith("명사") || p.startsWith("대명사") -> "sustantivo"
             else -> "otro"
+        }
+    }
+
+    /** Los niveles del diccionario (한국어기초사전), menos precisos que los del estándar (`1급`–`6급`). */
+    val DICTIONARY_LEVELS = setOf("초급", "중급", "고급")
+
+    private val TOPIK_LEVEL = Regex("TOPIK ([1-6])", RegexOption.IGNORE_CASE)
+
+    /** El nivel de una tarjeta como lo escribe KoreanDiary: Maru lo pone en inglés («TOPIK 1», «Beginner»). */
+    fun mapLevel(raw: String?): String {
+        val level = cleanWord(raw)
+        TOPIK_LEVEL.matchEntire(level)?.let { return "${it.groupValues[1]}급" }
+        return when (level.lowercase()) {
+            "" -> "desconocido"
+            "beginner" -> "초급"
+            "intermediate" -> "중급"
+            "advanced" -> "고급"
+            else -> level
         }
     }
 

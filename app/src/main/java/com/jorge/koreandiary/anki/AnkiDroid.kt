@@ -65,14 +65,17 @@ class AnkiDroid(private val context: Context) {
         return NoteType(id, spec.name, spec.fields)
     }
 
-    /** El id del mazo [name] (`Coreano::4A::Words`): lo crea, con sus mazos de arriba, si no existe. */
+    /** El id del mazo [name] (`Coreano::4A::Words`), que Anki no distingue por mayúsculas: lo crea, con sus mazos de arriba, si no existe. */
     fun deckId(name: String): Long? {
+        val decks = LinkedHashMap<String, Long>()
         context.contentResolver.query(DECKS, arrayOf(DECK_ID, DECK_NAME), null, null, null)?.use { c ->
             val id = c.getColumnIndexOrThrow(DECK_ID)
             val n = c.getColumnIndexOrThrow(DECK_NAME)
-            while (c.moveToNext()) if (c.getString(n) == name) return c.getLong(id)
+            while (c.moveToNext()) decks[c.getString(n).orEmpty()] = c.getLong(id)
         }
-        val uri = context.contentResolver.insert(DECKS, ContentValues().apply { put(DECK_NAME, name) }) ?: return null
+        val target = AnkiDecks.deckIn(decks.keys, name)
+        decks[target]?.let { return it }
+        val uri = context.contentResolver.insert(DECKS, ContentValues().apply { put(DECK_NAME, target) }) ?: return null
         return uri.lastPathSegment?.toLongOrNull()
     }
 
@@ -116,13 +119,12 @@ class AnkiDroid(private val context: Context) {
                 val word = AnkiDecks.cleanWord(fields.getOrNull(wordIdx))
                 if (word.isEmpty() || !word.any { it in '가'..'힣' }) continue
                 val shortDeck = AnkiDecks.shortSubdeck(deckName)
-                val meaningEs = if (meaningEsIdx >= 0) AnkiDecks.cleanWord(fields.getOrNull(meaningEsIdx)) else ""
-                val meaningEn = if (meaningIdx >= 0) AnkiDecks.cleanWord(fields.getOrNull(meaningIdx)) else ""
-                val meaning = meaningEs.ifEmpty { meaningEn }.takeIf { it.isNotEmpty() }
+                val meaning = AnkiDecks.cleanWord(fields.getOrNull(meaningEsIdx)).ifEmpty { null }
+                val meaningEn = AnkiDecks.cleanWord(fields.getOrNull(meaningIdx)).ifEmpty { null }
                 val pos = AnkiDecks.mapPos(if (posIdx >= 0) AnkiDecks.cleanWord(fields.getOrNull(posIdx)) else null)
-                val level = (if (levelIdx >= 0) AnkiDecks.cleanWord(fields.getOrNull(levelIdx)) else "").ifEmpty { "desconocido" }
+                val level = AnkiDecks.mapLevel(if (levelIdx >= 0) fields.getOrNull(levelIdx) else null)
                 cards.putIfAbsent(word, AnkiCardInfo(word, shortDeck, AnkiStage.NEW))
-                imports.putIfAbsent(word, AnkiImportWord(word, pos, meaning, level, shortDeck, AnkiStage.NEW))
+                imports.putIfAbsent(word, AnkiImportWord(word, pos, meaning, level, shortDeck, AnkiStage.NEW, meaningEn))
             }
         }
         return cards to imports.values.toList()
@@ -155,7 +157,8 @@ class AnkiDroid(private val context: Context) {
     fun notes(type: NoteType, keys: Collection<String>): List<Note> {
         if (keys.isEmpty()) return emptyList()
         val wanted = keys.map { MaruCards.plain(it).trim() }.toSet()
-        val sums = keys.map { MaruCards.checksum(it) }.distinct().joinToString(",")
+        // También como quedan con un espacio detrás, que en la tarjeta no se ve.
+        val sums = keys.flatMap { listOf(it, "$it ") }.map { MaruCards.checksum(it) }.distinct().joinToString(",")
         val found = mutableListOf<Note>()
         context.contentResolver.query(NOTES_V2, arrayOf(ID, FLDS), "mid=${type.id} and csum in ($sums)", null, null)?.use { c ->
             val id = c.getColumnIndexOrThrow(ID)

@@ -3,6 +3,7 @@ package com.jorge.koreandiary.anki
 import com.jorge.koreandiary.ai.WorkbookHints
 import com.jorge.koreandiary.ai.WorkbookReview
 import com.jorge.koreandiary.data.standard.StandardCatalog
+import com.jorge.koreandiary.dictionary.BothMeanings
 import com.jorge.koreandiary.dictionary.KoreanDictionary
 import com.jorge.koreandiary.dictionary.SentenceAnalyzer
 import com.jorge.koreandiary.dictionary.WordSense
@@ -45,7 +46,7 @@ object BookCards {
         month: String,
     ): WordCard? {
         val word = form.trim()
-        val listed = meaning?.trim().orEmpty()
+        val listed = BothMeanings.spanish(meaning)?.trim().orEmpty()
 
         fun wordIn(page: SavedPage, wordEdits: Map<String, WordEdit> = page.wordEdits): WordProposal? {
             val source = WorkbookCards.source(bookLevel, page.hints.unit)

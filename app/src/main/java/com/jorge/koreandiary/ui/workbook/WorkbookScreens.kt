@@ -91,6 +91,7 @@ import com.jorge.koreandiary.ui.AppTextButton
 import com.jorge.koreandiary.ui.AppToggle
 import com.jorge.koreandiary.ui.CorrectionIntegrityNote
 import com.jorge.koreandiary.ui.DrillCard
+import com.jorge.koreandiary.ui.MissingAnkiTypesDialog
 import com.jorge.koreandiary.ui.SpeakButton
 import com.jorge.koreandiary.ui.UnverifiedBadge
 import com.jorge.koreandiary.ui.rememberKoreanVoice
@@ -325,23 +326,11 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
     }
 
     if (state.anki.missingTypes.isNotEmpty()) {
-        val names = state.anki.missingTypes.joinToString(" ni ") { "«$it»" }
-        AlertDialog(
-            onDismissRequest = vm::dismissMissingTypes,
-            title = { Text("Falta el formato de Maru en AnkiDroid") },
-            text = {
-                Text(
-                    "AnkiDroid no tiene $names. Si lo usas en la PC con Maru, sincroniza AnkiDroid para que llegue y vuelve a enviar: " +
-                        "así no queda repetido. Si nunca lo usaste, se crea aquí igual al de Maru."
-                )
-            },
-            confirmButton = { AppButton(onClick = { vm.sendToAnki(createMissing = true) }) { Text("Crearlo y enviar") } },
-            dismissButton = {
-                Row {
-                    AppTextButton(onClick = { vm.dismissMissingTypes(); syncAnki() }) { Text("Sincronizar") }
-                    AppTextButton(onClick = vm::dismissMissingTypes) { Text("Cancelar") }
-                }
-            },
+        MissingAnkiTypesDialog(
+            names = state.anki.missingTypes,
+            onCreate = { vm.sendToAnki(createMissing = true) },
+            onSync = ::syncAnki,
+            onDismiss = vm::dismissMissingTypes,
         )
     }
 

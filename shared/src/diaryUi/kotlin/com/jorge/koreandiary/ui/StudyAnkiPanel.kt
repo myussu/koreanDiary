@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -56,6 +57,8 @@ internal fun StudyAnkiCard(
     stateMap: Map<Pair<String, Long>, MemoryState>,
     snapshot: AnkiSnapshot?,
     pendingImport: List<AnkiImportWord>,
+    /** Cuántas palabras tienen solo el inglés de su tarjeta y se les puede agregar el español. */
+    missingSpanish: Int,
     targetDeck: String,
     defaultDeck: String,
     sourceLabel: String,
@@ -68,6 +71,7 @@ internal fun StudyAnkiCard(
     onRefresh: () -> Unit,
     onAcceptOther: () -> Unit,
     onImportNew: () -> Unit,
+    onAddSpanish: () -> Unit,
     onSaveDeck: (String) -> Unit,
     onOpenFilter: (WordAnkiFilter) -> Unit,
 ) {
@@ -217,6 +221,11 @@ internal fun StudyAnkiCard(
                     Text("Traer ${pendingImport.size} nuevas de Anki")
                 }
             }
+            if (missingSpanish > 0) {
+                AppOutlinedButton(onClick = onAddSpanish, enabled = !busy, modifier = Modifier.testTag("estudio_anki_espanol")) {
+                    Text("Agregar el español a $missingSpanish")
+                }
+            }
         }
 
         note?.takeIf { it.isNotBlank() }?.let {
@@ -276,5 +285,27 @@ internal fun AnkiBadge(info: AnkiCardInfo?, hasSnapshot: Boolean, modifier: Modi
         modifier = modifier
             .border(1.dp, color.copy(alpha = 0.45f))
             .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+}
+
+/** AnkiDroid no tiene los tipos de nota [names] de Maru: crearlos o esperar a que lleguen de la PC lo decides tú. */
+@Composable
+internal fun MissingAnkiTypesDialog(names: List<String>, onCreate: () -> Unit, onSync: (() -> Unit)?, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Falta el formato de Maru en AnkiDroid") },
+        text = {
+            Text(
+                "AnkiDroid no tiene ${names.joinToString(" ni ") { "«$it»" }}. Si lo usas en la PC con Maru, sincroniza AnkiDroid para que llegue y vuelve a enviar: " +
+                    "así no queda repetido. Si nunca lo usaste, se crea aquí igual al de Maru."
+            )
+        },
+        confirmButton = { AppButton(onClick = onCreate) { Text("Crearlo y enviar") } },
+        dismissButton = {
+            Row {
+                if (onSync != null) AppTextButton(onClick = { onDismiss(); onSync() }) { Text("Sincronizar") }
+                AppTextButton(onClick = onDismiss) { Text("Cancelar") }
+            }
+        },
     )
 }

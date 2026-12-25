@@ -4,6 +4,7 @@ import com.jorge.koreandiary.scene.SceneDrawings
 import com.jorge.koreandiary.scene.SceneImages
 import android.app.Application
 import com.jorge.koreandiary.anki.AndroidAnkiBridge
+import com.jorge.koreandiary.anki.AnkiSends
 import com.jorge.koreandiary.anki.AnkiStudyBridge
 import com.jorge.koreandiary.backup.BackupManager
 import com.jorge.koreandiary.backup.StartupRestore
@@ -88,6 +89,7 @@ class AppContainer(val app: Application) : DiaryAi {
         { workbook.recentLessonGrammar(System.currentTimeMillis()) },
         pollIntervalMs = 0L)
     val anki: AnkiStudyBridge = AndroidAnkiBridge(this)
+    val ankiSends = AnkiSends(appScope, anki)
 
     /**
      * Kiwi, el analizador de oraciones: se baja desde Ajustes › Escritura y se carga solo cuando una

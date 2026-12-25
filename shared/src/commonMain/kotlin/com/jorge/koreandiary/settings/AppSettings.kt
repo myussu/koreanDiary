@@ -1,5 +1,7 @@
 package com.jorge.koreandiary.settings
 
+import com.jorge.koreandiary.anki.AnkiDecks
+
 object ThemeMode {
     const val SYSTEM = "sistema"
     const val LIGHT = "claro"
@@ -158,13 +160,13 @@ data class AppSettings(
 
     /** El mazo de Anki de las palabras ([words]) o de las oraciones: el elegido o el de tu nivel. */
     fun ankiDeck(words: Boolean): String =
-        (if (words) ankiWordDeck else ankiSentenceDeck).trim().ifEmpty {
+        AnkiDecks.cleanDeck(if (words) ankiWordDeck else ankiSentenceDeck).ifEmpty {
             "Coreano::" + level.trim().ifEmpty { "3A" } + if (words) "::Words" else "::Sentences"
         }
 
     /** Mazo de Anki para conversaciones externas: el elegido aquí o el de [ankiDeck]. */
     fun ankiConversationDeck(words: Boolean): String =
-        (if (words) ankiConvWordDeck else ankiConvSentenceDeck).trim().ifEmpty { ankiDeck(words) }
+        AnkiDecks.cleanDeck(if (words) ankiConvWordDeck else ankiConvSentenceDeck).ifEmpty { ankiDeck(words) }
 
     /** Nivel 1–6 del estándar del 국립국어원 a partir del nivel del libro ("3A" → 3). */
     val standardLevel: Int get() = level.firstOrNull { it.isDigit() }?.digitToInt()?.coerceIn(1, 6) ?: 3

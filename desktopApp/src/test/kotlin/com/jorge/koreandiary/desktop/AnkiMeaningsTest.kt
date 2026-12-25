@@ -56,7 +56,10 @@ class AnkiMeaningsTest {
                 "modelFieldNames" -> JSONArray(MaruCards.WORD_FIELDS)
                 "modelStyling" -> JSONObject().put("css", "/* maru-model-v3 */")
                 // Una nota tiene una tarjeta con su mismo número.
-                "findNotes", "findCards" -> JSONArray(notes.filter { (_, f) -> params.getString("query").contains("Word:\"${f["Word"]}\"") }.keys.toList())
+                "findNotes", "findCards" -> JSONArray(
+                    Regex("Word:\"re:([^\"]+)\"").find(params.getString("query"))?.groupValues?.get(1)?.toRegex()
+                        ?.let { word -> notes.filter { (_, f) -> word.containsMatchIn(f["Word"].orEmpty()) }.keys.toList() }.orEmpty(),
+                )
                 "cardsInfo" -> JSONArray(params.getJSONArray("cards").longs().map { JSONObject().put("note", it).put("deckName", decks[it]).put("type", 2).put("interval", 30) })
                 "notesInfo" -> JSONArray(params.getJSONArray("notes").longs().map { id ->
                     val fields = JSONObject()

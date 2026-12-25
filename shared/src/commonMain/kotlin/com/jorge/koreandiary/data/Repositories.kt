@@ -8,6 +8,7 @@ import com.jorge.koreandiary.ai.ImportPayload
 import com.jorge.koreandiary.ai.PromptItem
 import com.jorge.koreandiary.ai.UsedItemDto
 import com.jorge.koreandiary.ai.WorkbookGrammar
+import com.jorge.koreandiary.anki.AnkiDecks
 import com.jorge.koreandiary.anki.AnkiImportWord
 import com.jorge.koreandiary.anki.WorkbookCards
 import com.jorge.koreandiary.workbook.LessonContext
@@ -31,6 +32,7 @@ import com.jorge.koreandiary.data.standard.GrammarKeys
 import com.jorge.koreandiary.data.standard.StandardCatalog
 import com.jorge.koreandiary.data.standard.StdGrammar
 import com.jorge.koreandiary.data.standard.StdWord
+import com.jorge.koreandiary.dictionary.BothMeanings
 import com.jorge.koreandiary.dictionary.DictEntry
 import com.jorge.koreandiary.dictionary.GrammarDraftHint
 import com.jorge.koreandiary.dictionary.GrammarSuggest
@@ -116,6 +118,9 @@ object ItemSource {
     /** Practicada o consultada en una conversación externa (Gemini / ChatGPT / Claude). */
     const val CONVERSATION = "conversacion"
 }
+
+/** Una palabra de Estudio que solo tiene el inglés de su tarjeta ([now]) y cómo queda con los dos idiomas ([both]). */
+data class MissingSpanish(val id: Long, val form: String, val now: String, val both: String)
 
 /** Resultado al agregar o editar una palabra desde Estudio. */
 sealed interface WordSaveResult {
@@ -1377,10 +1382,15 @@ class StudyRepository(
             if (base.isEmpty() || !base.any { it in '가'..'힣' }) return@mapNotNull null
             val std = standardWord(base)
             val dict = if (std == null) dictionaryWord(base) else null
-            val level = item.level.takeUnless { it.isBlank() || it == "desconocido" }
+            // El del diccionario es más amplio que el del estándar: solo vale si el estándar no tiene la palabra.
+            val level = item.level.takeUnless { it.isBlank() || it == "desconocido" || (std != null && it in AnkiDecks.DICTIONARY_LEVELS) }
                 ?: std?.let { "${it.level}급" } ?: "desconocido"
             val type = item.type.takeIf { it in WORD_KINDS } ?: std?.type ?: dict?.wordType ?: "otro"
-            val meaning = item.meaning?.trim()?.takeIf { it.isNotEmpty() } ?: dictionaryMeaning(base, type)
+            val english = item.meaningEn?.trim().orEmpty()
+            // Van los dos idiomas (D-28). El español es el de la tarjeta o, si solo está en inglés, el del diccionario que dice lo mismo.
+            val spanish = item.meaning?.trim()?.takeIf { it.isNotEmpty() }
+                ?: if (english.isEmpty()) dictionaryMeaning(base, type) else dictionaryMeaningFor(base, english)
+            val meaning = BothMeanings.join(spanish, english)
             Word(baseForm = base, type = type, meaning = meaning, level = level, source = ItemSource.ANKI)
         }
         return db.withWriteTransaction {
@@ -1391,6 +1401,34 @@ class StudyRepository(
                 added++
             }
             added
+        }
+    }
+
+    /**
+     * De tus palabras ([mine]), las que tienen de significado solo el inglés de su tarjeta de Anki ([cards]), con el español
+     * que les falta: el de la tarjeta o el del diccionario que dice lo mismo. No cuentan las que cambiaste tú ni las que no se
+     * sabe cuál es. Solo mira; las cambia [addSpanish] (D-29). No consulta la base: la pantalla ya las tiene, y una consulta
+     * que empieza justo al cerrar la ventana la deja abierta.
+     */
+    suspend fun missingSpanish(cards: List<AnkiImportWord>, mine: List<Word>): List<MissingSpanish> {
+        val byForm = cards.filter { !it.meaningEn.isNullOrBlank() }.associateBy { it.baseForm.trim() }
+        if (byForm.isEmpty()) return emptyList()
+        return mine.mapNotNull { w ->
+            val card = byForm[w.baseForm] ?: return@mapNotNull null
+            val now = w.meaning?.trim().orEmpty()
+            if (now.isEmpty() || now != card.meaningEn?.trim()) return@mapNotNull null
+            val spanish = card.meaning?.trim()?.takeIf { it.isNotEmpty() } ?: dictionaryMeaningFor(w.baseForm, now)
+            val both = BothMeanings.join(spanish, now)?.takeUnless { it.equals(now, ignoreCase = true) } ?: return@mapNotNull null
+            MissingSpanish(w.id, w.baseForm, now, both)
+        }
+    }
+
+    /** Pone el español a las que elegiste de [missingSpanish]. Dice cuántas; una que cambió mientras tanto queda como está. */
+    suspend fun addSpanish(chosen: List<MissingSpanish>): Int = db.withWriteTransaction {
+        chosen.count { c ->
+            val word = study.wordsByIds(listOf(c.id)).firstOrNull()?.takeIf { it.meaning?.trim() == c.now } ?: return@count false
+            study.updateWord(word.copy(meaning = c.both))
+            true
         }
     }
 
@@ -1849,6 +1887,10 @@ class StudyRepository(
             WordSense.studyMeaning(WordSense.of(d, form, type, hint, inSentence = true)?.sense)
                 ?: WordSense.studyMeaning(WordSense.of(d, form, type)?.sense)
         }
+    }
+
+    private suspend fun dictionaryMeaningFor(form: String, english: String): String? = dictionary?.let { d ->
+        withContext(Dispatchers.Default) { WordSense.inSpanish(d, form, english) }
     }
 
     private suspend fun standardWord(form: String): StdWord? = withContext(Dispatchers.Default) { catalog.word(form) }

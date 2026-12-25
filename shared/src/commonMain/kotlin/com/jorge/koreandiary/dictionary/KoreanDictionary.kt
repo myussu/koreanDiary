@@ -105,6 +105,8 @@ class KoreanDictionary(private val open: (String) -> List<String>) {
 
     /** Glosas cortas en inglés para verbos/adjetivos base (`verb_en.tsv`, opcional: `forma\thomónimo\tinglés`). */
     private val verbEnglish: Map<Pair<String, Int>, String> by lazy { loadVerbEnglish() }
+    /** Por el id de la entrada, el inglés de cada uno de sus significados (`senses_en.tsv`, opcional: `id\tinglés|inglés…`). */
+    private val sensesEnglish: Map<Int, String> by lazy { loadSensesEnglish() }
     /** Las últimas partes leídas del detalle (como mucho [MAX_SHARDS]). */
     private val shards: MutableMap<Int, Map<Int, DictDetail>> = java.util.Collections.synchronizedMap(
         object : java.util.LinkedHashMap<Int, Map<Int, DictDetail>>(8, 0.75f, true) {
@@ -200,6 +202,15 @@ class KoreanDictionary(private val open: (String) -> List<String>) {
         return out
     }
 
+    private fun loadSensesEnglish(): Map<Int, String> {
+        val out = HashMap<Int, String>(24_000)
+        for (line in optional("senses_en.tsv")) {
+            val tab = line.indexOf('\t')
+            if (tab > 0) line.substring(0, tab).toIntOrNull()?.let { out[it] = line.substring(tab + 1) }
+        }
+        return out
+    }
+
     /** Las entradas con esta forma exacta (homónimos incluidos), primero las más comunes. */
     fun entries(form: String): List<DictEntry> = index.byForm[form.trim()].orEmpty().sortedWith(COMMON_FIRST)
 
@@ -246,6 +257,12 @@ class KoreanDictionary(private val open: (String) -> List<String>) {
     /** Glosa corta en inglés de un verbo/adjetivo si `verb_en.tsv` está presente; null si no. */
     fun englishGloss(form: String, homonym: Int = 0): String? =
         verbEnglish[form to homonym] ?: verbEnglish[form to 0] ?: verbEnglish[form to -1]
+
+    /**
+     * El inglés de los significados de [entry], en el orden de [DictDetail.senses]; "" en el que no lo tiene. Vacío si la
+     * palabra tiene un solo significado: sirve para elegir entre varios ([WordSense.inSpanish]).
+     */
+    fun englishOfSenses(entry: DictEntry): List<String> = sensesEnglish[entry.id]?.split('|').orEmpty()
 
     /** Sentidos, origen y relacionadas de una entrada. null si su archivo no está. */
     fun detail(entry: DictEntry): DictDetail? = detail(entry.id)

@@ -44,13 +44,9 @@ class AndroidAnkiBridge(private val c: AppContainer) : AnkiStudyBridge {
 
     override fun needsPermission(): Boolean = droid.installed() && !droid.permitted()
 
-    override suspend fun existingKeys(words: List<WordCard>, sentences: List<SentenceCard>): Set<String> {
-        if (droid.installed() && droid.permitted()) {
-            return miner.alreadyInAnki(words, sentences)
-        }
-        val known = _status.value?.cards ?: return emptySet()
-        return words.filter { it.word.trim() in known }.map(WorkbookCards::key).toSet()
-    }
+    /** Lo que ya tiene AnkiDroid y las palabras que ya tienes en la PC, aunque todavía no hayan llegado a este celular (D-06). */
+    override suspend fun existingKeys(words: List<WordCard>, sentences: List<SentenceCard>, wordDeck: String): Set<String> =
+        miner.alreadyInAnki(words, sentences) + _status.value?.keysOf(words).orEmpty()
 
     override suspend fun refresh(existingForms: Set<String>, acceptOther: Boolean): AnkiRefreshResult = withContext(Dispatchers.IO) {
         if (!droid.installed()) {
@@ -79,19 +75,26 @@ class AndroidAnkiBridge(private val c: AppContainer) : AnkiStudyBridge {
             }
             _status.value = merged
             val newWords = allWords.filter { it.baseForm !in existingForms }
-            AnkiRefreshResult(available = true, snapshot = merged, newWords = newWords)
+            AnkiRefreshResult(available = true, snapshot = merged, newWords = newWords, words = allWords)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             AnkiRefreshResult(
                 available = false,
                 snapshot = _status.value,
-                note = "No se pudo leer AnkiDroid: ${e.message ?: e.javaClass.simpleName}",
+                note = problem(e),
             )
         }
     }
 
-    override suspend fun sendWord(word: Word, deck: String, exampleSentence: String?): AnkiSendResult {
+    /** Qué pasó y qué hacer. */
+    private fun problem(e: Exception): String = when (e) {
+        is AnkiStop -> e.message.orEmpty()
+        is SecurityException -> "AnkiDroid no dejó entrar a esta app. Dale el permiso en los ajustes de Android: Apps › esta app › Permisos."
+        else -> "AnkiDroid no respondió bien (${e.message ?: e.javaClass.simpleName}). Ábrelo, espera a que cargue tus mazos y vuelve a intentarlo."
+    }
+
+    override suspend fun sendWord(word: Word, deck: String, exampleSentence: String?, createMissing: Boolean): AnkiSendResult {
         if (!droid.installed()) return AnkiSendResult(sent = false, message = "Instala AnkiDroid en este celular para mandar tarjetas.")
         if (!droid.permitted()) return AnkiSendResult(sent = false, message = "Concede el permiso de AnkiDroid antes de mandar tarjetas.")
         return try {
@@ -115,12 +118,12 @@ class AndroidAnkiBridge(private val c: AppContainer) : AnkiStudyBridge {
                 sentences = emptyList(),
                 wordDeck = deck,
                 sentenceDeck = c.settings.state.value.ankiDeck(words = false),
-                createMissing = true,
+                createMissing = createMissing,
                 progress = {},
             )
             when (outcome) {
                 is AnkiMiner.Outcome.MissingTypes ->
-                    AnkiSendResult(sent = false, message = "Falta el tipo de nota «Maru Korean» en AnkiDroid.")
+                    AnkiSendResult(sent = false, message = "", missingTypes = outcome.names)
                 is AnkiMiner.Outcome.Sent -> {
                     val shortDeck = AnkiDecks.shortSubdeck(deck)
                     val updated = LinkedHashMap(live.value)
@@ -137,7 +140,7 @@ class AndroidAnkiBridge(private val c: AppContainer) : AnkiStudyBridge {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            AnkiSendResult(sent = false, message = e.message ?: "No se pudo mandar la tarjeta a AnkiDroid.")
+            AnkiSendResult(sent = false, message = problem(e))
         }
     }
 
@@ -210,7 +213,7 @@ class AndroidAnkiBridge(private val c: AppContainer) : AnkiStudyBridge {
                 sentences = 0,
                 already = 0,
                 keys = emptySet(),
-                message = e.message ?: "No se pudieron mandar las tarjetas a AnkiDroid.",
+                message = problem(e),
             )
         }
     }
@@ -228,6 +231,6 @@ class AndroidAnkiBridge(private val c: AppContainer) : AnkiStudyBridge {
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        AnkiSendResult(sent = false, message = e.message ?: "No se pudo cambiar la tarjeta en AnkiDroid.")
+        AnkiSendResult(sent = false, message = problem(e))
     }
 }

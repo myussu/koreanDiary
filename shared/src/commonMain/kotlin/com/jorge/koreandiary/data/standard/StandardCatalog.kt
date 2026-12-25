@@ -68,6 +68,9 @@ class StandardCatalog(private val loadLines: (String) -> List<String>) {
     /** Si hay homónimos, se toma el de menor nivel (el más básico). */
     fun word(form: String): StdWord? = wordsByForm[form.trim()]?.minByOrNull { it.level }
 
+    /** Los niveles de los sustantivos que se escriben [form], sin repetir (감사: 1 y 5). */
+    fun levels(form: String): Set<Int> = wordsByForm[form.trim()].orEmpty().filter { it.type == "sustantivo" }.map { it.level }.toSet()
+
     fun wordById(id: Int): StdWord? = wordsById[id]
 
     fun grammarById(id: Int): StdGrammar? = grammarById[id]

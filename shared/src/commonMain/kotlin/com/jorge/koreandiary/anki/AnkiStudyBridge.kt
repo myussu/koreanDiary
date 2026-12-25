@@ -14,6 +14,8 @@ data class AnkiRefreshResult(
     /** Palabras de tus mazos propios de `Coreano` (sin Evita) que todavía no están en Estudio. */
     val newWords: List<AnkiImportWord> = emptyList(),
     val note: String? = null,
+    /** Todas las palabras leídas, también las que ya están en Estudio, con lo que dice su tarjeta. */
+    val words: List<AnkiImportWord> = emptyList(),
     /**
      * Lo que hay en Anki no parece tu colección (otro perfil abierto, o casi todo borrado): no se guardó nada y decides
      * tú (D-22). Solo en la PC.
@@ -37,6 +39,8 @@ data class AnkiSendResult(
     val alreadyExists: Boolean = false,
     val deck: String = "",
     val message: String,
+    /** Tipos de nota de Maru que AnkiDroid no tiene: no mandó nada y hay que preguntar antes de crearlos (D-28). */
+    val missingTypes: List<String> = emptyList(),
 )
 
 /** Resultado de enviar un lote de palabras y oraciones a Anki (p. ej. conversación externa). */
@@ -78,11 +82,14 @@ interface AnkiStudyBridge {
      */
     suspend fun refresh(existingForms: Set<String>, acceptOther: Boolean = false): AnkiRefreshResult
 
-    /** Manda [word] al mazo [deck] en formato `Maru Korean`. */
-    suspend fun sendWord(word: Word, deck: String, exampleSentence: String? = null): AnkiSendResult
+    /**
+     * Manda [word] al mazo [deck] en formato `Maru Korean`. Si a AnkiDroid le falta ese formato y no se pidió [createMissing],
+     * no manda nada ([AnkiSendResult.missingTypes]).
+     */
+    suspend fun sendWord(word: Word, deck: String, exampleSentence: String? = null, createMissing: Boolean = false): AnkiSendResult
 
-    /** Claves ([WorkbookCards.key]) de [words] y [sentences] que ya existen en Anki. */
-    suspend fun existingKeys(words: List<WordCard>, sentences: List<SentenceCard>): Set<String> = emptySet()
+    /** Claves ([WorkbookCards.key]) de [words] y [sentences] que ya existen en Anki. [wordDeck]: a dónde irían, que puede no estar en `Coreano`. */
+    suspend fun existingKeys(words: List<WordCard>, sentences: List<SentenceCard>, wordDeck: String = ""): Set<String> = emptySet()
 
     /** Manda [words] y [sentences] en lote a [wordDeck] y [sentenceDeck] con audio. */
     suspend fun sendBatch(
@@ -138,6 +145,6 @@ object NoopAnkiStudyBridge : AnkiStudyBridge {
     override fun isInstalled(): Boolean = false
     override suspend fun refresh(existingForms: Set<String>, acceptOther: Boolean) =
         AnkiRefreshResult(available = false, snapshot = null)
-    override suspend fun sendWord(word: Word, deck: String, exampleSentence: String?) =
+    override suspend fun sendWord(word: Word, deck: String, exampleSentence: String?, createMissing: Boolean) =
         AnkiSendResult(sent = false, message = "Anki no está disponible en este entorno.")
 }

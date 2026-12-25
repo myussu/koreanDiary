@@ -17,8 +17,9 @@ import com.jorge.koreandiary.ai.ReviewStatus
 import com.jorge.koreandiary.ai.WorkbookHints
 import com.jorge.koreandiary.ai.WorkbookParser
 import com.jorge.koreandiary.ai.WorkbookReview
-import com.jorge.koreandiary.anki.AnkiBatchOutcome
 import com.jorge.koreandiary.anki.AnkiCase
+import com.jorge.koreandiary.anki.AnkiDecks
+import com.jorge.koreandiary.anki.AnkiSends
 import com.jorge.koreandiary.anki.SentenceEdit
 import com.jorge.koreandiary.anki.SentenceProposal
 import com.jorge.koreandiary.anki.WordEdit
@@ -59,6 +60,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -216,6 +219,10 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             loadJob.join()
             if (running != null) follow(running)
             showOutcome()
+        }
+        viewModelScope.launch {
+            loadJob.join()
+            c.ankiSends.all.map { it[sendId] }.distinctUntilChanged().collect { send -> send?.let(::showSend) }
         }
         viewModelScope.launch {
             c.study.observeWorkbookReviews(sessionId).collect { list ->
@@ -1260,6 +1267,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
     // ---------- Tarjetas para Anki ----------
 
     private var ankiJob: Job? = null
+    private val sendId = "wb:$sessionId"
 
     /**
      * Arma las tarjetas de la página sin pedir nada a la IA: con lo que trajeron las pistas y la revisión, el
@@ -1316,6 +1324,8 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 val before = s.anki.words.map { WorkbookCards.key(it.card) } + s.anki.sentences.map { WorkbookCards.key(it.card) }
                 val kept = s.anki.selected.filter { it in keys }
                 val fresh = preselected.filter { it !in before }
+                // Un envío pudo terminar mientras se armaban.
+                val there = inAnki + cases.keys + s.session?.ankiSent.orEmpty()
                 s.copy(
                     anki = s.anki.copy(
                         ready = true,
@@ -1324,8 +1334,8 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         words = words,
                         sentences = sentences,
                         manualForms = manualForms,
-                        selected = (if (s.anki.ready) kept + fresh else preselected).toSet() - inAnki - cases.keys,
-                        inAnki = inAnki + cases.keys,
+                        selected = (if (s.anki.ready) kept + fresh else preselected).toSet() - there,
+                        inAnki = there,
                         cases = cases,
                         wordDeck = settings.ankiDeck(words = true),
                         sentenceDeck = settings.ankiDeck(words = false),
@@ -1582,11 +1592,9 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
     fun setAnkiDecks(words: String, sentences: String) {
         c.settings.update { s ->
             val base = s.copy(ankiWordDeck = "", ankiSentenceDeck = "")
-            val w = words.trim().trim(':').trim()
-            val t = sentences.trim().trim(':').trim()
             s.copy(
-                ankiWordDeck = if (w.isEmpty() || w == base.ankiDeck(words = true)) "" else w,
-                ankiSentenceDeck = if (t.isEmpty() || t == base.ankiDeck(words = false)) "" else t,
+                ankiWordDeck = AnkiDecks.chosenDeck(words, base.ankiDeck(words = true)),
+                ankiSentenceDeck = AnkiDecks.chosenDeck(sentences, base.ankiDeck(words = false)),
             )
         }
         val s = c.settings.state.value
@@ -1602,45 +1610,8 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         val words = a.words.map { it.card }.filter { WorkbookCards.key(it).let { k -> k in a.selected && k !in a.inAnki } }
         val sentences = a.sentences.map { it.card }.filter { WorkbookCards.key(it).let { k -> k in a.selected && k !in a.inAnki } }
         if (words.isEmpty() && sentences.isEmpty()) return
-        viewModelScope.launch {
-            _state.update { it.copy(anki = it.anki.copy(sending = "Preparando…", missingTypes = emptyList()), message = null, messageStage = null) }
-            try {
-                val outcome = c.anki.sendBatch(words, sentences, a.wordDeck, a.sentenceDeck, createMissing) { step ->
-                    _state.update { it.copy(anki = it.anki.copy(sending = step)) }
-                }
-                when (outcome) {
-                    is AnkiBatchOutcome.MissingTypes ->
-                        _state.update { it.copy(anki = it.anki.copy(sending = null, missingTypes = outcome.names)) }
-                    is AnkiBatchOutcome.Sent -> {
-                        if (outcome.keys.isNotEmpty()) {
-                            updateSession { cur -> cur.copy(ankiSent = cur.ankiSent + outcome.keys) }
-                        }
-                        _state.update {
-                            it.copy(
-                                anki = it.anki.copy(
-                                    sending = null,
-                                    sent = it.anki.sent || outcome.words + outcome.sentences > 0,
-                                    inAnki = it.anki.inAnki + outcome.keys,
-                                    selected = it.anki.selected - outcome.keys,
-                                ),
-                                message = outcome.message,
-                                messageStage = null,
-                            )
-                        }
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update {
-                    it.copy(
-                        anki = it.anki.copy(sending = null),
-                        message = "No se pudo mandar a AnkiDroid: ${e.message ?: e.javaClass.simpleName}",
-                        messageStage = null,
-                    )
-                }
-            }
-        }
+        _state.update { it.copy(anki = it.anki.copy(sending = AnkiSends.STARTING, missingTypes = emptyList()), message = null, messageStage = null) }
+        c.ankiSends.batch(sendId, words, sentences, a.wordDeck, a.sentenceDeck, createMissing, ::saveSent)
     }
 
     /** Suma el significado de una palabra a la tarjeta que ya tienes o, con [apart], le hace la suya (D-24). */
@@ -1649,23 +1620,37 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         val case = a.cases[key] ?: return
         val card = a.words.firstOrNull { WorkbookCards.key(it.card) == key }?.card ?: return
         if (a.sending != null) return
-        val step: (String) -> Unit = { text -> _state.update { it.copy(anki = it.anki.copy(sending = text, caseNote = key to text)) } }
-        step("Preparando…")
-        viewModelScope.launch {
-            val result = if (apart) c.anki.sendApart(card, a.wordDeck, step) else c.anki.addMeaning(card, case.note, step)
-            val done = result.sent || result.alreadyExists
-            if (done) updateSession { cur -> cur.copy(ankiSent = cur.ankiSent + key) }
-            _state.update {
-                it.copy(
-                    anki = it.anki.copy(
-                        sending = null,
-                        sent = it.anki.sent || result.sent,
-                        cases = if (done) it.anki.cases - key else it.anki.cases,
-                        caseNote = key to result.message,
-                    )
+        _state.update { it.copy(anki = it.anki.copy(sending = AnkiSends.STARTING)) }
+        c.ankiSends.meaning(sendId, card, case, a.wordDeck, apart, ::saveSent)
+    }
+
+    /** Lo que ya está en Anki queda anotado en la página aunque hayas salido de ella. */
+    private suspend fun saveSent(keys: Set<String>) {
+        c.workbook.update(sessionId) { it.copy(ankiSent = it.ankiSent + keys) }
+    }
+
+    /** El envío de esta página, que sigue aunque salgas (D-28): en qué va o cómo terminó. */
+    private fun showSend(send: AnkiSends.Send) {
+        val done = send.outcome
+        val card = send.card
+        _state.update { s ->
+            val a = s.anki
+            if (done == null) {
+                s.copy(anki = a.copy(sending = send.step, caseNote = if (card != null) card to send.step.orEmpty() else a.caseNote))
+            } else {
+                val anki = a.copy(
+                    sending = null,
+                    sent = a.sent || done.added,
+                    inAnki = a.inAnki + done.keys,
+                    selected = a.selected - done.keys,
+                    missingTypes = done.missingTypes,
                 )
+                val session = s.session?.let { it.copy(ankiSent = it.ankiSent + done.keys) }
+                if (card != null) s.copy(session = session, anki = anki.copy(cases = a.cases - done.keys, caseNote = card to done.message.orEmpty()))
+                else s.copy(session = session, anki = anki, message = done.message ?: s.message, messageStage = if (done.message != null) null else s.messageStage)
             }
         }
+        if (done != null) c.ankiSends.seen(sendId)
     }
 
     fun delete(onDone: () -> Unit) {

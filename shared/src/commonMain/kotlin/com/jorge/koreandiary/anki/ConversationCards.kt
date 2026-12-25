@@ -230,7 +230,7 @@ object ConversationCards {
                     resolvedSentences.forEach { if (it != c.preferredSentence) add(it) }
                 }
                 val (sentence, translation) = sentencePool.firstOrNull { (text, _) ->
-                    WorkbookCards.mentions(text, c.form, verb, dictionary, analyzer)
+                    WorkbookCards.hasContext(text) && WorkbookCards.mentions(text, c.form, verb, dictionary, analyzer)
                 } ?: ("" to "")
                 val at = if (sentence.isEmpty()) null else WorkbookCards.startOf(sentence, c.form, verb, dictionary, analyzer)
                 // Con la oración de la que el chat dijo qué significa ahí, ese significado y no el de la lista (D-23).
@@ -263,8 +263,7 @@ object ConversationCards {
                     pronunciation = entry?.let { e -> runCatching { dictionary?.detail(e)?.pronunciation }.getOrNull() }.orEmpty(),
                     pos = pos.orEmpty(),
                     usage = cardUsage,
-                    level = catalog?.let { runCatching { it.word(c.form) }.getOrNull() }?.let { "${it.level}급" }
-                        ?: entry?.level?.let(WorkbookCards::dictionaryLevel).orEmpty(),
+                    level = CardLevel.of(c.form, entry, dictionary, catalog),
                     sentence = sentence,
                     translation = if (sentence.isEmpty()) "" else translation,
                     source = source,

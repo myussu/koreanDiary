@@ -30,6 +30,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
@@ -142,7 +143,8 @@ class AnkiConnectClientTest {
             assertEquals("intención", imports.first { it.baseForm == "의도" }.meaning)
             assertEquals("sustantivo", imports.first { it.baseForm == "의도" }.type)
             assertEquals("verbo", imports.first { it.baseForm == "맞다" }.type)
-            assertEquals("younger sibling", imports.first { it.baseForm == "동생" }.meaning)
+            assertEquals("De Evita solo se sabe el inglés", null to "younger sibling", imports.first { it.baseForm == "동생" }.let { it.meaning to it.meaningEn })
+            assertEquals("intención" to null, imports.first { it.baseForm == "의도" }.let { it.meaning to it.meaningEn })
 
             // Enviar palabra a submazo personalizado que todavía no existe (aunque esté NUEVA en Evita).
             val sent = client.sendWord(WordCard(word = "학교", meaningEs = "escuela", meaningEn = "school", pos = "noun"), "Coreano::MiMazo::Words")
@@ -359,9 +361,8 @@ class AnkiConnectClientTest {
         }
     }
 
-    @Test
-    fun desktopAnkiBridgePreservesPartialBatchProgressOnMidBatchError() = runBlocking {
-        val addCalls = AtomicInteger(0)
+    /** Un AnkiConnect de mentira para mandar lotes: [add] responde cada `addNote` con su error, o null si la tarjeta entró. */
+    private fun batchTest(add: (HttpServer, String) -> String?, test: suspend (DesktopAnkiBridge) -> Unit) = runBlocking {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { ex ->
             val req = JSONObject(ex.requestBody.readBytes().toString(Charsets.UTF_8))
@@ -374,8 +375,9 @@ class AnkiConnectClientTest {
                 "modelStyling" -> JSONObject().put("css", "/* maru-model-v3 */") to JSONObject.NULL
                 "findCards" -> JSONArray() to JSONObject.NULL
                 "addNote" -> {
-                    if (addCalls.incrementAndGet() == 1) 101L to JSONObject.NULL
-                    else JSONObject.NULL to "Anki se cerró durante el envío"
+                    val fields = params.getJSONObject("note").getJSONObject("fields")
+                    val error = add(server, fields.optString("Word").ifEmpty { fields.optString("Sentence") })
+                    if (error == null) 101L to JSONObject.NULL else JSONObject.NULL to error
                 }
                 else -> JSONObject.NULL to JSONObject.NULL
             }
@@ -389,36 +391,113 @@ class AnkiConnectClientTest {
         val tmpDir = Files.createTempDirectory("desktop_anki_bridge_partial").toFile()
         val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val statusFile = tmpDir.resolve("anki-status.json")
-            val client = AnkiConnectClient("http://127.0.0.1:${server.address.port}")
-            val bridge = DesktopAnkiBridge(
-                statusFile = statusFile,
-                dictionary = KoreanDictionary { emptyList() },
-                catalog = StandardCatalog { emptyList() },
-                kiwi = KiwiService(tmpDir, testScope),
-                onSnapshotChanged = {},
-                client = client,
-                audio = null,
+            test(
+                DesktopAnkiBridge(
+                    statusFile = File(tmpDir, "anki-status.json"),
+                    dictionary = KoreanDictionary { emptyList() },
+                    catalog = StandardCatalog { emptyList() },
+                    kiwi = KiwiService(tmpDir, testScope),
+                    onSnapshotChanged = {},
+                    client = AnkiConnectClient("http://127.0.0.1:${server.address.port}", readTimeoutMs = 1_000),
+                    audio = null,
+                ),
             )
-            val w1 = WordCard(word = "약속", meaningEn = "appointment")
-            val w2 = WordCard(word = "미루다", meaningEn = "to postpone")
-            val outcome = bridge.sendBatch(
-                words = listOf(w1, w2),
-                sentences = emptyList(),
-                wordDeck = "Coreano::3 Conversation::Words",
-                sentenceDeck = "Coreano::3 Conversation::Sentences",
-            ) as AnkiBatchOutcome.Sent
-
-            assertEquals("Debe conservar el conteo de la palabra que sí entró", 1, outcome.words)
-            assertTrue("Debe conservar la clave enviada antes del error", WorkbookCards.key(w1) in outcome.keys)
-            assertFalse(WorkbookCards.key(w2) in outcome.keys)
-            assertTrue("Debe informar que el resto se interrumpió", outcome.message.contains("Se interrumpió el resto"))
-            assertTrue("Debe actualizar el snapshot local con la palabra enviada", bridge.status.value?.cards?.containsKey("약속") == true)
         } finally {
             testScope.cancel()
             server.stop(0)
             tmpDir.deleteRecursively()
         }
+    }
+
+    private suspend fun DesktopAnkiBridge.send(words: List<String>, sentences: List<String> = emptyList()) = sendBatch(
+        words = words.map { WordCard(word = it, meaningEn = "x") },
+        sentences = sentences.map { SentenceCard(it) },
+        wordDeck = "Coreano::3 Conversation::Words",
+        sentenceDeck = "Coreano::3 Conversation::Sentences",
+    ) as AnkiBatchOutcome.Sent
+
+    @Test
+    fun desktopAnkiBridgePreservesPartialBatchProgressWhenAnkiCloses() {
+        val asked = CopyOnWriteArrayList<String>()
+        // Anki se cierra con la segunda a medias: no contesta esa ni ninguna de las que siguen.
+        batchTest(add = { server, text ->
+            asked += text
+            if (asked.size == 2) server.stop(0)
+            null
+        }) { bridge ->
+            val outcome = bridge.send(listOf("약속", "미루다", "바람", "나무"))
+            assertEquals("Debe conservar el conteo de la palabra que sí entró", 1, outcome.words)
+            assertEquals("Debe conservar solo la clave enviada antes del cierre", setOf(WorkbookCards.key(WordCard("약속"))), outcome.keys)
+            assertEquals(
+                "Listo: 1 palabra en Anki. Se interrumpió el resto: Abre Anki en esta PC (con AnkiConnect activo) para mandar tarjetas.",
+                outcome.message,
+            )
+            assertEquals("Con Anki cerrado no insiste con las demás", listOf("약속", "미루다"), asked.toList())
+            assertEquals(setOf("약속"), bridge.status.value?.cards?.keys)
+        }
+    }
+
+    /** Mientras se cierra, Anki todavía contesta, pero ya sin tu colección: no es culpa de la tarjeta. */
+    @Test
+    fun ankiClosingIsNotACardThatItRefuses() {
+        val asked = CopyOnWriteArrayList<String>()
+        batchTest(add = { _, text ->
+            asked += text
+            if (asked.size == 1) null else "collection is not available"
+        }) { bridge ->
+            val outcome = bridge.send(listOf("약속", "미루다", "바람"))
+            assertEquals(
+                "Listo: 1 palabra en Anki. Se interrumpió el resto: Anki no tiene abierta tu colección: abre tu perfil en Anki y vuelve a intentarlo.",
+                outcome.message,
+            )
+            assertEquals(listOf("약속", "미루다"), asked.toList())
+        }
+    }
+
+    /** De 5, fallaba la segunda y las 3 siguientes no entraban. */
+    @Test
+    fun aCardThatAnkiRefusesDoesNotStopTheOthers() = batchTest(
+        add = { _, text ->
+            when (text) {
+                "미루다" -> "cannot create note because it is a duplicate"
+                "비가 와요." -> "model was not found: Maru Korean Sentence."
+                else -> null
+            }
+        },
+    ) { bridge ->
+        val words = listOf("약속", "미루다", "바람", "나무", "바다")
+        val outcome = bridge.send(words, listOf("비가 와요.", "눈이 와요."))
+        assertEquals(4 to 1, outcome.words to outcome.sentences)
+        assertEquals(
+            "Las que no entraron no se dan por enviadas",
+            (words - "미루다").map { WorkbookCards.key(WordCard(it)) }.toSet() + WorkbookCards.key(SentenceCard("눈이 와요.")),
+            outcome.keys,
+        )
+        assertEquals(
+            "Listo: 4 palabras y 1 oración en Anki. No entraron 2: «미루다» (ya hay una igual en ese mazo); " +
+                "«비가 와요.» (Anki no tiene el tipo de nota «Maru Korean Sentence»). Siguen marcadas, por si quieres volver a enviarlas.",
+            outcome.message,
+        )
+        assertEquals((words - "미루다").toSet(), bridge.status.value?.cards?.keys)
+    }
+
+    @Test
+    fun aBatchThatAnkiRefusesEntirelySaysItOnceAndSendsNothing() = batchTest(add = { _, _ -> "deck was not found: x" }) { bridge ->
+        val outcome = bridge.send(listOf("약속", "미루다", "바람", "나무", "바다", "구름", "하늘"))
+        assertEquals(0 to emptySet<String>(), outcome.words to outcome.keys)
+        assertEquals(
+            "No entró ninguna tarjeta nueva en Anki. No entraron 7: «약속», «미루다», «바람», «나무», «바다» y 2 más " +
+                "(Anki no tiene el mazo «x»). Siguen marcadas, por si quieres volver a enviarlas.",
+            outcome.message,
+        )
+        assertNull(bridge.status.value)
+
+        val one = bridge.send(listOf("약속"))
+        assertEquals(
+            "No entró ninguna tarjeta nueva en Anki. No entró 1: «약속» (Anki no tiene el mazo «x»). " +
+                "Sigue marcada, por si quieres volver a enviarla.",
+            one.message,
+        )
     }
 
     @Test

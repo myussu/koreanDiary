@@ -271,6 +271,9 @@ agrega el detalle del aviso o el logcat.
   En AnkiDroid, el mazo `Coreano::<nivel>::Words` tiene las palabras con el formato de Maru (resaltado azul, significado en inglés y
   en español) y `::Sentences` las oraciones con «Grammar & conjugations» y la lista de palabras. Con respuestas fijas el audio es
   de la voz del celular (si el emulador no tiene voz coreana, van sin audio y lo dice).
+- [ ] Lo mismo en Estudio › «Vocabulario» › una palabra › «Mandar a Anki»: sin los tipos de Maru sale el mismo cuadro y no crea nada
+  hasta «Crearlo y enviar». AnkiDroid guarda su colección en `/sdcard/AnkiDroid`: borrar los datos de la app no la quita.
+- [ ] Salir de la página a mitad de «Enviar N a Anki»: sigue, y al volver dice «Listo…» y las tarjetas están «ya en Anki».
 - [ ] Una respuesta modelo con varias partes (① … ④, o «→ …» copiada del ejemplo) sale como una tarjeta por oración, sin el
   número ni la flecha y cada una con su traducción. Las respuestas fijas no traen partes: se prueba en `SentencePartsTest`.
 - [ ] Sin el analizador (Ajustes › Escritura), debajo de «Oraciones» sale el aviso `sin_analizador`; con él, no. Qué significado lleva
@@ -338,6 +341,13 @@ En Ajustes › IA, «Usar respuestas fijas de prueba» hace lo mismo que la vers
   Al volver a tu perfil, «Actualizar Anki» la lee como siempre. El resto se prueba en `AnkiProfileTest`, con un AnkiConnect de mentira.
 - [ ] «Chat externo» con Anki abierto (en un perfil de prueba: escribe en tus tarjetas): una palabra que ya tienes con otro significado
   trae «Agregar a mi tarjeta» y «Hacer otra tarjeta», como en el workbook del celular. Lo que escriben se prueba en `AnkiMeaningsTest`.
+  Si Anki rechaza una tarjeta, entran las demás y el mensaje dice cuál no: se prueba en `AnkiConnectClientTest`.
+- [ ] Salir de la pantalla a mitad de un envío (chat externo o el detalle de una palabra): sigue, y al volver dice cómo terminó. Con
+  Anki abierto en la pantalla de perfiles, el mensaje pide abrir tu perfil. El resto se prueba en `AnkiSendsTest` y `AnkiBatchTest`.
+- [ ] «Traer N de Anki» con palabras de Evita, que solo tienen inglés: entran con los dos idiomas («hermano menor [younger
+  sibling]»). Qué español lleva cada una se prueba en `BothMeaningsTest`.
+- [ ] «Agregar el español a N» en «Resumen» (en la PC, con las de Evita): la lista dice cómo queda cada palabra, una desmarcada
+  no cambia, y el celular las recibe por Drive. Los demás detalles de las tarjetas se prueban en `CardDetailsTest`.
 - [ ] En «Teclado» de la página, «¿Esto es lo que escribiste?» y «Pega la respuesta del chat», un clic fuera del cuadro no lo cierra ni borra lo escrito.
 - [ ] Repaso rápido: responder en el recuadro con el lápiz o el ratón y «Comprobar» (Windows lee la letra; hace falta «Escritura a mano» del idioma coreano), o con «Teclado». La rueda del ratón sobre el recuadro no mueve lo escrito. «Escuchar» usa la voz coreana de Windows; si no está instalada, lo dice.
 - [ ] «Prueba de vocabulario» hasta «Listo»; cerrar la app y abrirla: «Tu nivel» sigue mostrando el resultado.

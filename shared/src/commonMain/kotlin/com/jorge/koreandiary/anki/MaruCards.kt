@@ -69,6 +69,7 @@ object MaruCards {
     const val WORD_MODEL = "Maru Korean"
     const val WORD_MODEL_VERSION = 3
     const val SENTENCE_MODEL = "Maru Korean Sentence"
+    const val SENTENCE_MODEL_VERSION = 2
 
     val WORD_FIELDS = listOf(
         "Word", "Meaning", "Pronunciation", "POS", "Level", "Sentence", "Translation", "Examples",
@@ -77,6 +78,13 @@ object MaruCards {
     /** Campos agregados después de la v1 de Maru (v2: `MeaningEs`, v3: `Usage`): se pueden añadir in situ. */
     val WORD_ADDED_FIELDS = listOf("MeaningEs", "Usage")
     val SENTENCE_FIELDS = listOf("Sentence", "Translation", "SentenceAudio", "Words", "Source", "Grammar")
+
+    /**
+     * La versión que dejó escrita Maru o KoreanDiary en el estilo de un tipo de nota ([mark]: `maru-model-v`); null si no la
+     * dice. Una más nueva que la de esta app no se toca: devolverla a la de antes borraría lo que agregó la otra (D-29).
+     */
+    fun layoutVersion(css: String, mark: String): Int? =
+        css.substringAfter(mark, "").takeWhile(Char::isDigit).toIntOrNull()
 
     fun esc(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 

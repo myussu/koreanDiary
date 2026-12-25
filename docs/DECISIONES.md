@@ -477,3 +477,56 @@ La implementación está en `Fsrs.kt`, `SuggestionEngine.kt`, `Repositories.kt`,
   - *Desmarcar su casilla:* la ★ sale marcada porque es la que estás estudiando.
   - *Comparar parte por parte con las parecidas:* daba falsas alarmas (의해서 y 위해서 existen las dos).
 - **Cómo cambiarlo en el futuro:** `GrammarPieces.kt`, `LexicalIntegrity.kt` (`isKnownGrammar`, `checkGrammar`), `Repositories.kt` (`unverifiedGrammar`, `previewExternalChat`), `CorrectionIntegrity.kt` (`UnverifiedBadge`), `StudyScreen.kt`, `ExternalChatScreen.kt`, `PageScreen.kt`, `WorkbookScreens.kt`; pruebas en `GrammarPiecesTest.kt` y `DesktopAuditFixesTest.kt`.
+
+---
+
+## D-27 · Una tarjeta rechazada no detiene a las demás, el chat externo mira lo que tienes en la PC y el nivel de Maru se entiende
+- **Fecha:** 2026-12-25
+- **Contexto:** De los 21 puntos de la revisión de Anki, Jorge aprobó tres más. En la PC, si Anki rechazaba la segunda de 5 tarjetas, las 3 siguientes no entraban. En el celular, el chat externo solo miraba AnkiDroid y mandaba palabras que ya estaban en la PC (가수, 저녁); el workbook sí las reconocía. Y Maru empezó a escribir el nivel en inglés («TOPIK 1», «Beginner»), que aquí entraba tal cual.
+- **Decisión:**
+  - **Envío desde la PC:** si Anki rechaza una tarjeta, siguen las demás. El mensaje dice cuáles no entraron y por qué, y quedan marcadas. Solo se detiene si Anki se cierra o deja de contestar, porque las siguientes tampoco entrarían.
+  - **«Ya en Anki» en el celular (amplía D-06 y D-18):** cuenta lo de AnkiDroid y la foto de la PC, también en el chat externo. **Límites:** la foto no guarda oraciones, y dice lo que había en tu último «Actualizar Anki» sincronizado.
+  - **Nivel de una tarjeta de Maru:** «TOPIK 1» es `1급` y «Beginner», `초급`. El del diccionario (`초급`, `중급`, `고급`) cede ante el del estándar, que es más preciso; un `1급`–`6급` de la tarjeta manda, como antes.
+- **Comprobado el 2026-12-25** en un Anki de escritorio aparte (una tarjeta rechazada, y Anki cerrado a la mitad) y en el emulador con AnkiDroid. En las tarjetas de Jorge todavía no había ningún nivel en inglés.
+- **Cómo cambiarlo en el futuro:** `DesktopAnkiBridge.kt` (`sendBatch`, `ankiGone`, `refusedNote`), `AndroidAnkiBridge.kt` (`existingKeys`), `AnkiStatus.kt` (`keysOf`, `mapLevel`), `Repositories.kt` (`importFromAnki`); pruebas en `AnkiConnectClientTest.kt` y `StudyAnkiFeatureTest.kt`.
+
+---
+
+## D-28 · Lo que traes de Anki lleva los dos idiomas, y los envíos no se cortan ni repiten
+- **Fecha:** 2026-12-25
+- **Contexto:** Jorge aprobó ocho puntos más de la revisión de Anki. Más de 40 de las 82 palabras que trajo de Evita quedaron solo en inglés. Salir de la pantalla cortaba el envío a la mitad. 50 tarjetas sin sonido tardaban 19 s en la PC, y Estudio bajaba las 9082 tarjetas de Evita en cada lectura. Una palabra con negrita o con un espacio de más en Anki no se reconocía y podía repetirse. Un mazo escrito con otras mayúsculas o con `::` al final hacía fallar el envío. Los errores salían en inglés, y Estudio creaba los tipos de nota de Maru en AnkiDroid sin preguntar.
+- **Decisión:**
+  - **Los dos idiomas al «Traer de Anki»** (Jorge: «me ayuda más a definir el significado»): «hermano menor [younger sibling]», en el mismo campo de siempre, sin tocar Room ni lo que viaja por Drive. El español es el de la tarjeta; si solo hay inglés, el del diccionario **que dice lo mismo que ese inglés**. Si no se sabe cuál es, queda solo el inglés: mejor eso que un español de otro sentido. Lo que compara con el diccionario usa solo el español, y al mandar cada idioma va a su campo.
+  - **Lo que ya está en Estudio no cambia** (D-20): no se completa en bloque sin que Jorge lo pida.
+  - **Los envíos siguen aunque salgas** (como los pedidos a la IA, D-20), en el celular y en la PC, y van de a uno. Al volver, la pantalla dice en qué van o cómo terminaron. Cerrar la app sí los corta.
+  - **«Ya en Anki» mira lo que se ve en la tarjeta,** sin formato ni espacios, y en la PC también el mazo de destino aunque no esté en `Coreano`, y las que estén en un mazo filtrado. Las nuevas de Evita siguen sin bloquear (D-02).
+  - **Un envío se prepara una vez** y solo si queda algo que agregar: ya no deja mazos vacíos. Se comprueba de nuevo después del audio, que tarda.
+  - **El nombre de un mazo se limpia** (espacios, `::` de más), y si Anki ya lo tiene con otras mayúsculas, va a ese.
+  - **Los mensajes dicen qué hacer,** en español: Anki cerrado, abierto pero ocupado, sin colección abierta. Lo que no se conoce sale como «Anki dijo: …».
+  - **Estudio pregunta antes de crear los tipos de Maru,** con el mismo cuadro del workbook: crearlos en el celular cuando ya existen en la PC deja dos con el mismo nombre al sincronizar.
+- **Medido el 2026-12-25** en un Anki de escritorio aparte: 50 tarjetas sin sonido, 4,4 s (antes, 19); repetirlas, 0,5 s. La búsqueda de los mazos propios en el Anki de Jorge, sin escribir: 0,4 s en vez de 5,7, con las mismas 108 tarjetas; la lectura entera, con Evita, 1,4 s en una copia (antes, 6,5). De las 80 palabras de Evita de Jorge, 4 quedan solo en inglés (제, 누구, 이거, 안녕하다); de las 6500 del mazo, 556. En el emulador con AnkiDroid se cerró la pantalla a mitad del envío y las 12 tarjetas llegaron.
+- **Opciones descartadas:**
+  - *Un campo nuevo para el inglés:* cambia la base y la sincronización.
+  - *Buscar el español con una comparación más floja:* completaba 158 palabras más del mazo de Evita, pero algunas con otro sentido.
+- **Límite:** el español es el del diccionario, y en algunas palabras comunes es raro (만나다 «confluirse»).
+- **Cómo cambiarlo en el futuro:** `BothMeanings.kt`, `WordSense.kt` (`inSpanish`), `senses_en.tsv` (lo crea `tools/import_senses_en_from_nikl.py`), `Repositories.kt` (`importFromAnki`), `AnkiSends.kt`, `AnkiProblems.kt`, `AnkiStatus.kt` (`cleanDeck`, `deckIn`), `AnkiConnectClient.kt` (`fieldIs`, `prepareWords`), `DesktopAnkiBridge.kt`, `AnkiDroid.kt`, `AnkiMiner.kt`, `AndroidAnkiBridge.kt`, `StudyAnkiPanel.kt` (`MissingAnkiTypesDialog`); pruebas en `BothMeaningsTest.kt`, `AnkiSendsTest.kt`, `AnkiBatchTest.kt`, `AnkiConnectClientTest.kt` y `AnkiMeaningsTest.kt`.
+
+## D-29 · El nivel del sustantivo en la tarjeta, y el español de lo que ya estaba
+- **Fecha:** 2026-12-25
+- **Contexto:** los últimos puntos de la revisión de Anki. 60 de las 350 palabras de Estudio salían a Anki sin nivel, y la mitad eran verbos como 이용하다, que ni el estándar ni el diccionario clasifican aunque sí tengan 이용. 환경 오염 resaltaba solo 환경, un significado se cortaba a media palabra y 부지런하다 llevaba de oración «부지런하다.». Una tarjeta de cualquier tipo en los mazos de Jorge entraba con su primer campo, aunque fuera una oración. Y si Maru o esta app pasaba a una versión nueva del tipo de nota, la otra la devolvía a la suya. Jorge pidió las palabras en los dos idiomas (D-28) y aprobó completar las que ya tenía.
+- **Decisión:**
+  - **Un verbo o adjetivo con 하다 o 되다 sin nivel propio lleva el de su sustantivo, solo en la tarjeta** (Jorge: sí). En Estudio sigue «desconocido»: ahí el nivel decide qué se sugiere (D-15). El orden es: el que ya tiene, el estándar, el diccionario, su sustantivo. El sustantivo es el que enlaza el diccionario, con su número: 감사하다 «agradecer» es 1급 por 感謝, no 5급 por 監査 «auditoría». Si ese no tiene nivel, la tarjeta va sin nivel.
+  - **Es una aproximación:** en 71 parejas que el estándar tiene completas, 11 coinciden y 40 difieren en un nivel como mucho. Maru hace casi lo mismo desde el 2026-12-23: mira el sustantivo que se escribe igual, no el enlazado.
+  - **Una expresión se resalta entera,** si las palabras que siguen empiezan como las suyas (마음에 들다 → «마음에 들어요»); si no, solo la primera, como antes.
+  - **Una oración de una sola palabra no va en la tarjeta:** se busca otra y, si no hay, va sin oración (como en D-14). La que Jorge escribe a mano se respeta.
+  - **Un significado largo termina en una palabra entera.** Lo guardado con el corte de antes no cambia en Estudio, se sigue reconociendo como «lo que puso la app» y sale bien en la tarjeta.
+  - **De Anki se leen solo los tipos de D-02,** también con lo que Anki les agrega al nombre cuando hay dos iguales («Maru Korean-1a2b3»).
+  - **El diseño de un tipo de nota solo se actualiza si el de Anki es de una versión menor,** en esta app y en Maru.
+  - **«Agregar el español a N»** en «Resumen»: muestra las palabras que tienen solo el inglés de su tarjeta y cómo quedarían; Jorge elige y aprieta. Nada cambia sin eso (D-20). Cuenta solo las que dicen lo mismo, letra por letra, que el inglés de su tarjeta: no se adivina en qué idioma está un texto, ni se toca lo que él escribió.
+- **Medido el 2026-12-25** con una copia de su Estudio y su Anki, sin escribir: de las 350 tarjetas cambian 29 niveles (de 60 sin nivel quedan 31), un significado cortado y una oración de una palabra; nada más. El español se puede agregar a 40 palabras. Con un Anki aparte, las versiones 4 y 30 quedan como están y una anterior se actualiza.
+- **Opciones descartadas:**
+  - *Guardar ese nivel en Estudio:* el diario sugeriría palabras por un nivel que no es el suyo.
+  - *Usar el sustantivo que se escribe igual, sin mirar el enlace:* da un nivel ajeno en un centenar de verbos (가설하다 «instalar», por 가설 «hipótesis»).
+  - *Completar el español al actualizar:* cambia lo guardado sin que Jorge lo vea.
+- **Límite:** en el celular, «Agregar el español» solo ve los mazos propios; las de Evita se completan en la PC y llegan por Drive.
+- **Cómo cambiarlo en el futuro:** `CardLevel.kt`, `StandardCatalog.kt` (`levels`), `WorkbookCards.kt` (`tokenAt`, `hasContext`), `ConversationCards.kt`, `WordSense.kt` (`studyMeaning`, `whole`), `AnkiStatus.kt` (`wordField`), `MaruCards.kt` (`layoutVersion`), `AnkiConnectClient.kt`, `Repositories.kt` (`missingSpanish`, `addSpanish`), `StudySpanishDialog.kt`, `StudyScreen.kt`; en Maru, `anki.rs` (`layout_version`) y `anki_sentence.rs`. Pruebas en `CardDetailsTest.kt` y `AnkiNoteTypesTest.kt`.

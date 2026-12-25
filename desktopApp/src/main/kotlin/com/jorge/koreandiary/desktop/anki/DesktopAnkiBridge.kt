@@ -4,6 +4,7 @@ import com.jorge.koreandiary.anki.AnkiBatchOutcome
 import com.jorge.koreandiary.anki.AnkiCardInfo
 import com.jorge.koreandiary.anki.AnkiDecks
 import com.jorge.koreandiary.anki.AnkiNote
+import com.jorge.koreandiary.anki.AnkiProblems
 import com.jorge.koreandiary.anki.AnkiRefreshResult
 import com.jorge.koreandiary.anki.AnkiSendResult
 import com.jorge.koreandiary.anki.AnkiSnapshot
@@ -27,7 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
-import java.net.ConnectException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -89,16 +90,11 @@ class DesktopAnkiBridge(
             _status.value = snapshot
             onSnapshotChanged()
             val newWords = allWords.filter { it.baseForm !in existingForms }
-            AnkiRefreshResult(available = true, snapshot = snapshot, newWords = newWords)
+            AnkiRefreshResult(available = true, snapshot = snapshot, newWords = newWords, words = allWords)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val note = when (e) {
-                is ConnectException, is SocketTimeoutException ->
-                    "Abre Anki en esta PC (con el complemento AnkiConnect activo) para actualizar el estado."
-                else -> "No se pudo leer AnkiConnect: ${e.message ?: e.javaClass.simpleName}"
-            }
-            AnkiRefreshResult(available = false, snapshot = _status.value, note = note)
+            AnkiRefreshResult(available = false, snapshot = _status.value, note = problem(e, "para actualizar el estado"))
         }
     }
 
@@ -138,9 +134,9 @@ class DesktopAnkiBridge(
             "mandar; si ahora usas «$open», pulsa «Actualizar Anki» en Estudio."
     }
 
-    override suspend fun existingKeys(words: List<WordCard>, sentences: List<SentenceCard>): Set<String> {
+    override suspend fun existingKeys(words: List<WordCard>, sentences: List<SentenceCard>, wordDeck: String): Set<String> {
         return try {
-            if (wrongProfile() != null) knownKeys(words) else client.existingKeys(words, sentences)
+            if (wrongProfile() != null) knownKeys(words) else client.existingKeys(words, sentences, wordDeck)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -149,12 +145,10 @@ class DesktopAnkiBridge(
     }
 
     /** Las que ya estaban en la última foto: con Anki cerrado o en otro perfil. */
-    private fun knownKeys(words: List<WordCard>): Set<String> {
-        val known = _status.value?.cards ?: return emptySet()
-        return words.filter { it.word.trim() in known }.map(WorkbookCards::key).toSet()
-    }
+    private fun knownKeys(words: List<WordCard>): Set<String> = _status.value?.keysOf(words).orEmpty()
 
-    override suspend fun sendWord(word: Word, deck: String, exampleSentence: String?): AnkiSendResult {
+    /** En la PC el formato de Maru se crea sin preguntar: tu Anki es el que manda y ya lo tiene. [createMissing] es del celular. */
+    override suspend fun sendWord(word: Word, deck: String, exampleSentence: String?, createMissing: Boolean): AnkiSendResult {
         return try {
             wrongProfile()?.let { return AnkiSendResult(sent = false, message = it) }
             val card = withContext(Dispatchers.Default) {
@@ -171,7 +165,7 @@ class DesktopAnkiBridge(
                 )
             }
             // Comprobar antes de sintetizar audio para no gastar cuota en una palabra que ya existe.
-            val existing = client.existingKeys(listOf(card), emptyList())
+            val existing = client.existingKeys(listOf(card), emptyList(), deck)
             val sounds = if (WorkbookCards.key(card) in existing || audio == null) {
                 UploadedAudio(emptyMap(), null)
             } else {
@@ -196,12 +190,7 @@ class DesktopAnkiBridge(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val msg = when (e) {
-                is ConnectException, is SocketTimeoutException ->
-                    "Abre Anki en esta PC (con AnkiConnect activo) para mandar tarjetas."
-                else -> e.message ?: "No se pudo mandar la tarjeta a Anki."
-            }
-            AnkiSendResult(sent = false, message = msg)
+            AnkiSendResult(sent = false, message = problem(e, "para mandar tarjetas"))
         }
     }
 
@@ -219,7 +208,34 @@ class DesktopAnkiBridge(
         val alreadyKeys = LinkedHashSet<String>()
         val sentKeys = LinkedHashSet<String>()
         val newSnapshotCards = LinkedHashMap<String, AnkiCardInfo>()
+        val refused = mutableListOf<Refused>()
         var audioNote: String? = null
+        /** False si Anki no lo aceptó: se anota en [cards] y se sigue con lo demás. Si Anki ya no responde, no tiene caso seguir. */
+        suspend fun accepted(cards: List<String>, ask: suspend () -> Unit): Boolean = try {
+            ask()
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (ankiGone(e)) throw e
+            cards.forEach { refused += Refused(it, reason(e)) }
+            false
+        }
+        /** Agrega [cards], preparando una sola vez el mazo y el tipo de nota. */
+        suspend fun <C> addAll(
+            cards: List<C>,
+            text: (C) -> String,
+            prepare: suspend () -> AnkiConnectClient.Target,
+            add: suspend (C, AnkiConnectClient.Target) -> Unit,
+            added: (C) -> Unit,
+        ) {
+            if (cards.isEmpty()) return
+            var target: AnkiConnectClient.Target? = null
+            accepted(cards.map(text)) { target = prepare() }
+            val ready = target ?: return
+            audioNote = listOfNotNull(audioNote, ready.warning).joinToString(" ").ifEmpty { null }
+            for (c in cards) if (accepted(listOf(text(c))) { add(c, ready) }) added(c)
+        }
         suspend fun flushSnapshot() {
             if (newSnapshotCards.isEmpty()) return
             withContext(NonCancellable) {
@@ -233,9 +249,9 @@ class DesktopAnkiBridge(
         return try {
             wrongProfile()?.let { return AnkiBatchOutcome.Sent(words = 0, sentences = 0, already = 0, keys = emptySet(), message = it) }
             progress("Comprobando duplicados en Anki…")
-            val already = client.existingKeys(words, sentences)
-            val newWords = words.filter { WorkbookCards.key(it) !in already }
-            val newSentences = sentences.filter { WorkbookCards.key(it) !in already }
+            val already = client.existingKeys(words, sentences, wordDeck)
+            val newWords = words.filter { WorkbookCards.key(it) !in already }.distinctBy { WorkbookCards.key(it) }
+            val newSentences = sentences.filter { WorkbookCards.key(it) !in already }.distinctBy { WorkbookCards.key(it) }
             (words.map(WorkbookCards::key) + sentences.map(WorkbookCards::key)).filter { it in already }.forEach {
                 alreadyKeys += it
                 sentKeys += it
@@ -246,7 +262,7 @@ class DesktopAnkiBridge(
                     sentences = 0,
                     already = alreadyKeys.size,
                     keys = alreadyKeys,
-                    message = batchMessage(0, 0, alreadyKeys.size, null),
+                    message = batchMessage(0, 0, alreadyKeys.size, null, refused),
                 )
             }
 
@@ -258,41 +274,40 @@ class DesktopAnkiBridge(
             audioNote = sounds.note
 
             progress("Agregando las tarjetas en Anki…")
-            val wordShortDeck = AnkiDecks.shortSubdeck(wordDeck)
+            val wordShortDeck = AnkiDecks.shortSubdeck(AnkiDecks.cleanDeck(wordDeck))
+            fun remember(w: WordCard) {
+                sentKeys += WorkbookCards.key(w)
+                val form = w.word.trim()
+                newSnapshotCards[form] = AnkiCardInfo(form, wordShortDeck, AnkiStage.NEW)
+            }
+            // Grabar el audio tarda: alguna pudo entrar mientras tanto, desde Maru o a mano.
+            val meanwhile = client.existingKeys(newWords, newSentences, wordDeck)
+            val (lateWords, leftWords) = newWords.partition { WorkbookCards.key(it) in meanwhile }
+            val (lateSentences, leftSentences) = newSentences.partition { WorkbookCards.key(it) in meanwhile }
+            extraAlready = lateWords.size + lateSentences.size
+            lateWords.forEach(::remember)
+            lateSentences.forEach { sentKeys += WorkbookCards.key(it) }
 
-            for (w in newWords) {
-                val res = client.sendWord(
-                    card = w,
-                    deck = wordDeck,
-                    wordAudio = sounds.tags[w.word.trim()].orEmpty(),
-                    sentenceAudio = sounds.tags[w.sentence.trim()].orEmpty(),
-                )
-                if (res.sent) {
+            addAll(
+                leftWords,
+                text = { it.word },
+                prepare = { client.prepareWords(wordDeck) },
+                add = { w, target -> client.addWord(w, target, sounds.tags[w.word.trim()].orEmpty(), sounds.tags[w.sentence.trim()].orEmpty()) },
+                added = {
                     addedWords++
-                    sentKeys += WorkbookCards.key(w)
-                    val form = w.word.trim()
-                    newSnapshotCards[form] = AnkiCardInfo(form, res.deck.ifEmpty { wordShortDeck }, AnkiStage.NEW)
-                } else if (res.alreadyExists) {
-                    extraAlready++
-                    sentKeys += WorkbookCards.key(w)
-                    val form = w.word.trim()
-                    newSnapshotCards[form] = AnkiCardInfo(form, res.deck.ifEmpty { wordShortDeck }, AnkiStage.NEW)
-                }
-            }
-            for (s in newSentences) {
-                val res = client.sendSentence(
-                    card = s,
-                    deck = sentenceDeck,
-                    sentenceAudio = sounds.tags[s.sentence.trim()].orEmpty(),
-                )
-                if (res.sent) {
+                    remember(it)
+                },
+            )
+            addAll(
+                leftSentences,
+                text = { it.sentence },
+                prepare = { client.prepareSentences(sentenceDeck) },
+                add = { s, target -> client.addSentence(s, target, sounds.tags[s.sentence.trim()].orEmpty()) },
+                added = {
                     addedSentences++
-                    sentKeys += WorkbookCards.key(s)
-                } else if (res.alreadyExists) {
-                    extraAlready++
-                    sentKeys += WorkbookCards.key(s)
-                }
-            }
+                    sentKeys += WorkbookCards.key(it)
+                },
+            )
 
             flushSnapshot()
 
@@ -303,21 +318,17 @@ class DesktopAnkiBridge(
                 already = totalAlready,
                 keys = sentKeys,
                 audioNote = audioNote,
-                message = batchMessage(addedWords, addedSentences, totalAlready, audioNote),
+                message = batchMessage(addedWords, addedSentences, totalAlready, audioNote, refused),
             )
         } catch (e: CancellationException) {
             flushSnapshot()
             throw e
         } catch (e: Exception) {
             flushSnapshot()
-            val err = when (e) {
-                is ConnectException, is SocketTimeoutException ->
-                    "Abre Anki en esta PC (con AnkiConnect activo) para mandar tarjetas."
-                else -> e.message ?: "No se pudieron mandar las tarjetas a Anki."
-            }
+            val err = problem(e, "para mandar tarjetas")
             val totalAlready = alreadyKeys.size + extraAlready
-            val msg = if (addedWords > 0 || addedSentences > 0) {
-                "${batchMessage(addedWords, addedSentences, totalAlready, audioNote)} Se interrumpió el resto: $err"
+            val msg = if (addedWords > 0 || addedSentences > 0 || refused.isNotEmpty()) {
+                "${batchMessage(addedWords, addedSentences, totalAlready, audioNote, refused)} Se interrumpió el resto: $err"
             } else {
                 err
             }
@@ -377,7 +388,7 @@ class DesktopAnkiBridge(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        "La otra no se pudo cambiar: ${e.message ?: e.javaClass.simpleName}"
+        "La otra no se pudo cambiar: ${reason(e)}."
     }
 
     /** Escribe en Anki solo con tu perfil abierto y dice en palabras simples lo que falle. */
@@ -386,11 +397,7 @@ class DesktopAnkiBridge(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        val msg = when (e) {
-            is ConnectException, is SocketTimeoutException -> "Abre Anki en esta PC (con AnkiConnect activo) para cambiar tus tarjetas."
-            else -> e.message ?: "No se pudo cambiar la tarjeta en Anki."
-        }
-        AnkiSendResult(sent = false, message = msg)
+        AnkiSendResult(sent = false, message = problem(e, "para cambiar tus tarjetas"))
     }
 
     private data class UploadedAudio(val tags: Map<String, String>, val note: String?)
@@ -416,7 +423,40 @@ class DesktopAnkiBridge(
         return UploadedAudio(tags, note)
     }
 
-    private fun batchMessage(words: Int, sentences: Int, already: Int, audioNote: String?): String {
+    /** Qué pasó y qué hacer. [purpose]: para qué se necesitaba Anki. */
+    private fun problem(e: Exception, purpose: String): String = when {
+        // Un Anki abierto acepta la conexión aunque esté ocupado: si ni eso, está cerrado.
+        e is SocketTimeoutException && !e.message.orEmpty().contains("connect", ignoreCase = true) ->
+            "Anki está abierto, pero ocupado (sincronizando o con una ventana abierta): espera a que termine y vuelve a intentarlo."
+        e is SocketException || e is SocketTimeoutException -> "Abre Anki en esta PC (con AnkiConnect activo) $purpose."
+        AnkiProblems.withoutCollection(e.message) -> "Anki no tiene abierta tu colección: abre tu perfil en Anki y vuelve a intentarlo."
+        e is AnkiRefusal -> AnkiProblems.say(e.message).replaceFirstChar { it.uppercase() } + "."
+        else -> e.message ?: "Algo falló con Anki (${e.javaClass.simpleName})."
+    }
+
+    /** Lo mismo, corto y para seguir una oración. */
+    private fun reason(e: Exception): String =
+        if (e is AnkiRefusal) AnkiProblems.say(e.message) else (e.message ?: e.javaClass.simpleName).trim().trimEnd('.')
+
+    /** Una tarjeta que Anki no aceptó y por qué. */
+    private class Refused(val text: String, val reason: String)
+
+    /** Anki se cerró, se está cerrando o no contesta: a diferencia de una tarjeta rechazada, las siguientes tampoco van a entrar. */
+    private fun ankiGone(e: Exception): Boolean =
+        e is SocketException || e is SocketTimeoutException || AnkiProblems.withoutCollection(e.message)
+
+    /** Cuáles no entraron y por qué, juntando las que tienen el mismo motivo. */
+    private fun refusedNote(refused: List<Refused>): String {
+        val why = refused.groupBy { it.reason }.entries.joinToString("; ") { (reason, cards) ->
+            val names = cards.take(MAX_NAMES).joinToString(", ") { c -> "«${c.text.trim().let { if (it.length > MAX_NAME) it.take(MAX_NAME).trim() + "…" else it }}»" }
+            val more = if (cards.size > MAX_NAMES) " y ${cards.size - MAX_NAMES} más" else ""
+            "$names$more ($reason)"
+        }
+        return if (refused.size == 1) "No entró 1: $why. Sigue marcada, por si quieres volver a enviarla."
+        else "No entraron ${refused.size}: $why. Siguen marcadas, por si quieres volver a enviarlas."
+    }
+
+    private fun batchMessage(words: Int, sentences: Int, already: Int, audioNote: String?, refused: List<Refused>): String {
         fun count(n: Int, one: String, many: String) = when (n) {
             0 -> null
             1 -> "1 $one"
@@ -431,8 +471,12 @@ class DesktopAnkiBridge(
             1 -> " 1 ya estaba en Anki."
             else -> " $already ya estaban en Anki."
         }
-        val head = if (added.isEmpty()) "No había nada nuevo para Anki." else "Listo: $added en Anki."
-        return head + before + (audioNote?.let { " $it" } ?: "")
+        val head = when {
+            added.isNotEmpty() -> "Listo: $added en Anki."
+            refused.isNotEmpty() -> "No entró ninguna tarjeta nueva en Anki."
+            else -> "No había nada nuevo para Anki."
+        }
+        return listOfNotNull(head + before, refused.takeIf { it.isNotEmpty() }?.let(::refusedNote), audioNote).joinToString(" ")
     }
 
     private fun loadDisk(): AnkiSnapshot? =
@@ -468,5 +512,9 @@ class DesktopAnkiBridge(
     private companion object {
         /** Con menos palabras que estas no se puede decir si es otra colección. */
         const val MIN_TO_COMPARE = 10
+
+        /** Cuántas tarjetas rechazadas se nombran por motivo, y hasta qué largo. */
+        const val MAX_NAMES = 5
+        const val MAX_NAME = 24
     }
 }
