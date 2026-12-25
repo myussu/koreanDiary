@@ -34,13 +34,17 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
     private val file = File(root, "preferencias-pc.json")
     private var json = loadJsonOrEmpty(file)
     private val defaults = AppSettings(stylusOnly = false, fixedAi = false)
-    private val _state = MutableStateFlow(defaults.copy(
+    /** La primera vez con esta versión, sin los modelos Flash que venían por defecto ([GeminiChoice.upgrade]). */
+    private val _state = MutableStateFlow(GeminiChoice.upgrade(defaults.copy(
         profile = json.optString("profile", defaults.profile), level = json.optString("level", defaults.level),
         grammarLevels = json.optString("grammarLevels", defaults.grammarLevels), lineRatio = json.optDouble("lineRatio", 0.0).toFloat(),
         pageZoom = json.optDouble("pageZoom", 1.0).toFloat().coerceIn(0.75f, 2.5f),
         defaultProvider = json.optString("defaultProvider", defaults.defaultProvider), fixedAi = json.optBoolean("fixedAi", false),
         explainProvider = json.optString("explainProvider", defaults.explainProvider), azureEffort = json.optString("azureEffort", defaults.azureEffort),
         geminiDailyLimit = json.optInt("geminiDailyLimit", defaults.geminiDailyLimit), azureDailyLimit = json.optInt("azureDailyLimit", defaults.azureDailyLimit),
+        geminiThinking = GeminiChoice.level(json.optString("geminiThinking")),
+        geminiMeaningThinking = GeminiChoice.level(json.optString("geminiMeaningThinking")),
+        geminiQuickThinking = GeminiChoice.level(json.optString("geminiQuickThinking")),
         geminiModel = json.optString("geminiModel", defaults.geminiModel), explainModel = json.optString("explainModel", defaults.explainModel),
         azureEndpoint = json.optString("azureEndpoint"), azureDeployment = json.optString("azureDeployment"),
         claudeModel = json.optString("claudeModel", defaults.claudeModel), sceneDrawAuto = json.optBoolean("sceneDrawAuto", true),
@@ -52,7 +56,7 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
         vocabTest = json.optString("vocabTest"),
         ankiWordDeck = json.optString("ankiWordDeck"), ankiSentenceDeck = json.optString("ankiSentenceDeck"),
         ankiConvWordDeck = json.optString("ankiConvWordDeck"), ankiConvSentenceDeck = json.optString("ankiConvSentenceDeck"),
-    ))
+    ), done = json.optBoolean(GeminiChoice.UPGRADED_KEY)))
     val state = _state.asStateFlow()
 
     @Synchronized fun update(change: (AppSettings) -> AppSettings) {
@@ -62,6 +66,8 @@ class SettingsStore(root: File = DesktopPaths.dataDir) {
             .put("profile", s.profile).put("level", s.level).put("grammarLevels", s.grammarLevels).put("lineRatio", s.lineRatio.toDouble())
             .put("pageZoom", s.pageZoom.toDouble())
             .put("defaultProvider", s.defaultProvider).put("fixedAi", s.fixedAi).put("geminiModel", s.geminiModel)
+            .put(GeminiChoice.UPGRADED_KEY, true).put("geminiThinking", s.geminiThinking)
+            .put("geminiMeaningThinking", s.geminiMeaningThinking).put("geminiQuickThinking", s.geminiQuickThinking)
             .put("explainModel", s.explainModel).put("azureEndpoint", s.azureEndpoint).put("azureDeployment", s.azureDeployment)
             .put("explainProvider", s.explainProvider).put("azureEffort", s.azureEffort)
             .put("geminiDailyLimit", s.geminiDailyLimit).put("azureDailyLimit", s.azureDailyLimit)

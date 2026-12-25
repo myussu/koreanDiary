@@ -30,8 +30,14 @@ data class AppSettings(
     /** Niveles de gramática a sugerir, separados por coma. */
     val grammarLevels: String = "base,3A",
     val defaultProvider: String = ProviderId.SHARE,
-    val geminiModel: String = "gemini-3.5-flash-lite",
+    val geminiModel: String = GeminiChoice.MODEL,
     val geminiDailyLimit: Int = 30,
+    /** Cuánto piensa Gemini al corregir, explicar, leer fotos y escribir el guion de Escuchar: low, medium o high (D-30). */
+    val geminiThinking: String = GeminiChoice.HIGH,
+    /** Lo mismo para el significado de una palabra que agregas. */
+    val geminiMeaningThinking: String = GeminiChoice.HIGH,
+    /** Lo mismo para lo que esperas mientras escribes o hablas: «¿Cómo digo?», «Actualizar», pistas y traducciones. */
+    val geminiQuickThinking: String = GeminiChoice.HIGH,
     val stylusOnly: Boolean = true,
     val themeMode: String = ThemeMode.SYSTEM,
     val darkPaper: String = DarkPaper.CALLIGRAPHY,
@@ -50,7 +56,7 @@ data class AppSettings(
      */
     val explainProvider: String = ProviderId.AZURE,
     /** Modelo de Gemini para las explicaciones. */
-    val explainModel: String = "gemini-3.8-flash",
+    val explainModel: String = GeminiChoice.EXPLAIN_MODEL,
     val showMascot: Boolean = true,
     /** Grosor del lápiz: fino, medio o grueso. */
     val penWidth: String = "medio",
@@ -130,7 +136,7 @@ data class AppSettings(
     val voiceAutoHint: Boolean = false,
     val voiceAutoHintSec: Int = 8,
     /** Escuchar: modelo que escribe el guion (si se acaba su cuota se usa [geminiModel]). */
-    val listenScriptModel: String = "gemini-3.8-flash",
+    val listenScriptModel: String = GeminiChoice.SCRIPT_MODEL,
     /** Escuchar: modelo de voz del narrador. */
     val listenTtsModel: String = "gemini-3.8-flash-tts",
     /** Escuchar: "gemini" (voz de estudio, cuota diaria baja) o "sistema" (voz del celular). */
@@ -170,6 +176,15 @@ data class AppSettings(
 
     /** Nivel 1–6 del estándar del 국립국어원 a partir del nivel del libro ("3A" → 3). */
     val standardLevel: Int get() = level.firstOrNull { it.isDigit() }?.digitToInt()?.coerceIn(1, 6) ?: 3
+
+    /** Cuánto piensa Gemini en [task]. */
+    fun thinkingFor(task: AiTask): String = GeminiChoice.level(
+        when (task) {
+            AiTask.REVIEW -> geminiThinking
+            AiTask.MEANING -> geminiMeaningThinking
+            AiTask.QUICK -> geminiQuickThinking
+        }
+    )
 
     fun dailyLimit(provider: String): Int = when (provider) {
         ProviderId.GEMINI -> geminiDailyLimit

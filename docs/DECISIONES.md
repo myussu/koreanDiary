@@ -420,7 +420,7 @@ La implementación está en `Fsrs.kt`, `SuggestionEngine.kt`, `Repositories.kt`,
   - **Se le pide a la IA qué significa cada palabra en esa oración**, con sinónimos (`Prompts.MEANING_THERE`): en las pistas, la revisión directa, el chat externo y la palabra que agregas a mano. Manda lo primero que dijo; lo demás desempata.
   - **El texto sigue saliendo del diccionario** (D-06). Solo si ninguno de sus significados es el que dijo la IA va el de la IA, en rojo, «según la IA», para revisarlo antes de enviarlo. Cambia D-22, que nunca escribía lo de la IA.
   - **Eso vale solo en una tarjeta con su oración** (workbook y chat externo). En la lista de Estudio nunca entra lo de la IA si el diccionario tiene la palabra.
-  - **Una palabra con un solo significado** en el diccionario lleva siempre ese, sin aviso: lo que dijo la IA es un sinónimo.
+  - **Una palabra con un solo significado** en el diccionario lleva siempre ese, sin aviso: lo que dijo la IA es un sinónimo. *(Cambiado por D-30: si la IA dijo otra cosa, va lo suyo, en rojo.)*
   - **«Editar» una palabra del workbook** cambia también el significado en español. Lo que escribes tú manda, también dentro de las tarjetas de oración.
 - **Medido el 2026-12-24** con 140 oraciones del diccionario de palabras con varios significados: bien o marcadas, 133 (antes, 79 de cada 100). Lo respondió Gemma 4 12B, no Gemini, que es la que usa la app, y sin fotos de páginas reales. De 140 palabras con un solo significado, en 128 la IA dijo lo mismo y en 12, un sinónimo.
 - **Opciones descartadas:**
@@ -530,3 +530,29 @@ La implementación está en `Fsrs.kt`, `SuggestionEngine.kt`, `Repositories.kt`,
   - *Completar el español al actualizar:* cambia lo guardado sin que Jorge lo vea.
 - **Límite:** en el celular, «Agregar el español» solo ve los mazos propios; las de Evita se completan en la PC y llegan por Drive.
 - **Cómo cambiarlo en el futuro:** `CardLevel.kt`, `StandardCatalog.kt` (`levels`), `WorkbookCards.kt` (`tokenAt`, `hasContext`), `ConversationCards.kt`, `WordSense.kt` (`studyMeaning`, `whole`), `AnkiStatus.kt` (`wordField`), `MaruCards.kt` (`layoutVersion`), `AnkiConnectClient.kt`, `Repositories.kt` (`missingSpanish`, `addSpanish`), `StudySpanishDialog.kt`, `StudyScreen.kt`; en Maru, `anki.rs` (`layout_version`) y `anki_sentence.rs`. Pruebas en `CardDetailsTest.kt` y `AnkiNoteTypesTest.kt`.
+
+---
+
+## D-30 · Gemini sin modelos Flash, pensando mucho, y la palabra de la IA cuando el diccionario no la tiene
+- **Fecha:** 2026-12-25
+- **Contexto:** Jorge pidió dejar los modelos Flash («mínimo Hydrogen tenemos que estar usando, o Helium») y que todo piense mucho por defecto, el significado de una palabra también, pero que se pueda cambiar. Al medirlo salieron seis tarjetas con otro significado que el de su oración: 덮이다 «cubrirse» en un libro cerrado, 읽히다 «hacer leer» en «este libro se lee mucho», 긁히다 «rascarse» en una tarjeta que no pasa, 사실 «realidad» por «de hecho», 돌 «primer cumpleaños» en 세 돌, y 부모님 con su definición.
+- **Decisión:**
+  - **Modelos por defecto:** `gemini-helium` para corregir, «¿Cómo digo?», las sugerencias, la conversación y el guion de Escuchar; `gemini-4-hydrogen` para explicar, el significado de una palabra y las fotos del workbook. Siguen iguales los de voz (`gemini-3.8-live` y `gemini-3.8-flash-tts`), que son de audio.
+  - **Lo guardado:** Ajustes guarda todos los campos aunque no los toques. Al abrir esta versión por primera vez, un Flash que era el de por defecto se cambia por el nuevo, una sola vez. Un modelo que Jorge eligió no se toca, y si después escribe un Flash, se queda.
+  - **Cuánto piensa Gemini: «Mucho» por defecto,** en tres partes que se cambian en Ajustes › IA: corregir, explicar, leer fotos y el guion; el significado de una palabra (solo en el celular, donde está el workbook); y «¿Cómo digo?», «Actualizar» y la ayuda al conversar. Si el modelo no admite el nivel, se repite el pedido sin él.
+  - **Una revisión espera 4 minutos** (antes 2): pensando mucho, una página corta del diario tardó 68 segundos. Lo rápido sigue en 2.
+  - **Qué significado lleva la tarjeta (amplía D-23):**
+    - Una palabra con un solo significado lleva el de la IA, en rojo, si la IA dijo otra cosa. Cambia D-23, que ponía siempre el del diccionario.
+    - En un pasivo o causativo, si lo primero que dijo la IA es de su verbo base (덮다 «cerrar») y no suyo, va lo de la IA, en rojo.
+    - «leerse» y «ser leído» son lo mismo; solo vale para lo primero que dijo.
+    - Tras un número, la palabra con la que se cuenta. No cuentan 한, 네, 너, 이 ni 일 solos: 친구가 한 말 es «lo que dijo mi amigo».
+    - Una frase como «en realidad» no elige el sustantivo que comparte una palabra con ella, si la palabra también es adverbio.
+    - Lo que el diccionario solo define, sin traducir, lleva la palabra de la IA, en rojo. Sin IA, la definición va sin la nota «(EXPRESIÓN DE RESPETO)».
+  - En la lista de Estudio sigue sin entrar lo de la IA si el diccionario tiene la palabra (D-23).
+- **Medido el 2026-12-25** con oraciones del diccionario y páginas inventadas, no con las de Jorge. Diario con 12 errores puestos: Flash-Lite vio 9; Helium y Hydrogen, los 12. Frases que suenan a español: Helium vio 7 y 9 de 10 pensando poco, y las 10 pensando mucho. Página de workbook de 8 respuestas: 3.8 Flash juzgó bien 5; Helium y Hydrogen, 7. Significado de 112 palabras en su oración: Flash-Lite 105, Hydrogen 110; pensar más no lo cambia. Con las mismas respuestas, las reglas nuevas cambian 4 tarjetas de 112 con Helium y 3 con Hydrogen, todas para bien.
+- **Costo estimado** con seis páginas de workbook y seis de diario por semana, todo en «Mucho»: unos 13 dólares al mes, más 1 o 2 de lo que no se midió. Lo que más baja el gasto es «¿Cómo digo?» en «Poco» (unos 2,50 al mes) y el significado en «Poco» (unos 1,40).
+- **Opciones descartadas:**
+  - *Pensar poco en lo rápido:* fue la primera propuesta, más barata y de segundos; Jorge prefirió «Mucho» en todo, con el control a mano.
+  - *Un solo control para todo:* bajar el gasto de «¿Cómo digo?» bajaría también la corrección.
+  - *Cambiar también el modelo que ya estaba elegido a mano:* mueve algo puesto a propósito.
+- **Cómo cambiarlo en el futuro:** `GeminiChoice.kt` (modelos, niveles y el cambio de una vez), `AppSettings.kt` (`thinkingFor`), `Providers.kt` (`GeminiProvider`, `CorrectionRequest.readTimeoutMs`), `ListenApi.kt`, `SettingsScreen.kt`, `DiarySettings.kt`; significado: `WordSense.kt` (`counted`, `there`, `byPassive`, `fromBase`, `adverb`, `readable`). Pruebas en `GeminiChoiceTest.kt` y `WordSenseTest.kt`.

@@ -60,6 +60,7 @@ import com.jorge.koreandiary.ai.ClaudeClient
 import com.jorge.koreandiary.ai.CorrectionRequest
 import com.jorge.koreandiary.mascot.MascotMood
 import com.jorge.koreandiary.settings.DarkPaper
+import com.jorge.koreandiary.settings.GeminiChoice
 import com.jorge.koreandiary.settings.ProviderId
 import com.jorge.koreandiary.settings.ThemeMode
 import com.jorge.koreandiary.settings.SecretStore
@@ -120,18 +121,18 @@ fun SettingsScreen(
             profile = profile.trim(),
             level = level.trim().ifEmpty { "3A" },
             grammarLevels = grammarLevels,
-            geminiModel = model.trim().ifEmpty { "gemini-3.5-flash-lite" },
+            geminiModel = model.trim().ifEmpty { GeminiChoice.MODEL },
             geminiDailyLimit = limit.toIntOrNull()?.coerceAtLeast(1) ?: 30,
             azureEndpoint = azureEndpoint.trim(),
             azureDeployment = azureDeployment.trim(),
             azureDailyLimit = azureLimit.toIntOrNull()?.coerceAtLeast(1) ?: 30,
-            explainModel = explainModel.trim().ifEmpty { "gemini-3.8-flash" },
+            explainModel = explainModel.trim().ifEmpty { GeminiChoice.EXPLAIN_MODEL },
             claudeTextModel = claudeTextModel.trim().ifEmpty { ClaudeClient.DEFAULT_TEXT_MODEL },
             claudeDailyLimit = claudeLimit.toIntOrNull()?.coerceAtLeast(1) ?: 30,
             voiceModel = voiceModel.trim().ifEmpty { "gemini-3.8-live" },
             voiceName = voiceName.trim().ifEmpty { "Kore" },
             voiceDailyMinutes = voiceDaily.toIntOrNull()?.coerceAtLeast(1) ?: 30,
-            listenScriptModel = listenScriptModel.trim().ifEmpty { "gemini-3.8-flash" },
+            listenScriptModel = listenScriptModel.trim().ifEmpty { GeminiChoice.SCRIPT_MODEL },
             listenTtsModel = listenTtsModel.trim().ifEmpty { "gemini-3.8-flash-tts" },
         )
     }
@@ -351,7 +352,7 @@ fun SettingsScreen(
                         when {
                             s.explainProvider == ProviderId.AZURE && azureReady -> "Ahora explica Azure (despliegue «${s.azureDeployment}»). Cada consulta cuenta en su límite diario."
                             s.explainProvider == ProviderId.CLAUDE && claudeReady -> "Ahora explica Claude ($claudeName). Se paga por uso y cuenta en su límite diario."
-                            geminiReady -> "Ahora explica Gemini con ${explainModel.trim().ifEmpty { "gemini-3.8-flash" }}" +
+                            geminiReady -> "Ahora explica Gemini con ${explainModel.trim().ifEmpty { GeminiChoice.EXPLAIN_MODEL }}" +
                                 (if (s.explainProvider == ProviderId.AZURE) " porque Azure no está configurado." else if (s.explainProvider == ProviderId.CLAUDE) " porque Claude no está configurado." else ".") +
                                 " Su capa gratis da menos consultas al día que el modelo de corregir."
                             azureReady -> "Ahora explica Azure (despliegue «${s.azureDeployment}»): Gemini no está configurado."
@@ -366,6 +367,16 @@ fun SettingsScreen(
                     Text("Clave gratuita en aistudio.google.com/apikey. En el plan gratuito Google puede usar el contenido.", style = MaterialTheme.typography.bodySmall)
                     SecretKeyField(container, SecretStore.GEMINI_KEY, "Clave de API de Gemini")
                     OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Modelo") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    GeminiThinking("Cuánto piensa al corregir, explicar, leer fotos y escribir el guion de Escuchar", s.geminiThinking) { id ->
+                        container.settings.update { it.copy(geminiThinking = id) }
+                    }
+                    GeminiThinking("Cuánto piensa en el significado de una palabra que agregas", s.geminiMeaningThinking) { id ->
+                        container.settings.update { it.copy(geminiMeaningThinking = id) }
+                    }
+                    GeminiThinking("Cuánto piensa en «¿Cómo digo?», «Actualizar» y la ayuda al conversar", s.geminiQuickThinking) { id ->
+                        container.settings.update { it.copy(geminiQuickThinking = id) }
+                    }
+                    Text("Mucho recomienda mejor; Poco contesta en segundos y gasta menos.", style = MaterialTheme.typography.bodySmall)
                     OutlinedTextField(
                         value = limit, onValueChange = { limit = it.filter(Char::isDigit) },
                         label = { Text("Límite diario de revisiones") }, singleLine = true,
@@ -593,6 +604,15 @@ fun SettingsScreen(
 
             AppButton(onClick = { save(); onBack() }, modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) { Text("Guardar ajustes") }
         }
+    }
+}
+
+/** Poco, Medio o Mucho para un tipo de pedido a Gemini (D-30). */
+@Composable
+private fun GeminiThinking(label: String, level: String, onPick: (String) -> Unit) {
+    Text(label, style = MaterialTheme.typography.labelLarge)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        GeminiChoice.LEVELS.forEach { (id, name) -> AppToggle(name, level == id) { onPick(id) } }
     }
 }
 

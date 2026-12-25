@@ -42,6 +42,7 @@ import com.jorge.koreandiary.scene.art.CustomDrawing
 import com.jorge.koreandiary.scene.SceneElement
 import com.jorge.koreandiary.scene.SceneIdea
 import com.jorge.koreandiary.ink.strokesNear
+import com.jorge.koreandiary.settings.AiTask
 import com.jorge.koreandiary.settings.ProviderId
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -894,7 +895,7 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
             }
             _howTo.value = HowTo.Asking
             try {
-                val raw = api.complete(CorrectionRequest(prompt))
+                val raw = api.complete(CorrectionRequest(prompt, task = AiTask.QUICK))
                 c.settings.registerUse(providerId)
                 handleHowTo(raw)
             } catch (e: ProviderException) {
@@ -1045,7 +1046,8 @@ class PageViewModel(internal val c: AppContainer, internal val pageId: Long) : V
                                 Prompts.contextSuggestions(
                                     settings.level, settings.standardLevel, text, candidates,
                                     scene = isScene, priority = priority.map { it.code }.toSet(),
-                                )
+                                ),
+                                task = AiTask.QUICK,
                             )
                         )
                         c.settings.registerUse(providerId)

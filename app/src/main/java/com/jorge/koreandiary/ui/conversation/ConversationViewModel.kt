@@ -31,6 +31,7 @@ import com.jorge.koreandiary.conversation.TargetHelp
 import com.jorge.koreandiary.conversation.WordGloss
 import com.jorge.koreandiary.data.ItemRef
 import com.jorge.koreandiary.data.db.ItemType
+import com.jorge.koreandiary.settings.AiTask
 import com.jorge.koreandiary.settings.ProviderId
 import com.jorge.koreandiary.settings.SecretStore
 import com.jorge.koreandiary.ui.DrillState
@@ -868,7 +869,7 @@ class ConversationViewModel(private val c: AppContainer) : ViewModel() {
         coachJob?.cancel()
         coachJob = viewModelScope.launch {
             val panel = try {
-                val raw = provider.complete(CorrectionRequest(prompt))
+                val raw = provider.complete(CorrectionRequest(prompt, task = AiTask.QUICK))
                 c.settings.registerUse(providerId)
                 // La llamada HTTP no se puede interrumpir: si mientras tanto pediste otra cosa, se ignora.
                 if (!isActive) return@launch

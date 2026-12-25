@@ -41,6 +41,7 @@ import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
 import com.jorge.koreandiary.dictionary.WordLookupResult
 import com.jorge.koreandiary.dictionary.WordSense
+import com.jorge.koreandiary.settings.AiTask
 import com.jorge.koreandiary.settings.ExplainChoice
 import com.jorge.koreandiary.ui.canAskAi
 import com.jorge.koreandiary.settings.ExplainOption
@@ -1471,7 +1472,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             return without("llegaste al límite diario de la IA.")
         }
         return try {
-            val raw = provider.second.complete(CorrectionRequest(Prompts.wordMeaning(word, sentence.ifBlank { null })))
+            val raw = provider.second.complete(CorrectionRequest(Prompts.wordMeaning(word, sentence.ifBlank { null }), task = AiTask.MEANING))
             c.settings.registerUse(provider.first)
             val (en, es) = WorkbookParser.wordMeaning(raw)
             if (en.isBlank()) without("la IA no lo dio.").copy(second = es) else Triple(en, es, null)

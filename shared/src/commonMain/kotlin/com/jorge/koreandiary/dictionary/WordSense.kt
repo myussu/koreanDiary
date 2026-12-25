@@ -51,7 +51,31 @@ object WordSense {
         val entry = byObject ?: sameType.first()
         val sense = dictionary.detail(entry)?.senses?.firstOrNull()
         val usual = Choice(entry, sense, gloss(sense), decided = byObject != null)
-        return (if (inSentence) there(dictionary, form, words, type, meaning, usual) else null) ?: usual
+        if (!inSentence) return usual
+        return counted(dictionary, form, words, type, meaning, sentence, at)
+            ?: there(dictionary, form, words, type, meaning, usual)
+            ?: usual
+    }
+
+    /**
+     * Tras un número («세 돌», «두 정»), la palabra con la que se cuenta (의존 명사), si la hay: 돌 no es ahí «primer
+     * cumpleaños» ni «piedra». Salvo que lo primero que dijo la IA sea justo otra («네 발», «pies»). Null si no es el caso.
+     */
+    private fun counted(
+        dictionary: KoreanDictionary,
+        form: String,
+        words: List<DictEntry>,
+        type: String?,
+        meaning: String?,
+        sentence: String?,
+        at: Int?,
+    ): Choice? {
+        if (sentence == null || at == null || !NUMBER_BEFORE.containsMatchIn(sentence.take(at))) return null
+        val units = words.filter { it.pos == "의존 명사" }.ifEmpty { return null }
+        val first = items(meaning.orEmpty().split(SYNONYM_BREAK).first())
+        if (first.isEmpty() || (words - units.toSet()).any { e -> dictionary.detail(e)?.senses.orEmpty().any { s -> lemmaItems(s).any { l -> first.any { sameWord(it, l) } } } }) return null
+        val sense = dictionary.detail(units.first())?.senses?.firstOrNull()
+        return there(dictionary, form, units, type, meaning, Choice(units.first(), sense, gloss(sense), decided = true), all = units)
     }
 
     /**
@@ -59,7 +83,12 @@ object WordSense {
      * Manda lo primero que dijo y lo demás desempata: con una página entera, detrás suele poner otros significados de la
      * palabra («té, carro» en 차가 식기 전에 드세요). Si ninguna traducción es algo de lo que dijo, va lo de la IA: parecerse a
      * la definición acierta poco («perder» está en la de «languidecer»), salvo que diga todo («llamar por teléfono» es
-     * «telefonear»). [usual]: la entrada si nada la decide. Null si no se sabe, o si es el significado de otra categoría.
+     * «telefonear»). [usual]: la entrada si nada la decide. [all]: todas las que se escriben así. Null si no se sabe, o si es
+     * el significado de otra categoría.
+     *
+     * Desde D-30, también va lo de la IA si la palabra tiene un solo significado y dijo otra cosa, si el diccionario solo la
+     * define (부모님, sin traducción) y si, en un pasivo o causativo, lo primero que dijo es de su verbo base: 덮이다 en «책이
+     * 덮여 있어요» es «cerrarse», de 덮다 «cerrar», aunque el diccionario solo le ponga «cubrirse».
      */
     internal fun there(
         dictionary: KoreanDictionary,
@@ -68,20 +97,90 @@ object WordSense {
         type: String?,
         meaning: String?,
         usual: Choice,
+        all: List<DictEntry> = dictionary.entries(form).filter { !it.grammar },
     ): Choice? {
         val said = own(meaning) ?: return null
-        val all = dictionary.entries(form).filter { !it.grammar }
-        // Con un solo significado, lo que dijo la IA es un sinónimo suyo: va el del diccionario.
+        val parts = meaning.orEmpty().split(SYNONYM_BREAK)
         if (all.sumOf { dictionary.detail(it)?.senses?.size ?: 0 } == 1) {
-            return readable(form, byMeaning(dictionary, all, type, meaning) ?: usual, meaning)
+            val same = parts.firstNotNullOfOrNull { byPassive(dictionary, all, it) } ?: byMeaning(dictionary, all, type, meaning)
+            return if (same != null) readable(form, same, meaning)
+            else Choice(usual.entry, usual.sense, said, usual.decided, byAi = true)
         }
-        for (part in meaning.orEmpty().split(SYNONYM_BREAK)) {
-            val found = byMeaning(dictionary, words, type, meaning, first = part) ?: continue
+        for ((i, part) in parts.withIndex()) {
+            // Solo con lo primero que dijo: 수비가 뚫렸다 «ser vulnerado, ser superado» no es el «superarse» del diccionario.
+            if (i == 0) byPassive(dictionary, words, part)?.let { return readable(form, it, meaning) }
+            val found = byMeaning(dictionary, words, type, meaning, first = part)
+            if (found == null) {
+                val derived = if (i == 0) fromBase(dictionary, words, part) else null
+                if (derived != null) return Choice(derived, null, said, decided = true, byAi = true)
+                continue
+            }
+            if (type != "sustantivo") adverb(dictionary, words, found, part, parts)?.let { (entry, sense) ->
+                return if (sense == null) Choice(entry, null, said, decided = true, byAi = true)
+                else readable(form, Choice(entry, sense, gloss(sense, meaning), decided = true), meaning)
+            }
             return if (says(found.sense, meaning.orEmpty(), part)) readable(form, found, meaning)
             else Choice(found.entry, found.sense, said, decided = true, byAi = true)
         }
         if (words.size < all.size && byMeaning(dictionary, all, null, meaning) != null) return null
         return Choice(usual.entry, null, said, usual.decided, byAi = true)
+    }
+
+    /** El sentido que dice [part] con la otra forma de la pasiva: «leerse» es «ser leído», no «hacer leer» (읽히다). */
+    private fun byPassive(dictionary: KoreanDictionary, words: List<DictEntry>, part: String): Choice? {
+        val said = items(part)
+        val verbs = said.flatMap(::passiveOf).toSet()
+        if (verbs.isEmpty()) return null
+        val senses = words.filter { it.pos == "동사" }.flatMap { e -> dictionary.detail(e)?.senses.orEmpty().map { e to it } }
+        // Dicho igual, lo decide lo de siempre, que mira también los sinónimos.
+        if (senses.any { (_, s) -> lemmaItems(s).any { it in said } }) return null
+        return senses.firstNotNullOfOrNull { (e, s) ->
+            s.lemma.orEmpty().split(',', ';').firstOrNull { o -> items(PeruSpanish.adaptLemma(o)).any { l -> passiveOf(l).any { it in verbs } } }
+                ?.let { Choice(e, s, DictionaryExtrasOf.shortGloss(it), decided = true) }
+        }
+    }
+
+    /** El pasivo o causativo de [words] cuyo verbo base significa [part]; null si [part] no es de ninguno. */
+    private fun fromBase(dictionary: KoreanDictionary, words: List<DictEntry>, part: String): DictEntry? {
+        val said = items(part).flatMap { passiveOf(it) + it + it.removePrefix("hacer ") }.toSet()
+        return words.firstOrNull { e ->
+            val usage = dictionary.detail(e)?.let { VerbUsage.analyzeEntry(dictionary, e, it) }
+            val base = dictionary.entries(usage?.baseForm ?: return@firstOrNull false).firstOrNull { !it.grammar && it.homonym == usage.baseHomonym }
+            base?.let(dictionary::detail)?.senses.orEmpty().any { s -> lemmaItems(s).any { it in said } }
+        }
+    }
+
+    /**
+     * El adverbio, si [part] es una frase como «en realidad» y [found] un sustantivo que solo comparte una palabra con ella
+     * (사실 «realidad»): con el sentido que dice algo de [parts] («de hecho») o, si ninguno, null. Null si no es el caso.
+     */
+    private fun adverb(
+        dictionary: KoreanDictionary,
+        words: List<DictEntry>,
+        found: Choice,
+        part: String,
+        parts: List<String>,
+    ): Pair<DictEntry, DictSense?>? {
+        if (found.entry.wordType != "sustantivo" || !ADVERB_PHRASE.containsMatchIn(plain(part))) return null
+        val adverbs = words.filter { it.wordType == "adverbio" }.ifEmpty { return null }
+        val said = parts.flatMap(::items).toSet()
+        for (e in adverbs) dictionary.detail(e)?.senses.orEmpty().firstOrNull { s -> lemmaItems(s).any { it in said } }?.let { return e to it }
+        return adverbs.first() to null
+    }
+
+    private fun lemmaItems(sense: DictSense): Set<String> =
+        sense.lemma?.let { items(it) + items(PeruSpanish.adaptLemma(it)) }.orEmpty()
+
+    /** El verbo de una pasiva: «ser cortado», «quedar cortado» y «cortarse» → cortar. Vacío si [item] no es una. */
+    private fun passiveOf(item: String): Set<String> {
+        if (item.endsWith("rse") && ' ' !in item) return setOf(item.dropLast(2))
+        val participle = PASSIVE.matchEntire(item)?.groupValues?.get(1) ?: return emptySet()
+        IRREGULAR.entries.firstOrNull { participle.endsWith(it.key) }?.let { return setOf(participle.removeSuffix(it.key) + it.value) }
+        return when {
+            participle.endsWith("ado") -> setOf(participle.dropLast(3) + "ar")
+            participle.endsWith("ido") -> setOf(participle.dropLast(3) + "er", participle.dropLast(3) + "ir")
+            else -> emptySet()
+        }
     }
 
     /**
@@ -136,10 +235,12 @@ object WordSense {
 
     /**
      * [found] con un significado que se entienda: si su traducción es solo la palabra en nuestras letras ([spelledOut]), otra
-     * de ese sentido («oehalmeoni, abuela materna» → «abuela materna») o, si no tiene, lo que dijo la IA ([meaning]).
+     * de ese sentido («oehalmeoni, abuela materna» → «abuela materna») o, si no tiene, lo que dijo la IA ([meaning]). Un
+     * sentido sin traducción, solo con su definición (부모님), también lleva lo de la IA.
      */
     private fun readable(form: String, found: Choice, meaning: String?): Choice {
         val gloss = found.gloss
+        if (found.sense?.lemma.isNullOrBlank()) own(meaning)?.let { return Choice(found.entry, found.sense, it, found.decided, byAi = true) }
         // 피아노 es «piano»: se escribe igual y es su traducción, si la IA también lo dice.
         if (gloss == null || !spelledOut(form, gloss) || plain(gloss) in items(meaning.orEmpty())) return found
         found.sense?.lemma?.split(',', ';')?.map { it.trim() }?.firstOrNull { it.isNotEmpty() && !spelledOut(form, it) }
@@ -226,7 +327,7 @@ object WordSense {
             }
             return DictionaryExtrasOf.shortGloss(best ?: lemma)
         }
-        return sense?.definition?.substringBefore('.')?.trim()?.let(::cut)?.takeIf { it.isNotEmpty() }
+        return sense?.definition?.replace(REGISTER, "")?.substringBefore('.')?.trim()?.let(::cut)?.let(::lowered)?.takeIf { it.isNotEmpty() }
     }
 
     /** El sentido que dice lo mismo que [meaning]; null si ninguno se le parece. Con [first], solo entre los que dicen eso. */
@@ -324,6 +425,10 @@ object WordSense {
         return long.startsWith(short) && long.substring(short.length) in INFLECTIONS
     }
 
+    /** Una definición de una o dos palabras se lee como una traducción: «Padres» → «padres». */
+    private fun lowered(text: String): String =
+        if (text.count { it == ' ' } > 1 || text.drop(1).any { it.isUpperCase() }) text else text.replaceFirstChar { it.lowercase() }
+
     /** Corta en un espacio, no en medio de una palabra. */
     private fun cut(text: String): String {
         if (text.length <= MAX_DEFINITION) return text
@@ -344,6 +449,23 @@ object WordSense {
     private val ITEM_BREAK = Regex("[,;/·()]")
     private val SYNONYM_BREAK = Regex("[,;/·](?![^(]*\\))") // fuera de un paréntesis: «usar (gorro/lentes), escribir»
     private val ARTICLE = Regex("^(?:el|la|los|las|un|una|unos|unas) ")
+    /** «(EXPRESIÓN DE RESPETO) Padres»: la nota del diccionario no es parte del significado. */
+    private val REGISTER = Regex("^\\([^a-záéíóúñ)]+\\)\\s*")
+    private val PASSIVE = Regex("(?:ser|estar|quedar|quedarse|verse) (\\S+)")
+    /** Participios que no terminan en -ado o -ido, sin tildes; también con prefijo: descubierto, devuelto. */
+    private val IRREGULAR = mapOf(
+        "abierto" to "abrir", "cubierto" to "cubrir", "escrito" to "escribir", "roto" to "romper", "puesto" to "poner",
+        "visto" to "ver", "hecho" to "hacer", "dicho" to "decir", "vuelto" to "volver", "suelto" to "soltar", "muerto" to "morir",
+        "resuelto" to "resolver", "impreso" to "imprimir", "frito" to "freir",
+    )
+    private val ADVERB_PHRASE = Regex("^(?:en|de|a|por|con|sin|al) ")
+    /**
+     * Un número justo antes: 세 돌, 스무 정, 3번, 몇 등. No cuentan solos los que casi siempre son otra cosa: 한 말 «lo que dijo»,
+     * 네 말 «tus palabras», 이 돌 «esta piedra», 일 «trabajo».
+     */
+    private val NUMBER_BEFORE = Regex(
+        "(?:\\d|(?<![가-힣])(?!(?:한|네|너|이|일)\\s*$)(?:몇|(?:열|스물|서른|마흔|쉰|예순|일흔|여든|아흔)?(?:한|두|세|석|서|네|넉|너|다섯|여섯|일곱|여덟|아홉)|열|스무|서른|마흔|쉰|예순|일흔|여든|아흔|[일이삼사오육칠팔구십백천만]+))\\s*$"
+    )
     private val NOT_LETTERS = Regex("[^a-z]+")
     private val PARENTHESES = Regex("[(\\[][^)\\]]*[)\\]]")
     private val NOT_ENGLISH = Regex("[^a-z' -]+")

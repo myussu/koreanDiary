@@ -198,6 +198,9 @@ internal fun DiarySettings(
             Choices("Revisar con", listOf(ProviderId.SHARE to "Compartir con un chat") + apis + (ProviderId.CLAUDE to "Claude"), draft.defaultProvider) { draft = draft.copy(defaultProvider = it) }
             Check("Usar respuestas fijas de prueba (Gemini, Azure y Claude, sin conexión)", draft.fixedAi) { draft = draft.copy(fixedAi = it) }
             Field("Modelo de Gemini", draft.geminiModel) { draft = draft.copy(geminiModel = it) }
+            Choices("Cuánto piensa Gemini al corregir, explicar y leer tu letra", GeminiChoice.LEVELS, draft.geminiThinking) { draft = draft.copy(geminiThinking = it) }
+            Choices("Cuánto piensa Gemini en «¿Cómo digo?» y «Actualizar»", GeminiChoice.LEVELS, draft.geminiQuickThinking) { draft = draft.copy(geminiQuickThinking = it) }
+            Text("Mucho recomienda mejor; Poco contesta en segundos y gasta menos.", style = MaterialTheme.typography.bodySmall)
             Field("Endpoint de Azure", draft.azureEndpoint) { draft = draft.copy(azureEndpoint = it) }
             Field("Despliegue de Azure", draft.azureDeployment) { draft = draft.copy(azureDeployment = it) }
             Field("Límite diario de Gemini", draft.geminiDailyLimit.toString()) { it.toIntOrNull()?.let { n -> draft = draft.copy(geminiDailyLimit = n.coerceAtLeast(0)) } }

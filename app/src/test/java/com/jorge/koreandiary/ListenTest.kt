@@ -217,11 +217,11 @@ class ListenTest {
 
     @Test
     fun scriptBodyAddsSearchAndThinking() {
-        val b = ListenJson.scriptBody("gemini-3.8-flash", "hola", search = true, thinking = true)
+        val b = ListenJson.scriptBody("gemini-helium", "hola", search = true, thinking = "high")
         assertEquals("google_search", b.getJSONArray("tools").getJSONObject(0).getString("type"))
-        assertEquals("low", b.getJSONObject("generation_config").getString("thinking_level"))
+        assertEquals("high", b.getJSONObject("generation_config").getString("thinking_level"))
         assertFalse(b.getBoolean("store"))
-        val plain = ListenJson.scriptBody("m", "hola", search = false, thinking = false)
+        val plain = ListenJson.scriptBody("m", "hola", search = false, thinking = null)
         assertFalse(plain.has("tools"))
         assertFalse(plain.has("generation_config"))
     }

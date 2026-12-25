@@ -113,13 +113,71 @@ class WordSenseTest {
     }
 
     @Test
-    fun conUnSoloSignificadoVaElDelDiccionario() {
-        assertEquals("escuela" to false, there("학교", "sustantivo", "cole"))
-        assertEquals("subvención" to false, there("보조금", "sustantivo", "subsidio, ayuda económica"))
+    fun conUnSoloSignificadoVaElDelDiccionarioSiLaIADiceLoMismo() {
+        assertEquals("escuela" to false, there("학교", "sustantivo", "colegio, escuela"))
+        assertEquals("subvención" to false, there("보조금", "sustantivo", "subsidio, subvención"))
+        // Si dijo otra cosa, va lo suyo con aviso (D-30, antes no se decía): 카드가 안 긁혀요 no es «rascarse».
+        assertEquals("pasar, deslizarse" to true, there("긁히다", "verbo", "pasar, deslizarse"))
+        assertEquals("ser criticado, ser regañado" to true, there("까이다", "verbo", "ser criticado, ser regañado"))
         // Salvo que sea la palabra escrita con nuestras letras: no dice nada.
         assertEquals("ensalada de verduras" to true, there("생채", "sustantivo", "ensalada de verduras"))
         // 피아노 se escribe casi igual y sí es su traducción.
         assertEquals("piano" to false, there("피아노", "sustantivo", "piano"))
+    }
+
+    @Test
+    fun leerseEsSerLeidoYNoHacerLeer() {
+        // 이 책은 많이 읽혀요: 읽히다 es pasivo («ser leído») y causativo («hacer leer»).
+        assertEquals("ser leído" to false, there("읽히다", "verbo", "leerse"))
+        assertEquals("ser leído" to false, there("읽히다", "verbo", "leerse, ser leído"))
+        assertEquals("hacer leer" to false, there("읽히다", "verbo", "hacer leer"))
+        // 회의에서 말이 잘렸어요: «ser cortado» es el «cortarse» del diccionario.
+        assertEquals("cortarse" to false, there("잘리다", "verbo", "ser cortado, ser interrumpido"))
+        // Solo vale para lo primero que dijo: 수비가 뚫렸다 no es «superarse».
+        assertEquals("ser vulnerado, ser superado" to true, there("뚫리다", "verbo", "ser vulnerado, ser superado"))
+    }
+
+    @Test
+    fun unPasivoPuedeLlevarUnSentidoDeSuVerboBase() {
+        // 책이 덮여 있어요 es «cerrarse», de 덮다 «cerrar»; el diccionario solo le pone «cubrirse» a 덮이다.
+        assertEquals("cerrarse, cubrirse" to true, there("덮이다", "verbo", "cerrarse, cubrirse"))
+        assertEquals("estar cerrado, estar cubierto" to true, there("덮이다", "verbo", "estar cerrado, estar cubierto"))
+        // 산이 눈으로 덮였어요: ahí sí es el suyo.
+        assertEquals("cubrirse" to false, there("덮이다", "verbo", "cubrirse, taparse"))
+        assertEquals("cubrirse" to false, there("덮이다", "verbo", "estar cubierto"))
+    }
+
+    @Test
+    fun unaFraseAdverbialNoEsElSustantivoQueCompartePalabra() {
+        assertEquals("de hecho" to false, there("사실", "adverbio", "en realidad, de hecho"))
+        assertEquals("en realidad" to true, there("사실", "adverbio", "en realidad"))
+        assertEquals("realidad" to false, there("사실", "sustantivo", "realidad, hecho"))
+        // Si ya se sabe que es sustantivo (가급적으로), se queda.
+        assertEquals("si es posible" to false, there("가급적", "sustantivo", "en lo posible, si es posible"))
+    }
+
+    @Test
+    fun trasUnNumeroEsLaPalabraConLaQueSeCuenta() {
+        fun counted(form: String, meaning: String, sentence: String) =
+            WordSense.of(dictionary, form, "sustantivo", meaning, sentence, sentence.indexOf(form), inSentence = true)!!
+        val birthday = counted("돌", "cumpleaños, año", "동생은 다음 달에 세 돌이 돼요.")
+        assertEquals("의존 명사", birthday.entry.pos)
+        assertEquals("cumpleaños, año" to true, birthday.gloss to birthday.byAi)
+        // Sin número delante, o si la IA dice justo otra, no cambia nada.
+        assertEquals("piedra", counted("돌", "piedra", "길에 큰 돌이 있어요.").gloss)
+        assertEquals("piedra", counted("돌", "piedra", "이 돌은 아주 무거워요.").gloss)
+        assertEquals("명사", counted("발", "pies, patas", "강아지가 두 발로 섰어요.").entry.pos)
+        // 한 no siempre es «uno»: 친구가 한 말 es «lo que dijo mi amigo».
+        assertEquals("명사", counted("말", "lo que dijo, palabras", "친구가 한 말이 자꾸 생각나요.").entry.pos)
+    }
+
+    @Test
+    fun loQueElDiccionarioSoloDefineLlevaLaPalabraDeLaIA() {
+        assertEquals("padres" to true, there("부모님", "sustantivo", "padres"))
+        assertEquals("alzar, levantar" to true, there("치켜들다", "verbo", "alzar, levantar"))
+        // Sin la IA, la definición sin la nota del diccionario.
+        assertEquals("padres", gloss("부모님"))
+        assertEquals("El habla del otro", gloss("말씀"))
     }
 
     @Test

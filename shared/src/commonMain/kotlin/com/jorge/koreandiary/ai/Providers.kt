@@ -1,5 +1,7 @@
 package com.jorge.koreandiary.ai
 
+import com.jorge.koreandiary.settings.AiTask
+import com.jorge.koreandiary.settings.GeminiChoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -14,13 +16,21 @@ data class ImageAttachment(val bytes: ByteArray, val mime: String = "image/png")
 /**
  * [image]: PNG o JPEG; [imageMime] dice cuál.
  * [extraImages]: páginas adicionales en orden (p. ej. un ejercicio del workbook que sigue en la otra página).
+ * [task]: para qué es; decide cuánto piensa Gemini y cuánto se espera (D-30).
  */
 data class CorrectionRequest(
     val prompt: String,
     val image: ByteArray? = null,
     val imageMime: String = "image/png",
     val extraImages: List<ImageAttachment> = emptyList(),
+    val task: AiTask = AiTask.REVIEW,
 ) {
+    /**
+     * Cuánto se espera la respuesta. Una revisión pensada a fondo tardó hasta un minuto con una página corta: con dos fotos
+     * llenas, 2 minutos podían no alcanzar, y Google cobra igual lo que se corta.
+     */
+    val readTimeoutMs: Int get() = if (task == AiTask.REVIEW) 240_000 else 120_000
+
     /** Todas las imágenes del pedido en orden (principal primero, luego adicionales). */
     val allImages: List<ImageAttachment>
         get() = buildList {
@@ -182,26 +192,43 @@ fun errorMessage(text: String): String? = runCatching {
     o?.optJSONObject("error")?.optText("message")?.trim()?.takeIf { it.isNotEmpty() }
 }.getOrNull()
 
-/** Gemini por la Interactions API (v1beta). La capa gratuita de Google AI Studio basta para un diario. */
+/**
+ * Gemini por la Interactions API (v1beta). La capa gratuita de Google AI Studio basta para un diario.
+ * [thinking]: cuánto piensa en cada tipo de pedido (low, medium o high; Ajustes › IA).
+ */
 class GeminiProvider(
     private val apiKey: String,
     private val model: String,
+    private val thinking: (AiTask) -> String = { GeminiChoice.HIGH },
 ) : CorrectionProvider {
     override val id = "gemini"
 
     override suspend fun complete(request: CorrectionRequest): String = withContext(Dispatchers.IO) {
-        val body = JSONObject()
-            .put("model", model)
-            .put("input", buildInput(request))
-            // No guardar la conversación en los servidores de Google.
-            .put("store", false)
-        val json = postJson(ENDPOINT, mapOf("x-goog-api-key" to apiKey, "Api-Revision" to API_REVISION), body, "Gemini")
+        val headers = mapOf("x-goog-api-key" to apiKey, "Api-Revision" to API_REVISION)
+        val json = try {
+            postJson(ENDPOINT, headers, body(model, request, thinking(request.task)), "Gemini", request.readTimeoutMs)
+        } catch (e: HttpProviderException) {
+            // Un modelo que no admite ese nivel (o ninguno) contesta 400: se le deja el suyo.
+            if (e.code == 400 && e.message?.contains("thinking", ignoreCase = true) == true) {
+                postJson(ENDPOINT, headers, body(model, request, null), "Gemini", request.readTimeoutMs)
+            } else {
+                throw e
+            }
+        }
         extractText(json) ?: throw ProviderException("Gemini no devolvió texto.")
     }
 
     companion object {
         internal const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
         internal const val API_REVISION = "2026-05-20"
+
+        /** [thinking] en null: el nivel que traiga el modelo. */
+        internal fun body(model: String, request: CorrectionRequest, thinking: String?): JSONObject = JSONObject()
+            .put("model", model)
+            .put("input", buildInput(request))
+            // No guardar la conversación en los servidores de Google.
+            .put("store", false)
+            .apply { if (thinking != null) put("generation_config", JSONObject().put("thinking_level", thinking)) }
 
         internal fun buildInput(request: CorrectionRequest): JSONArray {
             val input = JSONArray().put(JSONObject().put("type", "text").put("text", request.prompt))
@@ -274,11 +301,11 @@ class AzureOpenAIProvider(
 
         val headers = mapOf("api-key" to apiKey)
         val json = try {
-            postJson(url, headers, body(withReasoning = true), "Azure")
+            postJson(url, headers, body(withReasoning = true), "Azure", request.readTimeoutMs)
         } catch (e: HttpProviderException) {
             // Los valores de esfuerzo varían por modelo: si el despliegue no acepta "reasoning", se reintenta sin él.
             if (e.code == 400 && e.message?.contains("reasoning", ignoreCase = true) == true) {
-                postJson(url, headers, body(withReasoning = false), "Azure")
+                postJson(url, headers, body(withReasoning = false), "Azure", request.readTimeoutMs)
             } else {
                 throw e
             }

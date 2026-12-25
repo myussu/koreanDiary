@@ -31,7 +31,7 @@ interface DiaryAi {
         // Versión de prueba: Gemini y Azure contestan con respuestas fijas, sin red ni claves.
         if (fixedAi(id)) return FixedProvider()
         return when (id) {
-            ProviderId.GEMINI -> secrets.get(SecretStore.GEMINI_KEY)?.let { GeminiProvider(it, s.geminiModel) }
+            ProviderId.GEMINI -> secrets.get(SecretStore.GEMINI_KEY)?.let { GeminiProvider(it, s.geminiModel, s::thinkingFor) }
             ProviderId.AZURE -> {
                 val key = secrets.get(SecretStore.AZURE_KEY)
                 if (key == null || s.azureEndpoint.isBlank() || s.azureDeployment.isBlank()) null
@@ -100,7 +100,7 @@ interface DiaryAi {
     fun providerFor(o: ExplainOption): CorrectionProvider? = when (o.providerId) {
         ProviderId.AZURE -> apiProvider(ProviderId.AZURE)
         ProviderId.CLAUDE -> apiProvider(ProviderId.CLAUDE)
-        ProviderId.GEMINI -> if (fixedAi(ProviderId.GEMINI)) FixedProvider() else secrets.get(SecretStore.GEMINI_KEY)?.let { GeminiProvider(it, o.model) }
+        ProviderId.GEMINI -> if (fixedAi(ProviderId.GEMINI)) FixedProvider() else secrets.get(SecretStore.GEMINI_KEY)?.let { GeminiProvider(it, o.model, settings.state.value::thinkingFor) }
         else -> null
     }
 

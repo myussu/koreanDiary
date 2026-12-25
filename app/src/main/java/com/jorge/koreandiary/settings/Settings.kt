@@ -26,13 +26,19 @@ class SettingsStore(context: Context) {
     private val _state = MutableStateFlow(read())
     val state: StateFlow<AppSettings> = _state.asStateFlow()
 
-    private fun read() = AppSettings(
+    /** Lo guardado; la primera vez con esta versión, sin los modelos Flash que venían por defecto ([GeminiChoice.upgrade]). */
+    private fun read() = GeminiChoice.upgrade(stored(), done = prefs.getBoolean(GeminiChoice.UPGRADED_KEY, false))
+
+    private fun stored() = AppSettings(
         profile = prefs.getString("profile", "") ?: "",
         level = prefs.getString("level", "3A") ?: "3A",
         grammarLevels = prefs.getString("grammarLevels", "base,3A") ?: "base,3A",
         // En la versión de prueba arranca con Gemini (que ahí contesta con respuestas fijas).
         defaultProvider = prefs.getString("defaultProvider", null) ?: if (BuildConfig.PRUEBA) ProviderId.GEMINI else ProviderId.SHARE,
-        geminiModel = prefs.getString("geminiModel", "gemini-3.5-flash-lite") ?: "gemini-3.5-flash-lite",
+        geminiModel = prefs.getString("geminiModel", null) ?: GeminiChoice.MODEL,
+        geminiThinking = GeminiChoice.level(prefs.getString("geminiThinking", null)),
+        geminiMeaningThinking = GeminiChoice.level(prefs.getString("geminiMeaningThinking", null)),
+        geminiQuickThinking = GeminiChoice.level(prefs.getString("geminiQuickThinking", null)),
         geminiDailyLimit = prefs.getInt("geminiDailyLimit", 30),
         stylusOnly = prefs.getBoolean("stylusOnly", true),
         themeMode = prefs.getString("themeMode", ThemeMode.SYSTEM) ?: ThemeMode.SYSTEM,
@@ -42,7 +48,7 @@ class SettingsStore(context: Context) {
         azureEffort = prefs.getString("azureEffort", "low") ?: "low",
         azureDailyLimit = prefs.getInt("azureDailyLimit", 30),
         explainProvider = prefs.getString("explainProvider", ProviderId.AZURE) ?: ProviderId.AZURE,
-        explainModel = prefs.getString("explainModel", "gemini-3.8-flash") ?: "gemini-3.8-flash",
+        explainModel = prefs.getString("explainModel", null) ?: GeminiChoice.EXPLAIN_MODEL,
         showMascot = prefs.getBoolean("showMascot", true),
         penWidth = prefs.getString("penWidth", "medio") ?: "medio",
         penPressure = prefs.getBoolean("penPressure", true),
@@ -79,7 +85,7 @@ class SettingsStore(context: Context) {
         voiceCorrection = prefs.getString("voiceCorrection", "repetir") ?: "repetir",
         voiceAutoHint = prefs.getBoolean("voiceAutoHint", false),
         voiceAutoHintSec = prefs.getInt("voiceAutoHintSec", 8),
-        listenScriptModel = prefs.getString("listenScriptModel", "gemini-3.8-flash") ?: "gemini-3.8-flash",
+        listenScriptModel = prefs.getString("listenScriptModel", null) ?: GeminiChoice.SCRIPT_MODEL,
         listenTtsModel = prefs.getString("listenTtsModel", "gemini-3.8-flash-tts") ?: "gemini-3.8-flash-tts",
         listenNarrator = prefs.getString("listenNarrator", "gemini") ?: "gemini",
         listenSpeed = prefs.getFloat("listenSpeed", 0.9f),
@@ -97,7 +103,11 @@ class SettingsStore(context: Context) {
             .putString("level", s.level)
             .putString("grammarLevels", s.grammarLevels)
             .putString("defaultProvider", s.defaultProvider)
+            .putBoolean(GeminiChoice.UPGRADED_KEY, true)
             .putString("geminiModel", s.geminiModel)
+            .putString("geminiThinking", s.geminiThinking)
+            .putString("geminiMeaningThinking", s.geminiMeaningThinking)
+            .putString("geminiQuickThinking", s.geminiQuickThinking)
             .putInt("geminiDailyLimit", s.geminiDailyLimit)
             .putBoolean("stylusOnly", s.stylusOnly)
             .putString("themeMode", s.themeMode)

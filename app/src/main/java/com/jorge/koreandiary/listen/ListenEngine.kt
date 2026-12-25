@@ -12,6 +12,7 @@ import com.jorge.koreandiary.conversation.ConversationRecord
 import com.jorge.koreandiary.conversation.Line
 import com.jorge.koreandiary.conversation.RecordMode
 import com.jorge.koreandiary.conversation.Speaker
+import com.jorge.koreandiary.settings.AiTask
 import com.jorge.koreandiary.settings.SecretStore
 import com.jorge.koreandiary.voice.LiveConfig
 import com.jorge.koreandiary.voice.LiveEvent
@@ -250,8 +251,10 @@ class ListenEngine(private val c: AppContainer) {
     private suspend fun prepare(key: String, topic: String, minutes: Int, search: Boolean, targets: List<PromptItem>) {
         val s = c.settings.state.value
         val api = ListenApi(key)
+        // El que lo escribe si el del guion no responde: el de corregir o, si es el mismo, el de las explicaciones.
+        val spare = if (s.geminiModel != s.listenScriptModel) s.geminiModel else s.explainModel
         val result = try {
-            api.script(ListenPrompts.script(s.profile, s.level, s.standardLevel, topic, targets, minutes, search), s.listenScriptModel, s.geminiModel, search)
+            api.script(ListenPrompts.script(s.profile, s.level, s.standardLevel, topic, targets, minutes, search), s.listenScriptModel, spare, search, s.thinkingFor(AiTask.REVIEW))
         } catch (e: CancellationException) {
             throw e
         } catch (e: ProviderException) {

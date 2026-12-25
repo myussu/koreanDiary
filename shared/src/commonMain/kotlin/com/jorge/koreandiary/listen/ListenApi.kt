@@ -26,7 +26,7 @@ class ListenApi(private val apiKey: String) {
      * sin el nivel de razonamiento, sin la búsqueda, y con [fallbackModel] si el modelo no existe o se
      * acabó su cuota (la capa gratuita de gemini-3.8-flash da pocos pedidos al día).
      */
-    suspend fun script(prompt: String, model: String, fallbackModel: String, search: Boolean): ScriptResult = withContext(Dispatchers.IO) {
+    suspend fun script(prompt: String, model: String, fallbackModel: String, search: Boolean, effort: String): ScriptResult = withContext(Dispatchers.IO) {
         var currentModel = model
         var useSearch = search
         var thinking = true
@@ -34,7 +34,7 @@ class ListenApi(private val apiKey: String) {
         var lastError: Exception? = null
         repeat(5) {
             try {
-                val json = postJson(GeminiProvider.ENDPOINT, headers, ListenJson.scriptBody(currentModel, prompt, useSearch, thinking), "Gemini", 150_000)
+                val json = postJson(GeminiProvider.ENDPOINT, headers, ListenJson.scriptBody(currentModel, prompt, useSearch, effort.takeIf { thinking }), "Gemini", 240_000)
                 val text = GeminiProvider.extractText(json) ?: throw ProviderException("Gemini no devolvió el guion.")
                 return@withContext ScriptResult(text, currentModel, useSearch, if (useSearch) ListenJson.sources(json) else emptyList(), notes)
             } catch (e: HttpProviderException) {
@@ -68,13 +68,13 @@ class ListenApi(private val apiKey: String) {
 
 /** Armado y lectura del JSON, sin red, para poder probarlo. */
 object ListenJson {
-    fun scriptBody(model: String, prompt: String, search: Boolean, thinking: Boolean): JSONObject = JSONObject()
+    fun scriptBody(model: String, prompt: String, search: Boolean, thinking: String?): JSONObject = JSONObject()
         .put("model", model)
         .put("input", JSONArray().put(JSONObject().put("type", "text").put("text", prompt)))
         .put("store", false)
         .apply {
-            // Razonamiento bajo: el guion no lo necesita y sale más rápido.
-            if (thinking) put("generation_config", JSONObject().put("thinking_level", "low"))
+            // Cuánto piensa (Ajustes › IA › Gemini); null: el modelo no lo admite.
+            if (thinking != null) put("generation_config", JSONObject().put("thinking_level", thinking))
             if (search) put("tools", JSONArray().put(JSONObject().put("type", "google_search")))
         }
 

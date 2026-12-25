@@ -18,8 +18,7 @@ object WorkbookPractice {
     /**
      * Con qué leer la foto, en orden. Primero el proveedor elegido con su modelo más fuerte: en Gemini, el
      * de las explicaciones, porque leer letra impresa y a mano desde una foto es lo más difícil que hace la
-     * app (el de corregir es el liviano). Después, para «Probar con …» si falla, el liviano de Gemini y el
-     * otro proveedor.
+     * app. Después, para «Probar con …» si falla, el de corregir de Gemini y el otro proveedor.
      */
     fun models(
         chosen: String,
