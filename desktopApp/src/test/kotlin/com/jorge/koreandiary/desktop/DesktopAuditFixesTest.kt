@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
@@ -20,11 +21,13 @@ import androidx.compose.ui.test.v2.runComposeUiTest
 import com.jorge.koreandiary.conversation.ExternalChatParser
 import com.jorge.koreandiary.conversation.ExternalChatSession
 import com.jorge.koreandiary.conversation.ExternalChatStore
+import com.jorge.koreandiary.data.ItemSource
 import com.jorge.koreandiary.data.StudyRepository
 import com.jorge.koreandiary.data.db.AppDatabase
 import com.jorge.koreandiary.data.db.DiaryEntry
 import com.jorge.koreandiary.data.db.DiaryPage
 import com.jorge.koreandiary.data.db.EventKind
+import com.jorge.koreandiary.data.db.GrammarPoint
 import com.jorge.koreandiary.data.db.ItemType
 import com.jorge.koreandiary.data.db.PageStatus
 import com.jorge.koreandiary.data.db.ReviewEvent
@@ -181,6 +184,71 @@ class DesktopAuditFixesTest {
     }
 
     // ---------- Ayudas ----------
+
+    /** D-26: la gramática que trajo la IA y no existe se marca en «Repasado» y en Estudio, y dice cuál se le parece. */
+    @Test
+    fun laGramaticaQueNoExisteSeMarca() {
+        val page = reviewedPage()
+        withDatabase { db ->
+            val now = 1_790_000_000_000L
+            val good = db.studyDao().insertGrammar(GrammarPoint(unit = null, level = "3급", pattern = "-(으)ㄹ 거예요", variants = "", appliesTo = "", meaning = "voy a; será", source = ItemSource.WORKBOOK))
+            val bad = db.studyDao().insertGrammar(GrammarPoint(unit = null, level = "?", pattern = "-느라구", variants = "", appliesTo = "", meaning = "por estar haciendo", source = ItemSource.DIARY))
+            for (id in listOf(good, bad)) {
+                db.memoryDao().insertEvent(ReviewEvent(itemType = ItemType.GRAMMAR, itemId = id, at = now, kind = EventKind.DISCOVERED, rating = 3, pageId = page))
+            }
+        }
+        uiTest {
+            setContent { KoreanDiaryTheme(false) { DiaryApp { null } } }
+
+            openPage()
+            waitForText("REPASADO · 3 · 1 fallo · 1 sin diccionario")
+            onNodeWithText("Ver").performClick()
+            waitForText("+ -느라구 · no en dicc.")
+            waitForText("+ -(으)ㄹ 거예요")
+            onNodeWithText("+ -느라구 · no en dicc.").performClick()
+            waitForText("Se corrige en Estudio › Gramática", substring = true)
+            screenshot("gramatica-repasado")
+            onNodeWithText("‹ Diario").performClick()
+
+            waitForText("Estudio")
+            onNodeWithText("Estudio").performClick()
+            waitForText("Gramática (2)")
+            onNodeWithText("Gramática (2)").performClick()
+            waitForText("Sin diccionario (1)")
+            onAllNodesWithText("No en dicc.").assertCountEquals(1)
+            screenshot("gramatica-lista")
+            onNodeWithText("Sin diccionario (1)").performClick()
+            waitForText("Mostrando 1 de 2")
+            onNodeWithText("-느라구").performClick()
+            waitForText("¿Quisiste decir «-느라고»? Si es esa, corrígela con «Editar».", substring = true)
+            screenshot("gramatica-detalle")
+        }
+    }
+
+    /** En el chat externo se marca antes de registrar, con su casilla puesta: no se bloquea. */
+    @Test
+    fun elChatExternoMarcaLaGramaticaQueNoExiste() {
+        val session = 1_796_000_200_000L
+        val summary = ExternalChatParser.parse(
+            """{"tema": "Planes", "usados": [{"f": "-느라구", "t": "g", "ok": true, "es": "por estar haciendo"}, """ +
+                """{"f": "-(으)ㄹ 거예요", "t": "g", "ok": true, "es": "voy a"}], "consultadas": [{"f": "-는 바람애", "t": "g", "es": "por culpa de"}]}""",
+        )
+        runBlocking {
+            ExternalChatStore(File(DesktopPaths.files, "conversation/external"))
+                .save(ExternalChatSession(id = session, createdAt = session, rawJson = "{}", summary = summary))
+        }
+        uiTest {
+            setContent { KoreanDiaryTheme(false) { DiaryApp { null } } }
+            waitForText("Chat externo")
+            onNodeWithText("Chat externo").performClick()
+            waitForText("Planes", substring = true)
+            onAllNodesWithText("Planes", substring = true)[0].performScrollTo().performClick()
+            waitForText("Registrar en Estudio (3)")
+            waitForText("No en dicc.")
+            onAllNodesWithText("No en dicc.").assertCountEquals(2)
+            screenshot("gramatica-chat")
+        }
+    }
 
     private fun uiTest(block: suspend ComposeUiTest.() -> Unit) = runComposeUiTest(testTimeout = 5.minutes, block = block)
 

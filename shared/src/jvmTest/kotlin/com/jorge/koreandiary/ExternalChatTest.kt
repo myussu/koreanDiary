@@ -461,6 +461,29 @@ class ExternalChatTest {
     }
 
     @Test
+    fun aWordOfTheChatTakesWhatItMeansInTheSentenceOfItsCard() {
+        val rules = "교통 규칙을 지켜야 해요."
+        val summary = com.jorge.koreandiary.conversation.ExternalChatSummary(
+            topic = "Reglas",
+            asked = listOf(
+                ExternalAskedItem("지키다", "verbo", english = "to protect", meaningEs = "proteger, defender"),
+                ExternalAskedItem("정", "sustantivo", english = "tablet", meaningEs = "pastillas, comprimidos"),
+            ),
+            sentences = listOf(
+                ExternalSentenceItem(
+                    korean = rules, english = "You must follow the traffic rules.", reason = ExternalSentenceReason.MISUNDERSTOOD,
+                    words = listOf(ExternalSentenceWord("지키다", "verbo", "to follow", "cumplir, obedecer, respetar")),
+                ),
+            ),
+        )
+        val (rule, tablet) = ConversationCards.words(summary, KiwiFixtures.dictionary, testCatalog(), null, "Conversación", "2026-12")
+        assertEquals(listOf(rules, "to follow", "respetar"), listOf(rule.card.sentence, rule.card.meaningEn, rule.card.meaningEs))
+        assertFalse(rule.meaningByAi)
+        // El diccionario no tiene ese significado: va el del chat y se avisa (D-23).
+        assertEquals("pastillas, comprimidos" to true, tablet.card.meaningEs to tablet.meaningByAi)
+    }
+
+    @Test
     fun externalChatStorePersistsSessionsAndEditsAndConversationDecksAreIndependent() = runBlocking {
         val dir = Files.createTempDirectory("ext_chat_store").toFile()
         try {

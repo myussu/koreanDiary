@@ -166,7 +166,7 @@ data class WorkbookHints(
 /**
  * Lo que una palabra impresa necesita para su tarjeta de Anki (formato de Maru): el significado en inglés y
  * la oración de la página donde aparece (si no aparece en ninguna, una corta de la IA), con su traducción al
- * inglés. El significado en español sale del diccionario.
+ * inglés. El significado en español de esa oración va en [UsedItemDto.meaning] y elige el del diccionario (D-23).
  */
 data class WorkbookVocabExtra(val english: String?, val sentence: String?, val sentenceEnglish: String?)
 

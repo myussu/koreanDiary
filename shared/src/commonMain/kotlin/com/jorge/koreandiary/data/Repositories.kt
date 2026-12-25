@@ -38,7 +38,7 @@ import com.jorge.koreandiary.dictionary.KoreanDictionary
 import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.SentenceAnalyzer
 import com.jorge.koreandiary.dictionary.SentenceLemmas
-import com.jorge.koreandiary.dictionary.PeruSpanish
+import com.jorge.koreandiary.dictionary.WordSense
 import com.jorge.koreandiary.pronunciation.SoundAlike
 import com.jorge.koreandiary.progress.LevelCoverage
 import com.jorge.koreandiary.progress.LevelEstimate
@@ -176,6 +176,8 @@ enum class ExternalStudyAction {
 data class ExternalStudyPreview(
     val usedActions: Map<Pair<String, Boolean>, ExternalStudyAction> = emptyMap(),
     val askedActions: Map<Pair<String, Boolean>, ExternalStudyAction> = emptyMap(),
+    /** Gramáticas nuevas que no están ni en el estándar ni en el diccionario: entran igual, marcadas (D-26). */
+    val unverifiedGrammar: Set<String> = emptySet(),
 )
 
 /** Resumen de lo aplicado a Estudio tras importar una conversación externa. */
@@ -365,7 +367,7 @@ class StudyRepository(
             // Si no trae nivel, se toma del estándar.
             val level = w.level.takeUnless { it.isBlank() || it == "desconocido" }
                 ?: std?.let { "${it.level}급" } ?: "desconocido"
-            val meaning = w.meaning?.takeIf { it.isNotBlank() } ?: dictionaryMeaning(base)
+            val meaning = w.meaning?.takeIf { it.isNotBlank() } ?: dictionaryMeaning(base, w.type)
             study.insertWord(Word(baseForm = base, type = w.type, meaning = meaning, level = level, irregular = w.irregular, source = source))
             words++
         }
@@ -883,7 +885,8 @@ class StudyRepository(
             }
             askedActions[key] = action
         }
-        return ExternalStudyPreview(usedActions = usedActions, askedActions = askedActions)
+        val newGrammar = (usedActions + askedActions).filter { (item, action) -> item.second && action == ExternalStudyAction.ADD_NEW }
+        return ExternalStudyPreview(usedActions, askedActions, unverifiedGrammar(newGrammar.keys.map { it.first }))
     }
 
     /**
@@ -997,7 +1000,7 @@ class StudyRepository(
                 val valid = std != null || (if (dictionary != null) dict != null else looksLikeKoreanWord(form))
                 if (valid) {
                     val type = if (a.kind in WORD_KINDS) a.kind else std?.type ?: dict?.wordType ?: "otro"
-                    val meaning = dictionaryMeaning(form) ?: a.meaningEs.trim().takeIf { it.isNotEmpty() }
+                    val meaning = dictionaryMeaning(form, type, a.meaningEs) ?: a.meaningEs.trim().takeIf { it.isNotEmpty() }
                     val id = study.insertWord(
                         Word(
                             baseForm = form,
@@ -1190,7 +1193,7 @@ class StudyRepository(
         val dict = dictionaryWord(base)
         if (std == null && dict == null) return null
         val type = std?.type ?: dict?.wordType ?: "otro"
-        val meaning = dictionaryMeaning(base)
+        val meaning = dictionaryMeaning(base, type)
         val level = std?.let { "${it.level}급" } ?: "desconocido"
         return WordDraftHint(base, type, meaning, level)
     }
@@ -1226,6 +1229,21 @@ class StudyRepository(
         }
 
     /**
+     * De [patterns], las gramáticas que no aparecen ni en el estándar ni en el 한국어기초사전, enteras o por partes.
+     * Solo para marcarlas: las que trae la IA entran igual, porque los libros usan formas que ninguno de los dos
+     * tiene (D-26).
+     */
+    suspend fun unverifiedGrammar(patterns: Collection<String>): Set<String> =
+        withContext(Dispatchers.Default) {
+            if (dictionary == null) return@withContext emptySet()
+            patterns.filter { !LexicalIntegrity.isKnownGrammar(it, dictionary, catalog) }.toSet()
+        }
+
+    /** Las de [reviews] que entraron nuevas a tu lista en ese repaso y no aparecen en el diccionario. */
+    suspend fun unverifiedNewGrammar(reviews: List<RecordedReview>): Set<String> =
+        unverifiedGrammar(reviews.filter { it.isNew && it.ref.type == ItemType.GRAMMAR }.map { it.label })
+
+    /**
      * Agrega una palabra manualmente desde Estudio (autocompleta tipo, nivel y significado si faltan).
      * [type] en null: no elegiste ninguno; vale el del estándar o el del diccionario, como en la ficha que
      * ofrece el diálogo, y si nadie la conoce queda como sustantivo, que es lo que se ve marcado.
@@ -1236,7 +1254,7 @@ class StudyRepository(
         val std = standardWord(base)
         val resolvedType = if (type == null) std?.type ?: dictionaryWord(base)?.wordType ?: "sustantivo"
         else type.trim().lowercase().takeIf { it in WORD_KINDS || it == "otro" } ?: std?.type ?: "otro"
-        val resolvedMeaning = meaning?.trim()?.takeIf { it.isNotEmpty() } ?: dictionaryMeaning(base)
+        val resolvedMeaning = meaning?.trim()?.takeIf { it.isNotEmpty() } ?: dictionaryMeaning(base, resolvedType)
         val resolvedLevel = level?.trim()?.takeIf { it.isNotEmpty() && it != "desconocido" }
             ?: std?.let { "${it.level}급" } ?: "desconocido"
         return db.withWriteTransaction {
@@ -1362,7 +1380,7 @@ class StudyRepository(
             val level = item.level.takeUnless { it.isBlank() || it == "desconocido" }
                 ?: std?.let { "${it.level}급" } ?: "desconocido"
             val type = item.type.takeIf { it in WORD_KINDS } ?: std?.type ?: dict?.wordType ?: "otro"
-            val meaning = item.meaning?.trim()?.takeIf { it.isNotEmpty() } ?: dictionaryMeaning(base)
+            val meaning = item.meaning?.trim()?.takeIf { it.isNotEmpty() } ?: dictionaryMeaning(base, type)
             Word(baseForm = base, type = type, meaning = meaning, level = level, source = ItemSource.ANKI)
         }
         return db.withWriteTransaction {
@@ -1641,8 +1659,9 @@ class StudyRepository(
             val type = if (v.kind in WORD_KINDS) v.kind else std?.type ?: dict?.wordType ?: "otro"
             study.insertWord(
                 Word(
-                    // El diccionario primero, como en el resto de la app; lo de la IA solo si no la tiene.
-                    baseForm = base, type = type, meaning = dictionaryMeaning(base) ?: v.meaning,
+                    // El diccionario primero, como en el resto de la app; lo de la IA elige entre sus significados y
+                    // va solo si no la tiene.
+                    baseForm = base, type = type, meaning = dictionaryMeaning(base, type, v.meaning) ?: v.meaning,
                     level = std?.let { "${it.level}급" } ?: "desconocido",
                     source = ItemSource.WORKBOOK,
                 )
@@ -1805,7 +1824,7 @@ class StudyRepository(
             return null
         }
         val type = if (u.kind in WORD_KINDS) u.kind else std?.type ?: dict?.wordType ?: "otro"
-        val resolvedMeaning = if (preferDictionaryMeaning) dictionaryMeaning(base) ?: u.meaning else u.meaning ?: dictionaryMeaning(base)
+        val resolvedMeaning = if (preferDictionaryMeaning) dictionaryMeaning(base, type, u.meaning) ?: u.meaning else u.meaning ?: dictionaryMeaning(base, type)
         val id = study.insertWord(
             Word(
                 baseForm = base, type = type, meaning = resolvedMeaning,
@@ -1820,12 +1839,15 @@ class StudyRepository(
     private suspend fun dictionaryWord(form: String): DictEntry? =
         dictionary?.let { d -> withContext(Dispatchers.Default) { d.entries(form).firstOrNull { !it.grammar } } }
 
-    /** La traducción corta del diccionario (primer sentido), en el español de Perú. */
-    private suspend fun dictionaryMeaning(form: String): String? = dictionary?.let { d ->
+    /**
+     * La traducción corta del diccionario, en el español de Perú: la del significado que dijo la IA ([hint]; manda lo
+     * primero que dijo, como en las tarjetas, D-23) o la de su [type] (D-22); si no deciden nada, el primer sentido de la
+     * más común: aquí nunca va lo de la IA.
+     */
+    private suspend fun dictionaryMeaning(form: String, type: String? = null, hint: String? = null): String? = dictionary?.let { d ->
         withContext(Dispatchers.Default) {
-            val entry = d.entries(form).firstOrNull { !it.grammar } ?: return@withContext null
-            val sense = d.detail(entry)?.senses?.firstOrNull() ?: return@withContext null
-            (sense.lemma ?: sense.definition)?.let(PeruSpanish::adaptLemma)?.take(80)
+            WordSense.studyMeaning(WordSense.of(d, form, type, hint, inSentence = true)?.sense)
+                ?: WordSense.studyMeaning(WordSense.of(d, form, type)?.sense)
         }
     }
 

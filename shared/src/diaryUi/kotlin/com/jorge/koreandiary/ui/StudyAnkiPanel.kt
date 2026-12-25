@@ -62,8 +62,11 @@ internal fun StudyAnkiCard(
     needsPermission: Boolean,
     busy: Boolean,
     note: String?,
+    /** Lo abierto en Anki no parece tu colección ([com.jorge.koreandiary.anki.AnkiRefreshResult.otherCollection]): solo si tú lo dices se usa. */
+    otherCollection: Boolean,
     onRequestPermission: () -> Unit,
     onRefresh: () -> Unit,
+    onAcceptOther: () -> Unit,
     onImportNew: () -> Unit,
     onSaveDeck: (String) -> Unit,
     onOpenFilter: (WordAnkiFilter) -> Unit,
@@ -218,6 +221,11 @@ internal fun StudyAnkiCard(
 
         note?.takeIf { it.isNotBlank() }?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.secondary)
+        }
+        if (otherCollection) {
+            AppTextButton(onClick = onAcceptOther, enabled = !busy, modifier = Modifier.testTag("estudio_anki_usar_otra")) {
+                Text("Usar lo que hay en Anki")
+            }
         }
     }
 }

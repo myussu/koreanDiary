@@ -1,5 +1,6 @@
 package com.jorge.koreandiary.ui
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -44,6 +46,20 @@ import com.jorge.koreandiary.dictionary.SentenceLemmas
 import com.jorge.koreandiary.dictionary.WordLookupResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+/** Una palabra o una gramática que no está ni en el diccionario ni en el estándar. */
+@Composable
+fun UnverifiedBadge() {
+    val scheme = MaterialTheme.colorScheme
+    Text(
+        "No en dicc.",
+        style = MaterialTheme.typography.labelSmall,
+        color = scheme.error,
+        modifier = Modifier
+            .border(1.dp, scheme.error.copy(alpha = 0.6f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
+}
 
 private val TOKEN_SPACES = Regex("(?<=\\s)|(?=\\s)")
 private val WORD_CLEAN_EDGE = Regex("^[^가-힣0-9A-Za-z]+|[^가-힣0-9A-Za-z]+$")

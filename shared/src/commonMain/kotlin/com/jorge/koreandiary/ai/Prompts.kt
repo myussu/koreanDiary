@@ -17,6 +17,15 @@ object Prompts {
     const val USED_CORRECT_FORM = "Si una palabra está mal escrita o se leyó mal (p. ej. 이난 donde quiso decir 올해), ponla con la forma correcta, la de tu corrección, y \"ok\": false. En \"usados\" solo van palabras y gramática que existen en coreano."
 
     /**
+     * Cómo se pide el significado en español de una palabra con su oración (D-23). Con sinónimos se encuentra más veces el
+     * del diccionario, y el primero manda ([com.jorge.koreandiary.dictionary.WordSense]): con una página entera, la IA a
+     * veces añade otros significados aunque se le pida que no.
+     */
+    const val MEANING_THERE = "qué significa la palabra EN ESA oración, en español: primero la palabra que mejor la traduce ahí y después " +
+        "1 o 2 sinónimos de esa, separados por comas. No pongas lo que significa en otras oraciones. " +
+        "Como en un diccionario: verbos en infinitivo, adjetivos en masculino singular."
+
+    /**
      * El español de las respuestas: el de Perú. Sin esto algunos modelos escriben con palabras de
      * España («guay», «vale», «coger») que aquí no se usan. Va en todo prompt que pida español.
      */
@@ -354,7 +363,7 @@ object Prompts {
                - "k": un ejemplo corto en coreano que use la pista y la gramática de la lección juntas, distinto al ejercicio.
                - "en": la traducción del ejemplo al inglés.
             3. "r": una respuesta modelo en oración coreana COMPLETA que use la gramática de la lección y, si encaja, una de las pistas (se mostrará escondida). Si el ejercicio es de completar un espacio en blanco o diálogo, incluye siempre el texto impreso antes y/o después del hueco para que "r" sea la oración entera (nunca solo el fragmento del espacio en blanco). "rt": la traducción completa al inglés de "r".
-            4. "vocab": las palabras de vocabulario impresas en la página (listas, recuadros, alrededor y dentro de las preguntas): sustantivos, y también los verbos y adjetivos que hay que usar (los de los recuadros para completar, como 부지런하다 o 강하다), en forma de diccionario. "t" como arriba, "s": significado en español y "en": significado en inglés, corto (to study, school). "o": una oración impresa en la página que la use, copiada tal cual; si no aparece en ninguna oración, una oración corta y natural de su nivel que la use. "ot": la traducción de "o" al inglés. Sin gramática ni partículas.
+            4. "vocab": las palabras de vocabulario impresas en la página (listas, recuadros, alrededor y dentro de las preguntas): sustantivos, y también los verbos y adjetivos que hay que usar (los de los recuadros para completar, como 부지런하다 o 강하다), en forma de diccionario. "t" como arriba. "o": una oración impresa en la página que la use, copiada tal cual; si no aparece en ninguna oración, una oración corta y natural de su nivel que la use. "ot": la traducción de "o" al inglés. "s": $MEANING_THERE "en": lo mismo en inglés, corto (to study, school). Sin gramática ni partículas.
             5. "gram": TODAS las gramáticas, conectores y expresiones gramaticales impresas en la página (título, recuadros, ejemplos, instrucciones, preguntas y textos), sin repetir, en notación estándar (-느라고, -(으)ㄹ 텐데, N만 하다). Omite las básicas: 이/가, 은/는, 을/를, 에, 의, 도, 와/과, -어요/아요, -습니다/ㅂ니다, -았/었-. Cada una:
                - "f": la forma.
                - "s": significado en español, máximo 8 palabras.
@@ -363,7 +372,7 @@ object Prompts {
             6. "unidad": el número de la unidad o lección si se ve en la página (5 para "5과" o "Unit 5"); si no, null.
 
             FORMATO:
-            {"ejercicios": [{"n": "1", "e": "...", "p": [{"f": "-는데", "t": "c", "u": "...", "k": "...", "en": "..."}], "r": "...", "rt": "..."}], "vocab": [{"f": "미용실", "t": "n", "s": "peluquería", "en": "hair salon", "o": "미용실에서 머리를 잘랐어요.", "ot": "I got a haircut at the hair salon."}], "gram": [{"f": "-느라고", "s": "por estar haciendo (causa negativa)", "foco": true, "d": "titulo"}], "unidad": 5}
+            {"ejercicios": [{"n": "1", "e": "...", "p": [{"f": "-는데", "t": "c", "u": "...", "k": "...", "en": "..."}], "r": "...", "rt": "..."}], "vocab": [{"f": "미용실", "t": "n", "o": "미용실에서 머리를 잘랐어요.", "ot": "I got a haircut at the hair salon.", "s": "peluquería, salón de belleza", "en": "hair salon"}, {"f": "쓰다", "t": "v", "o": "추우니까 모자를 쓰세요.", "ot": "It's cold, so put on a hat.", "s": "ponerse, llevar puesto", "en": "to put on"}], "gram": [{"f": "-느라고", "s": "por estar haciendo (causa negativa)", "foco": true, "d": "titulo"}], "unidad": 5}
             """.trimIndent()
         )
     }
@@ -373,13 +382,18 @@ object Prompts {
      * del paso 1 (texto corto) para que la IA no tenga que volver a interpretar la página entera.
      */
     /**
-     * El significado en inglés de una palabra que el estudiante agregó a mano a sus tarjetas de Anki (las
-     * tarjetas son como las de Maru: el significado en inglés y, del diccionario, el español).
+     * El significado de una palabra que el estudiante agregó a mano a sus tarjetas de Anki: en inglés (como las de Maru) y,
+     * si va con una oración, también qué significa ahí en español, para elegir el del diccionario (D-23).
      */
-    fun wordEnglish(word: String, sentence: String?): String = buildString {
-        appendLine("Da el significado en inglés de la palabra coreana «${word.trim()}» para una tarjeta de vocabulario: de 1 a 4 palabras, en minúsculas, como \"strong\" o \"to help\" (los verbos con \"to\").")
-        if (!sentence.isNullOrBlank()) appendLine("Aparece en esta oración (da el sentido de aquí): ${sentence.trim()}")
-        appendLine("Responde SOLO con un objeto JSON, sin texto extra ni bloques de código: {\"en\": \"...\"}")
+    fun wordMeaning(word: String, sentence: String?): String = buildString {
+        appendLine("Da el significado en inglés de la palabra coreana «${word.trim()}» para una tarjeta de vocabulario: \"en\", de 1 a 4 palabras, en minúsculas, como \"strong\" o \"to help\" (los verbos con \"to\").")
+        if (sentence.isNullOrBlank()) {
+            appendLine("Responde SOLO con un objeto JSON, sin texto extra ni bloques de código: {\"en\": \"...\"}")
+        } else {
+            appendLine("Aparece en esta oración (da el sentido de aquí): ${sentence.trim()}")
+            appendLine("Da también \"es\": $MEANING_THERE")
+            appendLine("Responde SOLO con un objeto JSON, sin texto extra ni bloques de código: {\"es\": \"...\", \"en\": \"...\"}")
+        }
     }
 
     /**
@@ -474,12 +488,12 @@ object Prompts {
                - "tr": la traducción completa al inglés de "o" (con las mismas marcas si hay varias partes).
                Omite los ejercicios que dejó en blanco.
             2. "usados": TODO lo que el estudiante escribió a mano, una vez cada cosa, solo lo suyo y nunca lo impreso: palabras en forma de diccionario y gramática en notación estándar (-어서, -느라고). Omite 이/가, 은/는, 을/를, 에, 의, 도, 와/과, -어요/아요, -습니다/ㅂ니다, -었-/았-. Cada uno: "f", "t" (n, v, a, adv, g u o) y "ok" (false si lo usó mal en alguna respuesta). $USED_CORRECT_FORM
-            3. "vocab": SOLO las palabras de vocabulario IMPRESAS en la página (listas, recuadros, enunciados — ignora lo que escribió a mano), en forma de diccionario. "t" como arriba, "s": significado en español, "en": significado corto en inglés, "o": una oración impresa o natural que la use, "ot": traducción al inglés de "o". Sin gramática ni partículas.
+            3. "vocab": SOLO las palabras de vocabulario IMPRESAS en la página (listas, recuadros, enunciados — ignora lo que escribió a mano), en forma de diccionario. "t" como arriba. "o": una oración impresa o natural que la use. "ot": traducción al inglés de "o". "s": $MEANING_THERE "en": lo mismo en inglés, corto. Sin gramática ni partículas.
             4. "gram": gramáticas, conectores y expresiones gramaticales IMPRESAS en la página, sin repetir, en notación estándar (-느라고, -(으)ㄹ 텐데, N만 하다). Omite las básicas (이/가, 은/는, 을/를, 에, 의, 도, 와/과, -어요/아요, -습니다/ㅂ니다, -았/었-). Cada una: "f", "s" (significado en español, máx. 8 palabras), "foco" (true si es la gramática principal de la lección), "d" (titulo, recuadro, ejercicios, instrucciones o texto).
             5. "unidad": el número de la unidad o lección si se ve en la página (5 para "5과" o "Unit 5"); si no, null.
 
             FORMATO:
-            {"rev": [{"n": "1", "e": "Completa con la causa", "w": "...", "s": "fix", "c": "...", "nat": null, "o": "...", "x": "...", "tr": "..."}], "usados": [{"f": "-느라고", "t": "g", "ok": true}], "vocab": [{"f": "미용실", "t": "n", "s": "peluquería", "en": "hair salon", "o": "미용실에서 머리를 잘랐어요.", "ot": "I got a haircut at the hair salon."}], "gram": [{"f": "-느라고", "s": "por estar haciendo", "foco": true, "d": "titulo"}], "unidad": 5}
+            {"rev": [{"n": "1", "e": "Completa con la causa", "w": "...", "s": "fix", "c": "...", "nat": null, "o": "...", "x": "...", "tr": "..."}], "usados": [{"f": "-느라고", "t": "g", "ok": true}], "vocab": [{"f": "미용실", "t": "n", "o": "미용실에서 머리를 잘랐어요.", "ot": "I got a haircut at the hair salon.", "s": "peluquería, salón de belleza", "en": "hair salon"}, {"f": "쓰다", "t": "v", "o": "추우니까 모자를 쓰세요.", "ot": "It's cold, so put on a hat.", "s": "ponerse, llevar puesto", "en": "to put on"}], "gram": [{"f": "-느라고", "s": "por estar haciendo", "foco": true, "d": "titulo"}], "unidad": 5}
             """.trimIndent()
         )
     }

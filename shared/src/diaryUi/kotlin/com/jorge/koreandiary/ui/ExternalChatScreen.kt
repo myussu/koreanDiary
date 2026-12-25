@@ -50,12 +50,15 @@ import com.jorge.koreandiary.AppContainer
 import com.jorge.koreandiary.ai.ParseException
 import com.jorge.koreandiary.ai.PromptItem
 import com.jorge.koreandiary.anki.AnkiBatchOutcome
+import com.jorge.koreandiary.anki.AnkiCase
 import com.jorge.koreandiary.anki.ConversationCards
 import com.jorge.koreandiary.anki.ConversationSentenceProposal
 import com.jorge.koreandiary.anki.ConversationWordOrigin
 import com.jorge.koreandiary.anki.ConversationWordProposal
 import com.jorge.koreandiary.anki.SentenceEdit
+import com.jorge.koreandiary.anki.WordCard
 import com.jorge.koreandiary.anki.WorkbookCards
+import com.jorge.koreandiary.anki.casesOf
 import com.jorge.koreandiary.conversation.ExternalAskedItem
 import com.jorge.koreandiary.conversation.ExternalChatParser
 import com.jorge.koreandiary.conversation.ExternalChatPrompts
@@ -505,7 +508,9 @@ private fun ExternalSessionDetail(
         session.ankiSentenceEdits,
     ) {
         value = withContext(Dispatchers.Default) {
-            val analyzer = container.kiwi.loadedOrNull()
+            // Cargándolo, como en Workbook: sin él las oraciones salían explicadas palabra por palabra. Sin Anki no hay
+            // tarjetas que mandar, y ahí no vale la memoria.
+            val analyzer = if (container.anki.isInstalled()) container.kiwi.analyzer() else container.kiwi.loadedOrNull()
             val sentences = ConversationCards.sentences(
                 summary = sum,
                 dictionary = container.dictionary,
@@ -531,7 +536,10 @@ private fun ExternalSessionDetail(
 
     var permissionTick by remember { mutableIntStateOf(0) }
     var liveExisting by remember(session.id) { mutableStateOf<Set<String>>(emptySet()) }
-    val alreadyInAnki = remember(session.ankiSent, liveExisting) { session.ankiSent + liveExisting }
+    // De las palabras que ya están en Anki, lo que les falta ahí, y en qué va o cómo terminó lo que pediste con sus botones (D-24).
+    var ankiCases by remember(session.id) { mutableStateOf<Map<String, AnkiCase>>(emptyMap()) }
+    var caseNote by remember(session.id) { mutableStateOf<Pair<String, String>?>(null) }
+    val alreadyInAnki = remember(session.ankiSent, liveExisting, ankiCases) { session.ankiSent + liveExisting + ankiCases.keys }
 
     var initializedForSession by remember(session.id) { mutableStateOf(false) }
     var selectedAnki by remember(session.id) { mutableStateOf<Set<String>>(emptySet()) }
@@ -555,6 +563,7 @@ private fun ExternalSessionDetail(
         }.getOrDefault(emptySet())
         liveExisting = live
         if (live.isNotEmpty()) selectedAnki = selectedAnki - live
+        ankiCases = container.anki.casesOf(container.dictionary, loaded.second.map { it.card to it.hint })
     }
 
     var editingDecks by remember { mutableStateOf(false) }
@@ -612,6 +621,31 @@ private fun ExternalSessionDetail(
                 throw e
             } catch (e: Exception) {
                 ankiMessage = e.message ?: "No se pudieron mandar las tarjetas a Anki."
+            } finally {
+                sendingProgress = null
+            }
+        }
+    }
+
+    /** Suma el significado de la palabra a la tarjeta que ya tienes o, con [apart], le hace la suya (D-24). */
+    fun putInAnki(card: WordCard, apart: Boolean) {
+        val key = WorkbookCards.key(card)
+        val case = ankiCases[key] ?: return
+        if (sendingProgress != null) return
+        scope.launch {
+            val step: (String) -> Unit = { text ->
+                sendingProgress = text
+                caseNote = key to text
+            }
+            step("Preparando…")
+            try {
+                val result = if (apart) container.anki.sendApart(card, wordDeck, step) else container.anki.addMeaning(card, case.note, step)
+                if (result.sent || result.alreadyExists) {
+                    container.externalChats.update(session.id) { cur -> cur.copy(ankiSent = cur.ankiSent + key) }
+                    liveExisting = liveExisting + key
+                    ankiCases = ankiCases - key
+                }
+                caseNote = key to result.message
             } finally {
                 sendingProgress = null
             }
@@ -901,6 +935,7 @@ private fun ExternalSessionDetail(
                     val checked = !skipped && idx in selectedUsed
                     UsedPreviewRow(
                         item = u,
+                        unverified = u.isGrammar && u.form.trim() in preview.unverifiedGrammar,
                         checked = checked,
                         action = action,
                         enabled = !applyingStudy && !skipped,
@@ -923,6 +958,7 @@ private fun ExternalSessionDetail(
                     val checked = !skipped && idx in selectedAsked
                     AskedPreviewRow(
                         item = a,
+                        unverified = a.isGrammar && a.form.trim() in preview.unverifiedGrammar,
                         checked = checked,
                         action = action,
                         enabled = !applyingStudy && !skipped,
@@ -1013,6 +1049,7 @@ private fun ExternalSessionDetail(
             if (sentenceProposals.isNotEmpty()) {
                 HorizontalDivider(color = scheme.outlineVariant)
                 SectionLabel("Oraciones · Maru Korean Sentence (${sentenceProposals.size})")
+                MissingAnalyzerNote(container.kiwi)
                 sentenceProposals.forEach { proposal ->
                     val key = WorkbookCards.key(proposal.card)
                     val inAnki = key in alreadyInAnki
@@ -1057,6 +1094,9 @@ private fun ExternalSessionDetail(
                             checked = checked,
                             inAnki = inAnki,
                             enabled = sendingProgress == null,
+                            case = ankiCases[key],
+                            caseNote = caseNote?.takeIf { it.first == key }?.second,
+                            onPut = { apart -> putInAnki(proposal.card, apart) },
                             onToggle = {
                                 if (!inAnki) {
                                     selectedAnki = if (checked) selectedAnki - key else selectedAnki + key
@@ -1088,6 +1128,9 @@ private fun ExternalSessionDetail(
                                 checked = checked,
                                 inAnki = inAnki,
                                 enabled = sendingProgress == null,
+                                case = ankiCases[key],
+                                caseNote = caseNote?.takeIf { it.first == key }?.second,
+                                onPut = { apart -> putInAnki(proposal.card, apart) },
                                 onToggle = {
                                     if (!inAnki) {
                                         selectedAnki = if (checked) selectedAnki - key else selectedAnki + key
@@ -1153,6 +1196,7 @@ private fun ExternalSessionDetail(
 @Composable
 private fun UsedPreviewRow(
     item: ExternalUsedItem,
+    unverified: Boolean,
     checked: Boolean,
     action: ExternalStudyAction?,
     enabled: Boolean,
@@ -1200,6 +1244,7 @@ private fun UsedPreviewRow(
                         color = if (action == ExternalStudyAction.PENDING_REVIEW) scheme.error else scheme.onSurfaceVariant,
                     )
                 }
+                if (unverified) UnverifiedBadge()
             }
             if (item.meaningEs.isNotBlank()) {
                 Text(item.meaningEs, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
@@ -1211,6 +1256,7 @@ private fun UsedPreviewRow(
 @Composable
 private fun AskedPreviewRow(
     item: ExternalAskedItem,
+    unverified: Boolean,
     checked: Boolean,
     action: ExternalStudyAction?,
     enabled: Boolean,
@@ -1245,6 +1291,7 @@ private fun AskedPreviewRow(
                     modifier = if (onInspect != null) Modifier.clickable(onClick = onInspect) else Modifier,
                 )
                 Text(badgeText, style = MaterialTheme.typography.labelSmall, color = badgeColor)
+                if (unverified) UnverifiedBadge()
             }
             if (item.meaningEs.isNotBlank()) {
                 Text(item.meaningEs, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
@@ -1336,11 +1383,17 @@ private fun WordProposalRow(
     checked: Boolean,
     inAnki: Boolean,
     enabled: Boolean,
+    /** Está en Anki, pero con otro significado o es otra palabra que se escribe igual (D-24). */
+    case: AnkiCase?,
+    caseNote: String?,
+    onPut: (apart: Boolean) -> Unit,
     onToggle: () -> Unit,
     onInspectWord: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     val card = proposal.card
+    // Marcada y fija: Anki ya la tiene como está aquí.
+    val done = inAnki && case == null
     Row(
         Modifier
             .fillMaxWidth()
@@ -1349,14 +1402,14 @@ private fun WordProposalRow(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        Checkbox(checked = checked || inAnki, onCheckedChange = null, enabled = enabled && !inAnki)
+        Checkbox(checked = checked || done, onCheckedChange = null, enabled = enabled && !inAnki)
         Column(Modifier.weight(1f).padding(start = 4.dp, top = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     card.word,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (inAnki) scheme.onSurfaceVariant else scheme.onSurface,
+                    color = if (done) scheme.onSurfaceVariant else scheme.onSurface,
                     modifier = Modifier.clickable(onClick = onInspectWord),
                 )
                 if (card.pronunciation.isNotBlank()) {
@@ -1376,13 +1429,20 @@ private fun WordProposalRow(
                         ConversationWordOrigin.PRACTICED -> scheme.onSurfaceVariant
                     },
                 )
-                if (inAnki) {
+                if (done) {
                     Text("ya en Anki", style = MaterialTheme.typography.labelSmall, color = scheme.secondary)
                 }
             }
             val meaningLine = listOf(card.meaningEn, card.meaningEs).filter { it.isNotBlank() }.joinToString(" · ")
             if (meaningLine.isNotBlank()) {
                 Text(meaningLine, style = MaterialTheme.typography.bodySmall, color = scheme.onSurface)
+            }
+            if (proposal.meaningByAi && proposal.verified && !done) {
+                Text(
+                    WorkbookCards.aiMeaningNote(card),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.error,
+                )
             }
             if (card.usage.isNotBlank()) {
                 Text(card.usage, style = MaterialTheme.typography.bodySmall, color = scheme.secondary)
@@ -1404,6 +1464,7 @@ private fun WordProposalRow(
                     color = scheme.error,
                 )
             }
+            AnkiCaseActions(case, card, caseNote, enabled, onPut)
         }
     }
 }

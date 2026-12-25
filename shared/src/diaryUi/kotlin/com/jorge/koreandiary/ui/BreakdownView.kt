@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -14,6 +16,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
+import com.jorge.koreandiary.kiwi.KiwiService
 import com.jorge.koreandiary.pronunciation.Pronunciation
 
 /**
@@ -86,4 +89,17 @@ fun BreakdownView(result: SentenceBreakdown.Result, modifier: Modifier = Modifie
         }
         Text("Sin IA: el analizador de oraciones y el diccionario 한국어기초사전.", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
     }
+}
+
+/** Aviso en las tarjetas de oración cuando falta el analizador: sin él se explican por palabra suelta (타고 puede salir como «arder»). */
+@Composable
+internal fun MissingAnalyzerNote(kiwi: KiwiService) {
+    val install by kiwi.install.collectAsState()
+    if (install is KiwiService.Install.Ready) return
+    Text(
+        "Sin el analizador de oraciones, alguna palabra puede salir con otro significado. Se descarga una vez en Ajustes › Escritura (84 MB).",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("sin_analizador"),
+    )
 }

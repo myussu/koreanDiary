@@ -49,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -1285,6 +1286,7 @@ private fun PageReviewsPanel(
     var inspectWord by remember { mutableStateOf<String?>(null) }
     var selectedGrammar by remember { mutableStateOf<RecordedReview?>(null) }
     val failed = reviews.count { it.isFailed }
+    val unverified by produceState(emptySet<String>(), reviews) { value = container.study.unverifiedNewGrammar(reviews) }
     val ordered = remember(reviews) {
         reviews.sortedWith(
             compareBy<RecordedReview> {
@@ -1309,6 +1311,7 @@ private fun PageReviewsPanel(
                     buildString {
                         append("REPASADO · ${reviews.size}")
                         if (failed > 0) append(" · $failed ${if (failed == 1) "fallo" else "fallos"}")
+                        if (unverified.isNotEmpty()) append(" · ${unverified.size} sin diccionario")
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = if (failed > 0) scheme.error else scheme.onSurface,
@@ -1336,7 +1339,7 @@ private fun PageReviewsPanel(
                                 else -> Triple("✓ ", scheme.outlineVariant, scheme.onSurface)
                             }
                             Text(
-                                text = prefix + item.label,
+                                text = prefix + item.label + if (item.label in unverified) " · no en dicc." else "",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = textColor,
                                 modifier = Modifier
@@ -1361,7 +1364,8 @@ private fun PageReviewsPanel(
                             else -> "bien"
                         }
                         Text(
-                            "${g.label} ($status)" + (g.meaning?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+                            "${g.label} ($status)" + (g.meaning?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "") +
+                                if (g.label in unverified) " · No aparece en el diccionario: puede estar mal escrita. Se corrige en Estudio › Gramática." else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.secondary,
                         )

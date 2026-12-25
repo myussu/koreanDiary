@@ -3,9 +3,11 @@ package com.jorge.koreandiary.desktop.anki
 import com.jorge.koreandiary.anki.AnkiCardInfo
 import com.jorge.koreandiary.anki.AnkiDecks
 import com.jorge.koreandiary.anki.AnkiImportWord
+import com.jorge.koreandiary.anki.AnkiNote
 import com.jorge.koreandiary.anki.AnkiSendResult
 import com.jorge.koreandiary.anki.AnkiSnapshot
 import com.jorge.koreandiary.anki.AnkiStage
+import com.jorge.koreandiary.anki.CardMeanings
 import com.jorge.koreandiary.anki.MaruCards
 import com.jorge.koreandiary.anki.NoteTypeSpec
 import com.jorge.koreandiary.anki.SentenceCard
@@ -32,6 +34,15 @@ class AnkiConnectClient(
     private val connectTimeoutMs: Int = 1_500,
     private val readTimeoutMs: Int = 8_000,
 ) {
+    /** El perfil abierto en Anki; null si este AnkiConnect es anterior a `getActiveProfile`. */
+    suspend fun activeProfile(): String? = withContext(Dispatchers.IO) {
+        try {
+            (invoke("getActiveProfile") as? String)?.takeIf { it.isNotBlank() }
+        } catch (e: IOException) {
+            if (e.message.orEmpty().contains("unsupported action", ignoreCase = true)) null else throw e
+        }
+    }
+
     /** Lee el estado (`Nueva` / `En repaso` / `Madura`) y el vocabulario de `Coreano` (propios + maduras de Evita). */
     suspend fun readOwnVocab(now: Long = System.currentTimeMillis()): Pair<AnkiSnapshot, List<AnkiImportWord>> =
         withContext(Dispatchers.IO) {
@@ -168,12 +179,64 @@ class AnkiConnectClient(
         found
     }
 
-    /** Manda una tarjeta `Maru Korean` al mazo [deck]; crea mazo o tipo de nota si faltan. */
+    /** Las tarjetas `Maru Korean` de [forms] en tus mazos de Coreano, con lo que dice cada una. */
+    suspend fun wordNotes(forms: Collection<String>): List<AnkiNote> = withContext(Dispatchers.IO) {
+        wordFieldsOf(forms).map { (id, fields) -> AnkiNote(id, MaruCards.plain(fields["Word"].orEmpty()).trim(), CardMeanings.meaningsOf(fields)) }
+    }
+
+    /**
+     * Suma el significado de [card] a la nota [noteId] (D-24), sobre lo que la nota dice en este momento. False si ya lo
+     * decía. Falla si la nota ya no está o es de otra palabra (otro perfil).
+     */
+    suspend fun addMeaning(card: WordCard, noteId: Long, sentenceAudio: String = ""): Boolean = withContext(Dispatchers.IO) {
+        val fields = wordFieldsOf(listOf(card.word))[noteId]?.takeIf { "Examples" in it } ?: throw IOException(CardMeanings.goneMessage(card))
+        val examples = CardMeanings.withMeaning(fields, card, sentenceAudio) ?: return@withContext false
+        updateFields(noteId, mapOf("Examples" to examples))
+        true
+    }
+
+    /** Las otras tarjetas de [word] pasan a mostrar su oración por delante; las que no tienen oración quedan igual. */
+    suspend fun tellApart(word: String) = withContext(Dispatchers.IO) {
+        for ((id, fields) in wordFieldsOf(listOf(word))) CardMeanings.withFront(fields)?.let { updateFields(id, mapOf("WordAudio" to it)) }
+    }
+
+    private fun updateFields(noteId: Long, changes: Map<String, String>) {
+        invoke("updateNoteFields", JSONObject().put("note", JSONObject().put("id", noteId).put("fields", JSONObject(changes))))
+    }
+
+    /** Las notas `Maru Korean` de [forms] bajo `Coreano`, con sus campos, por el id de la nota. */
+    private fun wordFieldsOf(forms: Collection<String>): Map<Long, Map<String, String>> {
+        val targets = forms.map(String::trim).filter { it.isNotEmpty() }.toSet()
+        val ids = LinkedHashSet<Long>()
+        for (chunk in targets.toList().chunked(25)) {
+            val clauses = chunk.joinToString(" OR ") { "Word:\"${escapeQuery(MaruCards.esc(it))}\"" }
+            val q = "note:\"${MaruCards.WORD_MODEL}\" deck:\"${AnkiDecks.ROOT}\" -deck:\"*::Sentences\" ($clauses)"
+            val found = invoke("findNotes", JSONObject().put("query", q)) as? JSONArray ?: continue
+            for (i in 0 until found.length()) ids += found.getLong(i)
+        }
+        val out = LinkedHashMap<Long, Map<String, String>>()
+        for (chunk in ids.toList().chunked(BATCH_SIZE)) {
+            val notes = invoke("notesInfo", JSONObject().put("notes", JSONArray(chunk))) as? JSONArray ?: continue
+            for (i in 0 until notes.length()) {
+                val n = notes.optJSONObject(i) ?: continue
+                val fields = n.optJSONObject("fields") ?: continue
+                val values = fields.keySet().associateWith { fields.optJSONObject(it)?.optString("value").orEmpty() }
+                if (MaruCards.plain(values["Word"].orEmpty()).trim() in targets) out[n.optLong("noteId")] = values
+            }
+        }
+        return out
+    }
+
+    /**
+     * Manda una tarjeta `Maru Korean` al mazo [deck]; crea mazo o tipo de nota si faltan. [apart]: aunque ya haya una de esa
+     * palabra, porque es otra que solo se escribe igual; lleva su oración por delante (D-24).
+     */
     suspend fun sendWord(
         card: WordCard,
         deck: String,
         wordAudio: String = "",
         sentenceAudio: String = "",
+        apart: Boolean = false,
     ): AnkiSendResult = withContext(Dispatchers.IO) {
         val targetDeck = deck.trim().ifEmpty { error("Indica un mazo de destino para Anki.") }
         val word = card.word.trim()
@@ -187,7 +250,7 @@ class AnkiConnectClient(
         val (availableFields, modelWarning) = ensureMaruWordModel(models)
 
         // Comprobar si ya existe en alguno de tus mazos propios de Coreano o como madura en Evita.
-        val existingDeck = findWordInOwnDecks(word)
+        val existingDeck = if (apart) null else findWordInOwnDecks(word)
         if (existingDeck != null) {
             return@withContext AnkiSendResult(
                 sent = false,
@@ -198,7 +261,7 @@ class AnkiConnectClient(
         }
 
         val fields = JSONObject().apply {
-            MaruCards.wordFields(card, wordAudio = wordAudio, sentenceAudio = sentenceAudio).forEach { (k, v) ->
+            MaruCards.wordFields(card, wordAudio = wordAudio, sentenceAudio = sentenceAudio).let { if (apart) CardMeanings.apart(it) else it }.forEach { (k, v) ->
                 if (availableFields.isEmpty() || k in availableFields) put(k, v)
             }
         }
@@ -210,7 +273,7 @@ class AnkiConnectClient(
             .put(
                 "options",
                 JSONObject()
-                    .put("allowDuplicate", false)
+                    .put("allowDuplicate", apart)
                     .put("duplicateScope", "deck")
                     .put("duplicateScopeOptions", JSONObject().put("deckName", targetDeck).put("checkChildren", false)),
             )

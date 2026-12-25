@@ -386,3 +386,94 @@ La implementación está en `Fsrs.kt`, `SuggestionEngine.kt`, `Repositories.kt`,
   - *Quitar el orden y mandar siempre los trazos como se escribieron:* una palabra reescrita en medio se leería al final del renglón.
   - *Leer siempre la imagen con IA:* gasta cuota y necesita red (D-10); el problema no era el reconocedor.
 - **Cómo cambiarlo en el futuro:** `InkOrdering` en `shared/src/commonMain/kotlin/com/jorge/koreandiary/ink/Ink.kt` y `orden_espacial` en `desktop/prueba-reconocedor/src/tinta.rs`; pruebas en `InkOrderingTest.kt` y en el mismo `tinta.rs`.
+
+---
+
+## D-22 · Qué significado lleva una tarjeta, de qué perfil de Anki es tu lista y qué audio se acepta
+- **Fecha:** 2026-12-24
+- **Contexto:** Una revisión de lo que KoreanDiary lee de Anki y le manda encontró 21 puntos, y Jorge pidió empezar por seis: (1) abrir Anki en otro perfil cambiaba la lista de Anki y la subía a Drive sin avisar; (2) «Traer» podía importar lo leído antes de ese cambio; (3) una palabra con varios significados llevaba siempre el primero (문장 «escritor», 눈 «ojo»); (4) un adjetivo de tu lista salía como verbo (크다 «crecer»); (5) en las tarjetas de oración, 수 de «할 수 있다» era «número» y, sin el analizador, 타고 era «arder» e 이 «diente»; (6) el audio de un solo texto no se revisaba y podía quedar en silencio.
+- **Decisión:**
+  - **Qué palabra es cuando varias se escriben igual (`WordSense`):** deciden, en este orden, el significado que ya se sabe (el que dio la IA para esa oración, o el de tu lista), el tipo y, en un verbo, el objeto de la oración («비행기를 타고» no puede ser «arder»). Si nada decide, la más común, como antes. El texto sigue saliendo del diccionario (D-06): lo de la IA solo elige entre sus significados. La palabra elegida decide también el inglés de reserva, la pronunciación y la línea de uso.
+  - **En las palabras de Estudio manda el tipo guardado.** Un significado que la app llenó con el de otra palabra (싸다 adjetivo con «envolver») no va a la tarjeta; lo que escribiste tú, sí. Lo guardado no se corrige (D-20).
+  - **La oración dice lo mismo que sus palabras:** las que ya se explicaron en la página o en el chat llevan ahí ese significado, sin cambiarles la categoría que leyó el analizador.
+  - **Sin el analizador**, una tabla corta (`SentenceBreakdown.USUAL`) lee bien las palabras más comunes que se confundían, y la pantalla de las tarjetas avisa que falta descargarlo. «Chat externo» lo carga si hay Anki; el diario sigue sin cargarlo (D-07).
+  - **Tu perfil de Anki (PC, amplía D-03):** la app recuerda de qué perfil salió la lista. Con otro perfil abierto tienen que estar 9 de cada 10 palabras (lo renombraste); con el mismo, la mitad (pudiste borrar un mazo). Si no, no guarda, no sube nada a Drive y lo dice; «Usar lo que hay en Anki» lo acepta. Tampoco manda tarjetas a otro perfil.
+  - **«Traer»** importa lo que hay en Anki en ese momento. Lo leído antes vale solo si Anki está cerrado.
+  - **Audio:** también el de un solo texto tiene que sonar y durar lo razonable; si no, va la voz del sistema o la tarjeta sin audio, y lo dice. Uno en silencio guardado antes se vuelve a grabar.
+- **Medido el 2026-12-24:** de las 350 palabras de Estudio cambian 13 tarjetas. En las oraciones del diccionario, sin el analizador, el significado coincide con el que da con él en 88 de cada 100 palabras (antes 84). En las frases del diccionario donde el objeto cambia el verbo, acierta 286 de 346 (antes, 1).
+- **Opciones descartadas:**
+  - *Elegir por parecido con las frases de ejemplo del diccionario:* acierta menos que la más común.
+  - *Elegir por nivel, o preferir siempre el adverbio:* un punto más de acierto a cambio de equivocar palabras que hoy salen bien.
+  - *Rechazar cualquier perfil con otro nombre:* un perfil renombrado dejaría de funcionar.
+  - *Guardar el perfil en `anki-status.json`:* es lo que viaja al celular (`anki/status`) y su formato no se toca; va en `anki-perfil.json`, solo en la PC.
+- **Cómo cambiarlo en el futuro:**
+  - Significado: `WordSense.kt`, `SentenceBreakdown.kt`, `WorkbookCards.kt`, `ConversationCards.kt`, `Repositories.kt` (`dictionaryMeaning`); pruebas en `WordSenseTest.kt`, `SentenceBreakdownTest.kt` y `AnkiCardsTest.kt`.
+  - Perfil y «Traer»: `DesktopAnkiBridge.kt` (`sameCollection`, `wrongProfile`), `AnkiStudyBridge.kt` (`toImport`), `StudyScreen.kt`, `StudyAnkiPanel.kt`; pruebas en `AnkiProfileTest.kt`.
+  - Audio: `CardAudio.kt` (`plausible`, `usable`), `DesktopAnkiAudio.kt`, `AnkiMiner.kt`; pruebas en `AnkiCardsTest.kt` y `AnkiConnectClientTest.kt`.
+
+---
+
+## D-23 · El significado sigue a la oración, y el que no está en el diccionario se marca
+- **Fecha:** 2026-12-24
+- **Contexto:** Jorge preguntó qué pasa con 지키다, que es «respetar» en 교통 규칙을 지켜요 y «proteger» en 나라를 지켜요. Con D-22 lo que decía la IA ya elegía entre los significados del diccionario, pero quedaban dos fallas: con una página entera la IA suele dar varios («té, carro» en 차가 식기 전에 드세요) y ganaba el que más palabras compartía; y si el diccionario no tenía el de esa oración (정 en 약을 두 정 먹었어요, «pastillas»), iba otro sin avisar.
+- **Decisión:**
+  - **Se le pide a la IA qué significa cada palabra en esa oración**, con sinónimos (`Prompts.MEANING_THERE`): en las pistas, la revisión directa, el chat externo y la palabra que agregas a mano. Manda lo primero que dijo; lo demás desempata.
+  - **El texto sigue saliendo del diccionario** (D-06). Solo si ninguno de sus significados es el que dijo la IA va el de la IA, en rojo, «según la IA», para revisarlo antes de enviarlo. Cambia D-22, que nunca escribía lo de la IA.
+  - **Eso vale solo en una tarjeta con su oración** (workbook y chat externo). En la lista de Estudio nunca entra lo de la IA si el diccionario tiene la palabra.
+  - **Una palabra con un solo significado** en el diccionario lleva siempre ese, sin aviso: lo que dijo la IA es un sinónimo.
+  - **«Editar» una palabra del workbook** cambia también el significado en español. Lo que escribes tú manda, también dentro de las tarjetas de oración.
+- **Medido el 2026-12-24** con 140 oraciones del diccionario de palabras con varios significados: bien o marcadas, 133 (antes, 79 de cada 100). Lo respondió Gemma 4 12B, no Gemini, que es la que usa la app, y sin fotos de páginas reales. De 140 palabras con un solo significado, en 128 la IA dijo lo mismo y en 12, un sinónimo.
+- **Opciones descartadas:**
+  - *Escribir siempre lo de la IA:* sus errores pasarían sin aviso y la misma palabra saldría distinta cada vez.
+  - *Escribir siempre el más parecido del diccionario:* es lo que hacía D-22, y escribía otro significado sin decirlo.
+  - *Decirle en el prompt lo que no debe hacer* («nunca «té, carro»»): lo repetía.
+- **Cómo cambiarlo en el futuro:** `WordSense.kt` (`there`), `Prompts.kt` (`MEANING_THERE`, `wordMeaning`), `WorkbookCards.kt`, `ConversationCards.kt`, `WorkbookAnki.kt`, `ExternalChatScreen.kt`, `Repositories.kt` (`dictionaryMeaning`); pruebas en `WordSenseTest.kt`, `AnkiCardsTest.kt`, `ExternalChatTest.kt` y `WorkbookPracticeTest.kt`.
+
+---
+
+## D-24 · Una palabra con varios significados, y dos que solo se escriben igual
+- **Fecha:** 2026-12-24
+- **Contexto:** Si 지키다 estaba en Anki como «respetar», en una página donde es «proteger» salía «ya en Anki» y ese significado se perdía. Y 배 «barriga» no dejaba mandar 배 «barco», que es otra palabra.
+- **Decisión:**
+  - **Dos botones** en la palabra que Anki ya tiene con otro significado, en el workbook y en el chat externo: «Agregar a mi tarjeta» y «Hacer otra tarjeta». Primero va el que corresponde. Nada se hace solo, como en D-03: las tarjetas que tienes no cambian si no los pulsas.
+  - **«Agregar a mi tarjeta»** suma el significado al final de `Examples`, con su oración y su audio. El resto de la tarjeta y sus repasos quedan igual.
+  - **«Hacer otra tarjeta»** es para dos palabras que solo se escriben igual. Todas las de esa palabra muestran entonces su oración por delante, porque las letras no dicen cuál es. Sin oración no se ofrece.
+  - **Qué es lo mismo:** dos significados que comparten una palabra en español o, si a uno le falta, en inglés. Si uno está solo en español y el otro solo en inglés no se sabe, y no se dice nada.
+  - **Que son dos palabras lo dice el diccionario.** Ante la duda, es la misma, salvo que tenga un solo significado: 배 «barco» no puede tener otro. Un sustantivo que también es adverbio (진짜) es una sola.
+  - **Sin agregar un campo al tipo de nota.** Obligaría a Anki a elegir qué lado de la sincronización se queda, y se podrían perder repasos del celular. La oración de delante va en `WordAudio`, antes del sonido.
+  - **Es el mismo HTML y la misma regla que en Maru** (`crates/maru-srs/src/anki_meanings.rs` y `mine-core.js`): se cambian juntos.
+  - **Límites:** solo tarjetas «Maru Korean» de tus mazos. Las de Evita, y las que el celular conoce solo por la foto de la PC, siguen «ya en Anki». Estudio no tiene los botones. Con otro perfil abierto no se lee ni se escribe (D-22).
+- **Comprobado el 2026-12-24** en un Anki de escritorio aparte y en el AnkiDroid del emulador: el resto de la tarjeta queda igual, Anki no pide subir todo a AnkiWeb, repetir el botón no duplica nada, y cada programa lee lo que escribió el otro.
+- **Opciones descartadas:**
+  - *Una tarjeta por significado:* 지키다 saldría varias veces con la misma cara y otra respuesta.
+  - *Un campo nuevo para la oración de delante:* por la sincronización.
+- **Cómo cambiarlo en el futuro:** `CardMeanings.kt`, `AnkiCaseActions.kt`, `AnkiStudyBridge.kt` (`casesOf`), `AnkiConnectClient.kt`, `DesktopAnkiBridge.kt`, `AnkiDroid.kt` (`update`), `AnkiMiner.kt`; pruebas en `CardMeaningsTest.kt` y `AnkiMeaningsTest.kt`.
+
+---
+
+## D-25 · «Mandar a Anki» usa la oración de tu libro
+- **Fecha:** 2026-12-24
+- **Contexto:** Una palabra que entró a Estudio desde el workbook iba a Anki con una oración del diario o sin ninguna, y sin inglés, aunque su página guardada tiene las tres cosas. La misma palabra salía mejor mandada desde la página.
+- **Decisión:**
+  - **En el celular**, una palabra con fuente `workbook` lleva la oración, la traducción y el inglés de la página más nueva donde significa lo que dice tu lista. El mensaje lo cuenta. No se pide nada a la IA.
+  - **Una oración nunca va con el significado de otra.** Si el de tu lista lo puso la app sin saber cuál era (el más común, `WordSense.filledByDefault`), va el de la página y el mensaje lo dice. Si lo corregiste en la página, va tu corrección. Si ninguna página coincide, la tarjeta es la de antes.
+  - **Un significado que dio solo la IA** (D-23) no sale desde Estudio, donde no se puede revisar.
+  - **En la PC no cambia nada:** las páginas del workbook están solo en el celular.
+- **Cómo cambiarlo en el futuro:** `BookCards.kt`, `WorkbookStore.kt` (`savedPage`, `mayHave`), `AndroidAnkiBridge.kt` (`bookCard`); pruebas en `BookCardsTest.kt` y `WorkbookStoreTest.kt`.
+
+---
+
+## D-26 · La gramática nueva que no está en el diccionario se marca, sin frenarla
+- **Fecha:** 2026-12-24
+- **Contexto:** Jorge preguntó si algo impide agregar por accidente una palabra que no existe. Las palabras nuevas ya pasan por el diccionario y, si no están, van a «Por revisar». La gramática no: la que trae la IA (página del libro, chat externo, revisión del diario) entraba a la lista sin avisar, aunque estuviera mal leída (-느라구 por -느라고).
+- **Decisión:**
+  - **Se marca, no se frena.** Una gramática que no está en el diccionario ni en el estándar dice «No en dicc.» en Estudio › Gramática (con el filtro «Sin diccionario»), en el chat externo, en «Gramática de la página» y en «Repasado». Entra igual que antes y nada cambia de casilla, tampoco la ★. Si se parece a una del diccionario, Estudio dice cuál.
+  - **Se comprueba por partes** (`GrammarPieces`). Los libros escriben la gramática de muchas maneras (A-다고 하다, V-ㄴ/는다고 하다; 아무리 A/V-아도/어도), y el diccionario no la tiene entera. Se separan las formas y las partes de cada una, y todas tienen que estar.
+  - **Un solo verificador (amplía D-06).** Es el mismo del cuadro «+ Agregar gramática», que deja de pedir «Guardar de todos modos» con formas de libro correctas.
+  - **Sin ruido (D-07):** ante una forma rara pero bien armada, no dice nada. Prefiere callar un error a marcar una correcta.
+- **Medido el 2026-12-24:** con el verificador de antes salían marcadas 54 de las 218 gramáticas de la lista de Jorge, todas correctas; ahora, ninguna. De 238 escritas como en los libros, 1 (antes, 91). De 30 con un error típico, marca 29 y en 23 dice cuál era. De 1033 con una letra cambiada al azar, marca 844: las otras 189 pasan sin aviso.
+- **Opciones descartadas:**
+  - *Mandarla a «Por revisar», como las palabras:* una gramática rara pero correcta de tu libro no entraría sola a la lista.
+  - *Desmarcar su casilla:* la ★ sale marcada porque es la que estás estudiando.
+  - *Comparar parte por parte con las parecidas:* daba falsas alarmas (의해서 y 위해서 existen las dos).
+- **Cómo cambiarlo en el futuro:** `GrammarPieces.kt`, `LexicalIntegrity.kt` (`isKnownGrammar`, `checkGrammar`), `Repositories.kt` (`unverifiedGrammar`, `previewExternalChat`), `CorrectionIntegrity.kt` (`UnverifiedBadge`), `StudyScreen.kt`, `ExternalChatScreen.kt`, `PageScreen.kt`, `WorkbookScreens.kt`; pruebas en `GrammarPiecesTest.kt` y `DesktopAuditFixesTest.kt`.

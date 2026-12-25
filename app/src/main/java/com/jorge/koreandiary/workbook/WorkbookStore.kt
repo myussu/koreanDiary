@@ -7,7 +7,10 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import com.jorge.koreandiary.ai.ReviewStatus
+import com.jorge.koreandiary.ai.WorkbookHints
 import com.jorge.koreandiary.ai.WorkbookParser
+import com.jorge.koreandiary.anki.CardMeaning
+import com.jorge.koreandiary.anki.SavedPage
 import com.jorge.koreandiary.anki.SentenceEdit
 import com.jorge.koreandiary.anki.WordEdit
 import kotlinx.coroutines.Dispatchers
@@ -62,7 +65,7 @@ data class WorkbookSession(
     val ankiManual: List<ManualWord> = emptyList(),
     /** Oraciones editadas a mano antes de mandarlas a Anki (clave original → texto y traducción). */
     val ankiSentenceEdits: Map<String, SentenceEdit> = emptyMap(),
-    /** Tarjetas de palabra editadas a mano antes de mandarlas a Anki (`w:<forma>` → inglés/oración/traducción). */
+    /** Tarjetas de palabra editadas a mano antes de mandarlas a Anki (`w:<forma>` → inglés/español/oración/traducción). */
     val ankiWordEdits: Map<String, WordEdit> = emptyMap(),
 ) {
     /** Primera foto de cada paso (compatibilidad con llamadas/sesiones de una sola foto). */
@@ -76,10 +79,26 @@ data class WorkbookSession(
     val isEmptyDraft: Boolean
         get() = title.isBlank() && pagePhotos.isEmpty() && reviewPhotos.isEmpty() &&
             hintsRaw == null && reviewRaw == null && ankiSent.isEmpty() && ankiManual.isEmpty()
+
+    /** ¿Puede estar [form] en esta página? Para no leer entera cada respuesta de la IA. Con letras escritas como «\uAC00», no se sabe. */
+    fun mayHave(form: String): Boolean =
+        ankiManual.any { it.form == form } || listOfNotNull(hintsRaw, reviewRaw).any { form in it || "\\u" in it }
+
+    /** La página, leída otra vez de lo que respondió la IA, para la tarjeta de una palabra de Estudio. Null si no se puede leer. */
+    fun savedPage(): SavedPage? {
+        val direct = reviewRaw?.takeIf { directReview }?.let { runCatching { WorkbookParser.parseDirectReview(it) }.getOrNull() }
+        val hints = direct?.hints ?: hintsRaw?.let { runCatching { WorkbookParser.parseHints(it) }.getOrNull() }
+        val review = direct?.review ?: reviewRaw?.takeUnless { directReview }?.let { runCatching { WorkbookParser.parseReview(it) }.getOrNull() }
+        if (hints == null && review == null) return null
+        return SavedPage(
+            hints ?: WorkbookHints(emptyList(), emptyList()), review, ankiSentenceEdits, ankiWordEdits,
+            ankiManual.associate { it.form to CardMeaning(it.english, it.spanish) },
+        )
+    }
 }
 
-/** Una palabra agregada a mano: su forma y el significado en inglés que dio la IA (vacío si no hubo). */
-data class ManualWord(val form: String, val english: String = "")
+/** Una palabra agregada a mano: su forma y lo que dio la IA, el inglés y qué significa en su oración en español (vacío si no hubo). */
+data class ManualWord(val form: String, val english: String = "", val spanish: String = "")
 
 /**
  * Sesiones en archivos dentro del almacenamiento privado (filesDir/workbook/<id>/session.json), no
@@ -347,7 +366,7 @@ class WorkbookStore(private val context: Context) {
                 drillTotal = o.optInt("drillTotal", 0),
                 ankiManual = o.optJSONArray("ankiManual")?.let { a ->
                     (0 until a.length()).mapNotNull { i ->
-                        a.optJSONObject(i)?.let { m -> m.optString("f").trim().takeIf { it.isNotEmpty() }?.let { ManualWord(it, m.optString("en").trim()) } }
+                        a.optJSONObject(i)?.let { m -> m.optString("f").trim().takeIf { it.isNotEmpty() }?.let { ManualWord(it, m.optString("en").trim(), m.optString("es").trim()) } }
                     }
                 }.orEmpty(),
                 ankiSentenceEdits = readSentenceEdits(o),
@@ -386,7 +405,7 @@ class WorkbookStore(private val context: Context) {
             .put("ankiSent", org.json.JSONArray(s.ankiSent.sorted()))
             .put("drillPassed", s.drillPassed)
             .put("drillTotal", s.drillTotal)
-            .put("ankiManual", org.json.JSONArray(s.ankiManual.map { org.json.JSONObject().put("f", it.form).put("en", it.english) }))
+            .put("ankiManual", org.json.JSONArray(s.ankiManual.map { org.json.JSONObject().put("f", it.form).put("en", it.english).put("es", it.spanish) }))
             .put("ankiSentenceEdits", writeSentenceEdits(s.ankiSentenceEdits))
             .put("ankiWordEdits", writeWordEdits(s.ankiWordEdits))
         val folder = dir(s.id).apply { mkdirs() }
@@ -456,7 +475,8 @@ class WorkbookStore(private val context: Context) {
                 val en = if (item.isNull("en")) "" else item.optString("en").trim()
                 val sentence = if (item.isNull("s")) "" else item.optString("s").trim()
                 val translation = if (item.isNull("tr")) "" else item.optString("tr").trim()
-                if (key.isNotEmpty()) out[key] = WordEdit(en, sentence, translation)
+                val es = if (item.isNull("es")) null else item.optString("es").trim().takeIf { it.isNotEmpty() }
+                if (key.isNotEmpty()) out[key] = WordEdit(en, sentence, translation, es)
             }
             return out
         }
@@ -465,7 +485,7 @@ class WorkbookStore(private val context: Context) {
         internal fun writeWordEdits(edits: Map<String, WordEdit>): org.json.JSONArray =
             org.json.JSONArray().apply {
                 edits.entries.sortedBy { it.key }.forEach { (key, edit) ->
-                    put(JSONObject().put("k", key).put("en", edit.english).put("s", edit.sentence).put("tr", edit.translation))
+                    put(JSONObject().put("k", key).put("en", edit.english).put("s", edit.sentence).put("tr", edit.translation).apply { edit.spanish?.let { put("es", it) } })
                 }
             }
 

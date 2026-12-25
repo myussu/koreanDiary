@@ -21,6 +21,9 @@ class AnkiDroid(private val context: Context) {
     /** Un tipo de nota: su id y sus campos, en el orden de la nota. */
     data class NoteType(val id: Long, val name: String, val fields: List<String>)
 
+    /** Una nota: su id y lo que dice cada campo. */
+    data class Note(val id: Long, val fields: Map<String, String>)
+
     /** AnkiDroid está instalado y su proveedor responde. */
     fun installed(): Boolean = context.packageManager.resolveContentProvider(AUTHORITY, 0) != null
 
@@ -144,14 +147,31 @@ class AnkiDroid(private val context: Context) {
      * por la suma del primer campo, como `findDuplicateNotes` de la API, y se confirma el texto.
      */
     fun existing(type: NoteType, keys: Collection<String>): Set<String> {
-        if (keys.isEmpty()) return emptySet()
-        val sums = keys.map { MaruCards.checksum(it) }.distinct().joinToString(",")
-        val found = mutableSetOf<String>()
-        context.contentResolver.query(NOTES_V2, arrayOf(ID, FLDS), "mid=${type.id} and csum in ($sums)", null, null)?.use { c ->
-            val f = c.getColumnIndexOrThrow(FLDS)
-            while (c.moveToNext()) found += MaruCards.plain(c.getString(f).substringBefore(SEPARATOR)).trim()
-        }
+        val found = notes(type, keys).map { MaruCards.plain(it.fields[type.fields.first()].orEmpty()).trim() }.toSet()
         return keys.filter { MaruCards.plain(it).trim() in found }.toSet()
+    }
+
+    /** Las notas de [type] cuyo primer campo es alguno de [keys], con lo que dicen en este momento. */
+    fun notes(type: NoteType, keys: Collection<String>): List<Note> {
+        if (keys.isEmpty()) return emptyList()
+        val wanted = keys.map { MaruCards.plain(it).trim() }.toSet()
+        val sums = keys.map { MaruCards.checksum(it) }.distinct().joinToString(",")
+        val found = mutableListOf<Note>()
+        context.contentResolver.query(NOTES_V2, arrayOf(ID, FLDS), "mid=${type.id} and csum in ($sums)", null, null)?.use { c ->
+            val id = c.getColumnIndexOrThrow(ID)
+            val f = c.getColumnIndexOrThrow(FLDS)
+            while (c.moveToNext()) {
+                val values = c.getString(f).split(SEPARATOR)
+                if (MaruCards.plain(values.first()).trim() in wanted) found += Note(c.getLong(id), type.fields.zip(values).toMap())
+            }
+        }
+        return found
+    }
+
+    /** Cambia los campos [changes] de [note], recién leída con [notes]; AnkiDroid pide todos, así que los demás van como están. */
+    fun update(type: NoteType, note: Note, changes: Map<String, String>): Boolean {
+        val values = ContentValues().apply { put(FLDS, MaruCards.inOrder(type.fields, note.fields + changes).joinToString(SEPARATOR)) }
+        return context.contentResolver.update(Uri.withAppendedPath(NOTES, note.id.toString()), values, null, null) > 0
     }
 
     /**

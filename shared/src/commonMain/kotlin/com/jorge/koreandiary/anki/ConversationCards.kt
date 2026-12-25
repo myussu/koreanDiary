@@ -6,7 +6,6 @@ import com.jorge.koreandiary.data.standard.StandardCatalog
 import com.jorge.koreandiary.dictionary.KoreanDictionary
 import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.SentenceAnalyzer
-import com.jorge.koreandiary.dictionary.SentenceBreakdown
 import com.jorge.koreandiary.dictionary.VerbUsage
 import com.jorge.koreandiary.dictionary.WordPrefix
 
@@ -26,12 +25,14 @@ enum class ConversationWordOrigin(
     PRACTICED("Practicada", defaultSelected = false, secondary = true),
 }
 
-/** Una palabra de una conversación externa propuesta para `Maru Korean` v3. */
+/** Una palabra de una conversación externa propuesta para `Maru Korean` v3. [meaningByAi] y [hint]: como en [WordProposal]. */
 data class ConversationWordProposal(
     val card: WordCard,
     val origin: ConversationWordOrigin,
     val preselected: Boolean,
     val verified: Boolean = true,
+    val meaningByAi: Boolean = false,
+    val hint: MeaningHint = MeaningHint(),
 )
 
 /** Una oración de una conversación externa propuesta para `Maru Korean Sentence` v2. */
@@ -87,7 +88,10 @@ object ConversationCards {
             val card = SentenceCard(
                 sentence = finalText,
                 translation = finalTranslation,
-                words = dictionary?.let { WorkbookCards.wordsOf(it, finalText, analyzer) }.orEmpty(),
+                // El chat ya dijo qué significan ahí sus palabras clave: en la oración, lo mismo que en su tarjeta.
+                words = dictionary?.let { d ->
+                    WorkbookCards.wordsOf(d, finalText, analyzer, item.words.associate { it.form.trim() to it.meaningEs })
+                }.orEmpty(),
                 grammar = grammarNotes,
                 source = source,
                 tags = tags,
@@ -136,6 +140,8 @@ object ConversationCards {
             val meaningEs: String,
             val origin: ConversationWordOrigin,
             val preferredSentence: Pair<String, String>? = null,
+            /** Qué significa en [preferredSentence], en inglés y en español. */
+            val there: Pair<String, String>? = null,
         )
 
         val candidates = linkedMapOf<String, Candidate>()
@@ -152,7 +158,9 @@ object ConversationCards {
             if (form.isEmpty() || kind == "gramatica") return
             val existing = candidates[form]
             if (existing == null) {
-                candidates[form] = Candidate(form, kind, english.trim(), meaningEs.trim(), origin, preferredSentence)
+                candidates[form] = Candidate(
+                    form, kind, english.trim(), meaningEs.trim(), origin, preferredSentence, preferredSentence?.let { english.trim() to meaningEs.trim() },
+                )
             } else {
                 // Conservar el origen más relevante (sin promover FAILED/HELPED desde oraciones) y completar metadatos.
                 val bestOrigin = if (preserveExistingOrigin) existing.origin
@@ -163,6 +171,7 @@ object ConversationCards {
                     meaningEs = existing.meaningEs.ifEmpty { meaningEs.trim() },
                     origin = bestOrigin,
                     preferredSentence = existing.preferredSentence ?: preferredSentence,
+                    there = if (existing.preferredSentence != null) existing.there else preferredSentence?.let { english.trim() to meaningEs.trim() },
                 )
             }
         }
@@ -214,9 +223,7 @@ object ConversationCards {
         return candidates.values
             .sortedBy { it.origin.ordinal }
             .map { c ->
-                val entry = dictionary?.entries(c.form)?.firstOrNull { !it.grammar }
-                val pos = WorkbookCards.englishPos(entry?.pos) ?: WorkbookCards.englishKind(c.kind)
-                val verb = entry?.isVerb == true || c.kind == "verbo" || c.kind == "adjetivo"
+                val verb = WorkbookCards.isVerb(c.form, c.kind, dictionary)
                 // Nunca adjuntar una oración que no mencione realmente la palabra (D-14).
                 val sentencePool = buildList {
                     c.preferredSentence?.let { add(it) }
@@ -225,15 +232,24 @@ object ConversationCards {
                 val (sentence, translation) = sentencePool.firstOrNull { (text, _) ->
                     WorkbookCards.mentions(text, c.form, verb, dictionary, analyzer)
                 } ?: ("" to "")
-                val glossEs = dictionary?.let { runCatching { SentenceBreakdown.gloss(it, c.form) }.getOrNull() }
-                    ?: c.meaningEs
-                val meaningEn = c.english.ifEmpty {
-                    dictionary?.let { runCatching { it.englishGloss(c.form) }.getOrNull() }.orEmpty()
+                val at = if (sentence.isEmpty()) null else WorkbookCards.startOf(sentence, c.form, verb, dictionary, analyzer)
+                // Con la oración de la que el chat dijo qué significa ahí, ese significado y no el de la lista (D-23).
+                val there = c.there.takeIf { c.preferredSentence?.first == sentence }
+                val saidEs = there?.second.orEmpty().ifEmpty { c.meaningEs }
+                // Lo que dijo el chat elige entre las que se escriben igual (눈 «nieve», no «ojo»; D-22).
+                val choice = WorkbookCards.senseOf(dictionary, c.form, c.kind, saidEs, sentence, at, inSentence = true)
+                val entry = choice?.entry
+                val pos = WorkbookCards.englishPos(entry?.pos) ?: WorkbookCards.englishKind(c.kind)
+                val glossEs = choice?.gloss ?: saidEs
+                val meaningEn = there?.first.orEmpty().ifEmpty { c.english }.ifEmpty {
+                    entry?.let { e -> runCatching { dictionary?.englishGloss(c.form, e.homonym) }.getOrNull() }.orEmpty()
                 }
                 val verbUsage = if (pos == "verb" || entry?.pos == "동사") {
                     dictionary?.let {
                         runCatching {
-                            VerbUsage.analyze(it, c.form, sentence = sentence, meaningEn = meaningEn, meaningEs = glossEs)
+                            VerbUsage.analyze(
+                                it, c.form, sentence = sentence, meaningEn = meaningEn, meaningEs = glossEs, preferredHomonym = choice?.homonym,
+                            )
                         }.getOrNull()
                     }
                 } else null
@@ -244,7 +260,7 @@ object ConversationCards {
                     surface = if (sentence.isEmpty()) c.form else WorkbookCards.surfaceIn(sentence, c.form, verb, dictionary, analyzer),
                     meaningEn = meaningEn,
                     meaningEs = glossEs,
-                    pronunciation = entry?.let { e -> runCatching { dictionary.detail(e)?.pronunciation }.getOrNull() }.orEmpty(),
+                    pronunciation = entry?.let { e -> runCatching { dictionary?.detail(e)?.pronunciation }.getOrNull() }.orEmpty(),
                     pos = pos.orEmpty(),
                     usage = cardUsage,
                     level = catalog?.let { runCatching { it.word(c.form) }.getOrNull() }?.let { "${it.level}급" }
@@ -260,6 +276,8 @@ object ConversationCards {
                     origin = c.origin,
                     preselected = c.origin.defaultSelected && verified,
                     verified = verified,
+                    meaningByAi = glossEs.isNotEmpty() && (choice?.gloss == null || choice.byAi),
+                    hint = WorkbookCards.hintOf(choice, saidEs),
                 )
             }
     }

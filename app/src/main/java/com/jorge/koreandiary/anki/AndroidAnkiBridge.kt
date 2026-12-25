@@ -1,6 +1,7 @@
 package com.jorge.koreandiary.anki
 
 import com.jorge.koreandiary.AppContainer
+import com.jorge.koreandiary.data.ItemSource
 import com.jorge.koreandiary.data.db.Word
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +52,7 @@ class AndroidAnkiBridge(private val c: AppContainer) : AnkiStudyBridge {
         return words.filter { it.word.trim() in known }.map(WorkbookCards::key).toSet()
     }
 
-    override suspend fun refresh(existingForms: Set<String>): AnkiRefreshResult = withContext(Dispatchers.IO) {
+    override suspend fun refresh(existingForms: Set<String>, acceptOther: Boolean): AnkiRefreshResult = withContext(Dispatchers.IO) {
         if (!droid.installed()) {
             return@withContext AnkiRefreshResult(
                 available = false,
@@ -94,7 +95,9 @@ class AndroidAnkiBridge(private val c: AppContainer) : AnkiStudyBridge {
         if (!droid.installed()) return AnkiSendResult(sent = false, message = "Instala AnkiDroid en este celular para mandar tarjetas.")
         if (!droid.permitted()) return AnkiSendResult(sent = false, message = "Concede el permiso de AnkiDroid antes de mandar tarjetas.")
         return try {
-            val card = withContext(Dispatchers.Default) {
+            val month = YearMonth.now().toString()
+            val book = if (word.source == ItemSource.WORKBOOK) bookCard(word, month) else null
+            val card = book ?: withContext(Dispatchers.Default) {
                 WorkbookCards.studyWordCard(
                     form = word.baseForm,
                     kind = word.type,
@@ -104,7 +107,7 @@ class AndroidAnkiBridge(private val c: AppContainer) : AnkiStudyBridge {
                     dictionary = c.dictionary,
                     catalog = c.catalog,
                     analyzer = c.kiwi.loadedOrNull(),
-                    month = YearMonth.now().toString(),
+                    month = month,
                 )
             }
             val outcome = miner.send(
@@ -127,7 +130,7 @@ class AndroidAnkiBridge(private val c: AppContainer) : AnkiStudyBridge {
                         sent = outcome.words > 0,
                         alreadyExists = outcome.words == 0 && outcome.already > 0,
                         deck = shortDeck,
-                        message = outcome.message,
+                        message = if (book != null && outcome.words > 0) "${outcome.message} ${BookCards.note(book, word.meaning)}" else outcome.message,
                     )
                 }
             }
@@ -135,6 +138,28 @@ class AndroidAnkiBridge(private val c: AppContainer) : AnkiStudyBridge {
             throw e
         } catch (e: Exception) {
             AnkiSendResult(sent = false, message = e.message ?: "No se pudo mandar la tarjeta a AnkiDroid.")
+        }
+    }
+
+    /** La tarjeta de una palabra que vino de tu libro, con la oración de la página (D-25); null si ninguna página la tiene así. */
+    private suspend fun bookCard(word: Word, month: String): WordCard? {
+        if (c.workbook.sessions.value.isEmpty()) c.workbook.refresh()
+        val form = word.baseForm.trim()
+        return withContext(Dispatchers.Default) {
+            runCatching {
+                BookCards.card(
+                    form = form,
+                    kind = word.type,
+                    meaning = word.meaning,
+                    level = word.level,
+                    pages = c.workbook.sessions.value.asSequence().filter { it.mayHave(form) }.mapNotNull { it.savedPage() },
+                    bookLevel = c.settings.state.value.level,
+                    dictionary = c.dictionary,
+                    catalog = c.catalog,
+                    analyzer = c.kiwi.loadedOrNull(),
+                    month = month,
+                )
+            }.getOrNull()
         }
     }
 
@@ -188,5 +213,21 @@ class AndroidAnkiBridge(private val c: AppContainer) : AnkiStudyBridge {
                 message = e.message ?: "No se pudieron mandar las tarjetas a AnkiDroid.",
             )
         }
+    }
+
+    override suspend fun wordNotes(forms: Collection<String>): List<AnkiNote> = miner.wordNotes(forms)
+
+    override suspend fun addMeaning(card: WordCard, note: AnkiNote, progress: (String) -> Unit): AnkiSendResult =
+        attempt { miner.addMeaning(card, note.id, progress) }
+
+    override suspend fun sendApart(card: WordCard, deck: String, progress: (String) -> Unit): AnkiSendResult =
+        attempt { miner.sendApart(card, deck, progress) }
+
+    private suspend fun attempt(write: suspend () -> AnkiSendResult): AnkiSendResult = try {
+        write()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        AnkiSendResult(sent = false, message = e.message ?: "No se pudo cambiar la tarjeta en AnkiDroid.")
     }
 }

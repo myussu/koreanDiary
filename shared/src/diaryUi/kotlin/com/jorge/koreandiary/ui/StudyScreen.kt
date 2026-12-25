@@ -152,6 +152,7 @@ fun StudyScreen(
     var wordDiaryFilter by rememberSaveable { mutableStateOf(DiaryFilter.ALL) }
     var wordTypeFilter by rememberSaveable { mutableStateOf("") }
     var onlyUnverified by rememberSaveable { mutableStateOf(false) }
+    var onlyUnverifiedGrammar by rememberSaveable { mutableStateOf(false) }
     var wordSort by rememberSaveable { mutableStateOf(WordSort.ALPHA) }
 
     // Filtros y orden de Gramática
@@ -169,6 +170,8 @@ fun StudyScreen(
     // Estado de lectura/importación manual con Anki
     var ankiBusy by remember { mutableStateOf(false) }
     var ankiNote by remember { mutableStateOf<String?>(null) }
+    /** Lo abierto en Anki no parece tu colección: el panel ofrece usarlo igual. */
+    var ankiOther by remember { mutableStateOf(false) }
     var rawNewFromAnki by remember { mutableStateOf<List<AnkiImportWord>>(emptyList()) }
     val pendingAnkiImport = remember(rawNewFromAnki, wordForms) {
         rawNewFromAnki.filter { it.baseForm !in wordForms }
@@ -178,13 +181,14 @@ fun StudyScreen(
     val now = remember { System.currentTimeMillis() }
     val voice = rememberKoreanVoice()
 
-    fun runAnkiRefresh(silent: Boolean) {
+    fun runAnkiRefresh(silent: Boolean, acceptOther: Boolean = false) {
         if (ankiBusy) return
         ankiBusy = true
         if (!silent) ankiNote = null
         scope.launch {
             try {
-                val res = container.anki.refresh(wordForms)
+                val res = container.anki.refresh(wordForms, acceptOther)
+                ankiOther = res.otherCollection
                 if (res.available) {
                     rawNewFromAnki = res.newWords
                     if (!silent) {
@@ -195,7 +199,7 @@ fun StudyScreen(
                             else -> "Estado de Anki actualizado ($total palabras en Coreano: mazos propios y maduras de Evita)."
                         }
                     }
-                } else if (!silent) {
+                } else if (!silent || res.otherCollection) {
                     ankiNote = res.note
                 }
             } finally {
@@ -217,6 +221,9 @@ fun StudyScreen(
     }
     val unverifiedWordIds by produceState(emptySet<Long>(), words) {
         value = container.study.unverifiedWordIds(words)
+    }
+    val unverifiedGrammar by produceState(emptySet<String>(), grammar) {
+        value = container.study.unverifiedGrammar(grammar.map { it.pattern })
     }
     val vocabTest = remember(settings.vocabTest) { VocabTest.decode(settings.vocabTest) }
     var testing by rememberSaveable { mutableStateOf(false) }
@@ -257,7 +264,7 @@ fun StudyScreen(
     val grammarLevels = remember(grammar) {
         grammar.map { it.level.trim() }.filter { it.isNotEmpty() }.distinct().sortedWith(compareBy(::levelSortKey).thenBy { it })
     }
-    val shownGrammar = remember(grammar, q, grammarLevelFilter, grammarDiaryFilter, grammarSort, stateMap, now) {
+    val shownGrammar = remember(grammar, q, grammarLevelFilter, grammarDiaryFilter, onlyUnverifiedGrammar, unverifiedGrammar, grammarSort, stateMap, now) {
         grammar.filter { g ->
             val matchesQ = q.isEmpty() ||
                 g.pattern.lowercase().contains(q) ||
@@ -265,7 +272,8 @@ fun StudyScreen(
                 g.meaning?.lowercase()?.contains(q) == true
             val matchesLevel = grammarLevelFilter.isEmpty() || g.level.trim() == grammarLevelFilter
             val matchesDiary = matchesDiaryFilter(stateMap[ItemType.GRAMMAR to g.id], grammarDiaryFilter)
-            matchesQ && matchesLevel && matchesDiary
+            val matchesVerified = !onlyUnverifiedGrammar || g.pattern in unverifiedGrammar
+            matchesQ && matchesLevel && matchesDiary && matchesVerified
         }.let { list ->
             when (grammarSort) {
                 GrammarSort.GROUPED -> list.sortedWith(
@@ -301,7 +309,13 @@ fun StudyScreen(
             try {
                 // Primero refresca etapas y lista real, luego importa lo nuevo en Room.
                 val res = container.anki.refresh(wordForms)
-                val toImport = if (res.available && res.newWords.isNotEmpty()) res.newWords else batch
+                ankiOther = res.otherCollection
+                val toImport = res.toImport(before = batch)
+                if (toImport.isEmpty()) {
+                    if (res.available) rawNewFromAnki = emptyList()
+                    ankiNote = res.note ?: "Esas palabras ya no están en Anki: no traje nada."
+                    return@launch
+                }
                 val added = container.appScope.async { container.study.importFromAnki(toImport) }.await()
                 rawNewFromAnki = emptyList()
                 ankiNote = if (added == 0) "Esas palabras ya estaban en tu lista de Estudio."
@@ -362,12 +376,14 @@ fun StudyScreen(
                     ankiNeedsPermission = container.anki.needsPermission(),
                     ankiBusy = ankiBusy,
                     ankiNote = ankiNote,
+                    ankiOther = ankiOther,
                     report = report,
                     vocabTest = vocabTest,
                     levelSetting = settings.level,
                     standardLevel = settings.standardLevel,
                     onRequestAnkiPermission = requestAnkiPermission,
                     onRefreshAnki = { runAnkiRefresh(silent = false) },
+                    onAcceptOtherAnki = { runAnkiRefresh(silent = false, acceptOther = true) },
                     onImportAnki = ::importNewFromAnki,
                     onSaveDeck = ::saveTargetDeck,
                     onOpenWordFilter = { filter ->
@@ -390,6 +406,7 @@ fun StudyScreen(
                         } else {
                             grammarLevelFilter = ""
                             grammarDiaryFilter = DiaryFilter.ALL
+                            onlyUnverifiedGrammar = false
                             tab = StudyTab.GRAMMAR
                         }
                         openCode = ref.code
@@ -448,6 +465,9 @@ fun StudyScreen(
                     onLevelFilter = { grammarLevelFilter = it },
                     diaryFilter = grammarDiaryFilter,
                     onDiaryFilter = { grammarDiaryFilter = it },
+                    onlyUnverified = onlyUnverifiedGrammar,
+                    onOnlyUnverified = { onlyUnverifiedGrammar = it },
+                    unverified = unverifiedGrammar,
                     sort = grammarSort,
                     onSort = { grammarSort = it },
                     stateMap = stateMap,
@@ -460,6 +480,7 @@ fun StudyScreen(
                         query = ""
                         grammarLevelFilter = ""
                         grammarDiaryFilter = DiaryFilter.ALL
+                        onlyUnverifiedGrammar = false
                     },
                 )
 
@@ -542,12 +563,14 @@ private fun SummaryTab(
     ankiNeedsPermission: Boolean,
     ankiBusy: Boolean,
     ankiNote: String?,
+    ankiOther: Boolean,
     report: LevelReport?,
     vocabTest: VocabTest?,
     levelSetting: String,
     standardLevel: Int,
     onRequestAnkiPermission: () -> Unit,
     onRefreshAnki: () -> Unit,
+    onAcceptOtherAnki: () -> Unit,
     onImportAnki: () -> Unit,
     onSaveDeck: (String) -> Unit,
     onOpenWordFilter: (WordAnkiFilter) -> Unit,
@@ -575,8 +598,10 @@ private fun SummaryTab(
                         needsPermission = ankiNeedsPermission,
                         busy = ankiBusy,
                         note = ankiNote,
+                        otherCollection = ankiOther,
                         onRequestPermission = onRequestAnkiPermission,
                         onRefresh = onRefreshAnki,
+                        onAcceptOther = onAcceptOtherAnki,
                         onImportNew = onImportAnki,
                         onSaveDeck = onSaveDeck,
                         onOpenFilter = onOpenWordFilter,
@@ -604,8 +629,10 @@ private fun SummaryTab(
                 needsPermission = ankiNeedsPermission,
                 busy = ankiBusy,
                 note = ankiNote,
+                otherCollection = ankiOther,
                 onRequestPermission = onRequestAnkiPermission,
                 onRefresh = onRefreshAnki,
+                onAcceptOther = onAcceptOtherAnki,
                 onImportNew = onImportAnki,
                 onSaveDeck = onSaveDeck,
                 onOpenFilter = onOpenWordFilter,
@@ -822,6 +849,9 @@ private fun ColumnScope.GrammarTab(
     onLevelFilter: (String) -> Unit,
     diaryFilter: DiaryFilter,
     onDiaryFilter: (DiaryFilter) -> Unit,
+    onlyUnverified: Boolean,
+    onOnlyUnverified: (Boolean) -> Unit,
+    unverified: Set<String>,
     sort: GrammarSort,
     onSort: (GrammarSort) -> Unit,
     stateMap: Map<Pair<String, Long>, MemoryState>,
@@ -832,7 +862,7 @@ private fun ColumnScope.GrammarTab(
     onEdit: (GrammarPoint) -> Unit,
     onClearFilters: () -> Unit,
 ) {
-    val filtered = query.isNotBlank() || levelFilter.isNotEmpty() || diaryFilter != DiaryFilter.ALL
+    val filtered = query.isNotBlank() || levelFilter.isNotEmpty() || diaryFilter != DiaryFilter.ALL || onlyUnverified
     val selectedGrammar = remember(open, shownGrammar) {
         if (open?.type == ItemType.GRAMMAR) shownGrammar.firstOrNull { it.id == open.id } else null
     }
@@ -846,6 +876,10 @@ private fun ColumnScope.GrammarTab(
     )
 
     ScrollRow(Modifier.padding(bottom = 4.dp)) {
+        // Como en Vocabulario: solo si hay alguna.
+        if (unverified.isNotEmpty() || onlyUnverified) {
+            AppToggle("Sin diccionario (${unverified.size})", onlyUnverified) { onOnlyUnverified(!onlyUnverified) }
+        }
         levels.forEach { lv ->
             AppToggle(lv, levelFilter == lv) { onLevelFilter(if (levelFilter == lv) "" else lv) }
         }
@@ -898,12 +932,12 @@ private fun ColumnScope.GrammarTab(
                         )
                     }
                     items(itemsInGroup, key = { "g${it.id}" }) { g ->
-                        GrammarListItem(g, stateMap, now, open, wide, onSelect, container, voice, onEdit)
+                        GrammarListItem(g, g.pattern !in unverified, stateMap, now, open, wide, onSelect, container, voice, onEdit)
                     }
                 }
             } else {
                 items(shownGrammar, key = { "g${it.id}" }) { g ->
-                    GrammarListItem(g, stateMap, now, open, wide, onSelect, container, voice, onEdit)
+                    GrammarListItem(g, g.pattern !in unverified, stateMap, now, open, wide, onSelect, container, voice, onEdit)
                 }
             }
         }
@@ -921,6 +955,7 @@ private fun ColumnScope.GrammarTab(
                         GrammarDetailPane(
                             container = container,
                             point = selectedGrammar,
+                            verified = selectedGrammar.pattern !in unverified,
                             memory = stateMap[ItemType.GRAMMAR to selectedGrammar.id],
                             now = now,
                             voice = voice,
@@ -940,6 +975,7 @@ private fun ColumnScope.GrammarTab(
 @Composable
 private fun GrammarListItem(
     g: GrammarPoint,
+    verified: Boolean,
     stateMap: Map<Pair<String, Long>, MemoryState>,
     now: Long,
     open: ItemRef?,
@@ -959,11 +995,13 @@ private fun GrammarListItem(
         now = now,
         selected = wide && isOpen,
         expanded = !wide && isOpen,
+        badge = if (verified) null else ({ UnverifiedBadge() }),
         onClick = { onSelect(if (isOpen && !wide) null else ref.code) },
     ) {
         GrammarDetailPane(
             container = container,
             point = g,
+            verified = verified,
             memory = mem,
             now = now,
             voice = voice,
@@ -1158,6 +1196,7 @@ private fun WordDetailPane(
 private fun GrammarDetailPane(
     container: AppContainer,
     point: GrammarPoint,
+    verified: Boolean,
     memory: MemoryState?,
     now: Long,
     voice: KoreanSpeech,
@@ -1173,18 +1212,36 @@ private fun GrammarDetailPane(
             container.study.itemUsage(ref, point.pattern, analyzer = container.kiwi.loadedOrNull())
         }
     }
+    // Si está mal leída, la del diccionario que se escribe casi igual.
+    val similar by produceState<String?>(null, point.pattern, verified) {
+        value = if (verified) null else container.study.checkGrammar(point.pattern).similar
+    }
     var confirmingRemove by remember(point.id) { mutableStateOf(false) }
     var removing by remember(point.id) { mutableStateOf(false) }
 
     Column(Modifier.padding(top = 6.dp, start = if (showHeader) 0.dp else 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (showHeader) {
-            Text(point.pattern, style = MaterialTheme.typography.headlineSmall)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(point.pattern, style = MaterialTheme.typography.headlineSmall)
+                if (!verified) UnverifiedBadge()
+            }
             val meta = listOfNotNull(
                 point.level + (point.unit?.let { " · Unidad $it" } ?: ""),
                 point.meaning,
                 sourceLabel(point.source),
             ).joinToString(" · ")
             if (meta.isNotBlank()) Text(meta, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+        }
+
+        if (!verified) {
+            Text(
+                "No aparece en el diccionario 한국어기초사전 ni en el estándar. " +
+                    (similar?.let { "¿Quisiste decir «$it»? Si es esa, corrígela con «Editar»." }
+                        ?: "Verifica que esté bien escrita antes de estudiarla."),
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.error,
+                modifier = Modifier.testTag("gramatica_sin_diccionario"),
+            )
         }
 
         val extraVariants = point.variants.split(" | ").map { it.trim() }.filter { it.isNotEmpty() && it != point.pattern }
@@ -1347,19 +1404,6 @@ private fun ItemUsageSection(usage: ItemUsage?) {
 }
 
 // ---------------------------------------------------------------- Por revisar
-
-@Composable
-private fun UnverifiedBadge() {
-    val scheme = MaterialTheme.colorScheme
-    Text(
-        "No en dicc.",
-        style = MaterialTheme.typography.labelSmall,
-        color = scheme.error,
-        modifier = Modifier
-            .border(1.dp, scheme.error.copy(alpha = 0.6f))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-    )
-}
 
 @Composable
 private fun PendingTab(container: AppContainer, pending: List<PendingWord>) {

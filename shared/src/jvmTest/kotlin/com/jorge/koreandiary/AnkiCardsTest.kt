@@ -11,6 +11,7 @@ import com.jorge.koreandiary.anki.SentenceEdit
 import com.jorge.koreandiary.anki.SentenceOrigin
 import com.jorge.koreandiary.anki.SentenceWord
 import com.jorge.koreandiary.anki.WordCard
+import com.jorge.koreandiary.anki.WordEdit
 import com.jorge.koreandiary.anki.WorkbookCards
 import com.jorge.koreandiary.data.standard.StandardCatalog
 import com.jorge.koreandiary.listen.PcmAudio
@@ -140,16 +141,58 @@ class AnkiCardsTest {
         assertEquals("noun", school.pos)
         assertEquals("학꾜", school.pronunciation)
         assertEquals("1급", school.level)
-        assertTrue("Del diccionario, no de la IA: ${school.meaningEs}", school.meaningEs.isNotBlank() && school.meaningEs != "colegio")
+        // Del diccionario («escuela, colegio»), y de ahí la traducción que dijo la IA (D-22).
+        assertEquals("colegio", school.meaningEs)
         assertEquals("학교에", school.surface)
         assertEquals("I was busy going to school.", school.translation)
         assertEquals(listOf("diario", "diario::workbook", "pos::noun", "added::2026-11"), school.tags)
         // El verbo se resalta conjugado.
         assertEquals("만났어요", words[1].card.surface)
         assertEquals("verb", words[1].card.pos)
+        // El diccionario da varios significados y ninguno es ese: va lo de la IA, con aviso (D-23).
+        assertEquals("ver" to true, words[1].card.meaningEs to words[1].meaningByAi)
+        assertEquals("tarea" to false, words[2].card.meaningEs to words[2].meaningByAi)
         // Sin oración de la página, la tarjeta va sin oración.
         assertEquals("", words[2].card.sentence)
         assertTrue(words.all { it.preselected })
+    }
+
+    @Test
+    fun aWordWithSeveralMeaningsGetsTheOneOfThePage() {
+        val page = WorkbookParser.parseHints(
+            """{"ejercicios": [], "vocab": [
+                {"f": "눈", "t": "n", "s": "nieve", "en": "snow", "o": "눈이 많이 왔어요.", "ot": "It snowed a lot."},
+                {"f": "타다", "t": "v", "s": "", "en": null, "o": "버스를 탔어요.", "ot": "I took the bus."}
+            ]}"""
+        )
+        val (snow, ride) = WorkbookCards.words(page, KiwiFixtures.dictionary, catalog = null, analyzer = null, source = "Workbook", month = "2026-12").map { it.card }
+        assertEquals("nieve", snow.meaningEs)
+        // Sin significado de la IA decide el objeto, y el inglés es el de esa misma palabra.
+        assertEquals("montar", ride.meaningEs)
+        assertEquals(KiwiFixtures.dictionary.englishGloss("타다", 2), ride.meaningEn)
+        // La tarjeta de la oración dice lo mismo que la de la palabra.
+        val sentences = WorkbookCards.wordsOf(KiwiFixtures.dictionary, "눈이 많이 왔어요.", null, mapOf("눈" to "nieve"))
+        assertEquals("nieve", sentences.first { it.word == "눈" }.meaningEs)
+    }
+
+    @Test
+    fun aStudyCardKeepsTheSavedTypeAndMeaning() {
+        fun card(form: String, kind: String, meaning: String?) = WorkbookCards.studyWordCard(
+            form, kind, meaning, level = "desconocido", sentence = null, KiwiFixtures.dictionary, catalog = null, analyzer = null, month = "2026-12",
+        )
+        val big = card("크다", "adjetivo", "to be big;to grow")
+        assertEquals("adjective", big.pos)
+        assertEquals("", big.usage)
+        assertEquals("to be big;to grow", big.meaningEs)
+        assertEquals("grande", card("크다", "adjetivo", null).meaningEs)
+        assertEquals("adverb", card("정말", "adverbio", "verdad").pos)
+        assertEquals("verb", card("크다", "verbo", "crecer").pos)
+
+        // «envolver» lo llenó la app desde el verbo: una tarjeta no mezcla dos palabras. Lo que escribiste tú se respeta.
+        val cheap = card("싸다", "adjetivo", "envolver, empaquetar, empapelar, forrar")
+        assertEquals("adjective" to "barato", cheap.pos to cheap.meaningEs)
+        assertEquals("envolver un regalo", card("싸다", "adjetivo", "envolver un regalo").meaningEs)
+        assertEquals("envolver, empaquetar, empapelar, forrar", card("싸다", "verbo", "envolver, empaquetar, empapelar, forrar").meaningEs)
     }
 
     @Test
@@ -259,6 +302,46 @@ class AnkiCardsTest {
         )!!
         assertEquals("숙제를 하느라고 못 갔어요.", manual.card.sentence)
         assertEquals("I couldn't go because I was doing homework.", manual.card.translation)
+    }
+
+    @Test
+    fun theMeaningFollowsTheSentenceOfThePage() {
+        val page = WorkbookParser.parseHints(
+            """{"ejercicios": [{"n": "1", "e": "x", "p": [], "r": "교통 규칙을 지켜야 해요."}], "vocab": [
+                {"f": "지키다", "t": "v", "o": "교통 규칙을 지켜야 해요.", "ot": "You must follow the traffic rules.", "s": "cumplir, obedecer, respetar", "en": "to follow"},
+                {"f": "정", "t": "n", "o": "한 통에 스무 정이 들었어요.", "ot": "There are twenty tablets in a bottle.", "s": "pastillas, comprimidos", "en": "tablet"}
+            ], "gram": []}"""
+        )
+        fun words(edits: Map<String, WordEdit> = emptyMap()) = WorkbookCards.words(
+            page, KiwiFixtures.dictionary, catalog = null, analyzer = null, source = "Workbook", month = "2026-12", wordEdits = edits,
+        )
+        val (rules, tablets) = words()
+        assertEquals("respetar" to false, rules.card.meaningEs to rules.meaningByAi)
+        assertEquals("pastillas, comprimidos" to true, tablets.card.meaningEs to tablets.meaningByAi)
+        assertTrue("sigue marcada: se avisa, no se quita", tablets.preselected)
+
+        // Lo que escribes tú manda y ya no lleva el aviso; una edición de antes, sin español, no lo cambia.
+        val mine = words(mapOf("w:정" to WordEdit("tablet", "한 통에 스무 정이 들었어요.", "", "pastilla"))).last()
+        assertEquals("pastilla" to false, mine.card.meaningEs to mine.meaningByAi)
+        val before = words(mapOf("w:정" to WordEdit("pill", "한 통에 스무 정이 들었어요.", ""))).last()
+        assertEquals("pastillas, comprimidos" to true, before.card.meaningEs to before.meaningByAi)
+
+        // En la tarjeta de la oración, lo mismo que en la de la palabra.
+        fun glosses(mine: Map<String, String> = emptyMap()) = WorkbookCards.sentences(
+            page, null, emptyList(), KiwiFixtures.dictionary, analyzer = null, source = "Workbook", month = "2026-12", meanings = mine,
+        ).single().card.words.associate { it.word to it.meaningEs }
+        assertEquals("respetar", glosses()["지키다"])
+        assertEquals("proteger", glosses(mapOf("지키다" to "proteger"))["지키다"])
+    }
+
+    @Test
+    fun aWordAddedByHandTakesTheMeaningOfItsSentence() {
+        val page = WorkbookParser.parseHints("""{"ejercicios": [{"n": "1", "e": "x", "p": [], "r": "교통 규칙을 지켜야 해요."}], "vocab": []}""")
+        fun manual(spanish: String) = WorkbookCards.manualWord(
+            "지키다", "to follow", page, null, KiwiFixtures.dictionary, null, null, "Workbook", "2026-12", spanish = spanish,
+        )!!.card.meaningEs
+        assertEquals("proteger", manual(""))
+        assertEquals("respetar", manual("cumplir, respetar"))
     }
 
     @Test
@@ -379,6 +462,21 @@ class AnkiCardsTest {
     @Test
     fun withoutPausesThereIsNoAudioRatherThanTheWrongOne() {
         assertNull(CardAudio.split(pcm(true to 4000), listOf("학교", "숙제", "만나다")))
+    }
+
+    @Test
+    fun aSingleSoundIsCheckedToo() {
+        assertNull("En silencio", CardAudio.split(pcm(false to 900), listOf("학교")))
+        assertNull("Una explicación en vez de la palabra", CardAudio.split(pcm(true to 9000), listOf("학교")))
+        assertNull("Media palabra", CardAudio.split(pcm(true to 60), listOf("오스트레일리아")))
+        assertEquals(1, CardAudio.split(pcm(false to 200, true to 600, false to 200), listOf("학교"))!!.size)
+
+        // Lo guardado antes en silencio no se reutiliza; de la voz del sistema solo se pide que suene.
+        val slow = CardAudio.wav(pcm(false to 1500, true to 500, false to 1500))
+        assertFalse(CardAudio.usable(CardAudio.wav(pcm(false to 900)), "학교", systemVoice = true))
+        assertTrue(CardAudio.usable(slow, "학교", systemVoice = true))
+        assertFalse(CardAudio.usable(slow, "학교", systemVoice = false))
+        assertFalse(CardAudio.usable(ByteArray(10), "학교", systemVoice = true))
     }
 
     @Test

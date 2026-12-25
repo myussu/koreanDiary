@@ -46,6 +46,36 @@ class SentenceBreakdownTest {
     }
 
     @Test
+    fun cadaPalabraConElSignificadoQueTieneAhi() {
+        // 수 de «se puede» no es «número», y 타다 con objeto es «montar», no «arder».
+        val can = SentenceBreakdown.of(dictionary, "할 수 있어요.", analyzer).words.first { it.lemma == "수" }
+        assertTrue(can.gloss.orEmpty(), can.gloss.orEmpty().contains("posibilidad"))
+        for (kiwi in listOf(analyzer, null)) {
+            val ride = SentenceBreakdown.of(dictionary, "비행기를 타고 왔어요.", kiwi).words[1]
+            assertEquals("타다" to "montar", ride.lemma to ride.gloss)
+        }
+        // Con lo que ya se sabe de la palabra (la página, el chat), ese sentido; sin cambiarle la categoría.
+        val known = mapOf("눈" to "nieve", "이" to "diente")
+        assertEquals("nieve", SentenceBreakdown.of(dictionary, "눈이 와요.", null, known).words[0].gloss)
+        assertEquals("este", SentenceBreakdown.of(dictionary, "이 옷이 정말 마음에 들어요.", analyzer, known).words[0].gloss)
+        // Si el diccionario no tiene ese significado, el mismo que en su tarjeta (D-23).
+        assertEquals("pastillas, comprimidos", SentenceBreakdown.gloss(dictionary, "정", meaning = "pastillas, comprimidos"))
+        assertEquals("afecto", SentenceBreakdown.gloss(dictionary, "정"))
+        // Manda lo primero que dijo la IA, también como en su tarjeta.
+        assertEquals("té", SentenceBreakdown.of(dictionary, "차가 식기 전에 드세요.", null, mapOf("차" to "té, carro")).words[0].gloss)
+    }
+
+    @Test
+    fun sinElAnalizadorLasPalabrasMasComunesTampocoSeConfunden() {
+        fun words(sentence: String) = SentenceBreakdown.of(dictionary, sentence, null).words.map { it.lemma to it.gloss }
+        assertEquals(listOf("나" to "yo", "이" to "este", "옷" to "ropa", "안" to "no", "사다" to "comprar"), words("나는 이 옷을 안 샀어."))
+        assertTrue(words("할 수 있어요.")[1].second.orEmpty().contains("posibilidad"))
+        assertEquals("número", words("박동 수가 늘었어요.")[1].second)
+        assertEquals(listOf("네" to "sí"), words("네."))
+        assertEquals("네" to "tú", words("네 가방이야.")[0])
+    }
+
+    @Test
     fun kiwiNoConvierteAyerEnUnaInterjeccion() {
         // Kiwi lee «어제 친구를…» como 어 + 저 + 의; la palabra entera está en el diccionario.
         assertEquals("어제", SentenceLemmas.lemmaOfWord(analyzer, dictionary, "어제 친구를 만났어요.", "어제"))

@@ -99,6 +99,10 @@ class KoreanDictionary(private val open: (String) -> List<String>) {
     private val idiomsByHead: Map<Int, List<DictIdiom>> by lazy { loadIdioms().groupBy { it.headId } }
 
     private val hanjaIndex: Map<String, HanjaInfo> by lazy { loadHanja() }
+
+    /** Para comprobar por piezas las gramáticas que no trae enteras. */
+    internal val grammarPieces: GrammarPieces by lazy { GrammarPieces(this) }
+
     /** Glosas cortas en inglés para verbos/adjetivos base (`verb_en.tsv`, opcional: `forma\thomónimo\tinglés`). */
     private val verbEnglish: Map<Pair<String, Int>, String> by lazy { loadVerbEnglish() }
     /** Las últimas partes leídas del detalle (como mucho [MAX_SHARDS]). */

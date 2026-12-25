@@ -26,6 +26,8 @@ object LexicalIntegrity {
         val pattern: String,
         /** Coincide con el catálogo estándar o con el 한국어기초사전 (entero o por partes). */
         val verified: Boolean,
+        /** Si no está, una gramática del diccionario que se escribe casi igual (-느라구 → -느라고). */
+        val similar: String? = null,
     )
 
     /** Una palabra coreana dentro de una oración que no se pudo verificar en el diccionario local. */
@@ -86,7 +88,7 @@ object LexicalIntegrity {
 
     /**
      * ¿Coincide [pattern] con el catálogo estándar o con el 한국어기초사전 (entrada entera o
-     * construcción compuesta cuyas piezas existen todas en el diccionario)?
+     * construcción compuesta cuyas piezas existen todas en el diccionario: [GrammarPieces])?
      */
     fun isKnownGrammar(pattern: String, dictionary: KoreanDictionary?, catalog: StandardCatalog?): Boolean {
         val clean = pattern.trim()
@@ -96,6 +98,7 @@ object LexicalIntegrity {
         if (dictionary != null) {
             if (runCatching { DictionaryExplain.covers(dictionary, clean, isGrammar = true) }.getOrDefault(false)) return true
             if (runCatching { DictionaryExplain.references(dictionary, clean) }.getOrNull() != null) return true
+            if (runCatching { dictionary.grammarPieces.check(clean).known }.getOrDefault(false)) return true
         }
         return false
     }
@@ -103,7 +106,9 @@ object LexicalIntegrity {
     /** Comprueba un patrón de gramática antes de guardarlo en Estudio. */
     fun checkGrammar(raw: String, dictionary: KoreanDictionary?, catalog: StandardCatalog?): GrammarCheck {
         val pattern = raw.trim()
-        return GrammarCheck(pattern, verified = isKnownGrammar(pattern, dictionary, catalog))
+        if (isKnownGrammar(pattern, dictionary, catalog)) return GrammarCheck(pattern, verified = true)
+        val similar = runCatching { dictionary?.grammarPieces?.check(pattern)?.similar }.getOrNull()
+        return GrammarCheck(pattern, verified = false, similar = similar)
     }
 
     /**

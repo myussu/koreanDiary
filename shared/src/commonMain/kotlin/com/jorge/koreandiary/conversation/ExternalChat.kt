@@ -180,10 +180,10 @@ object ExternalChatPrompts {
                - "ok": true si la usé bien; false si me equivoqué o me la corregiste.
                - "ayuda": true si primero pregunté cómo decirla o me diste una pista antes de usarla; false si la produje solo.
                - "en": glosa corta en inglés (para tarjetas de Anki; "" si es gramática).
-               - "es": glosa corta en español.
+               - "es": glosa corta en español; de una palabra, lo que significa como la usé, con 2 o 3 sinónimos separados por comas (no sus otros significados).
                - "id": id de los objetivos si coincide; si no, null.
                - ${Prompts.USED_CORRECT_FORM}
-            5. "consultadas": palabras o expresiones que TÚ dijiste y yo NO entendí / pregunté qué significaban, o que pregunté cómo decir pero NO llegué a usar en una oración propia. No repitas las que ya estén en "usados". Cada una: "f", "t", "en", "es".
+            5. "consultadas": palabras o expresiones que TÚ dijiste y yo NO entendí / pregunté qué significaban, o que pregunté cómo decir pero NO llegué a usar en una oración propia. No repitas las que ya estén en "usados". Cada una: "f", "t", "en", "es" (lo que significa como salió en la conversación, igual que en "usados").
             6. "oraciones": hasta 12 oraciones clave de la conversación para tarjetas de Anki:
                - "no_entendi": oraciones que dijiste y me costó entender o tenían palabras/expresiones nuevas para mí.
                - "corregida": versiones ya corregidas de oraciones donde cometí un error importante.
@@ -194,7 +194,7 @@ object ExternalChatPrompts {
                - "motivo": "no_entendi", "corregida" o "natural".
                - "nota": 1 frase breve en español (qué palabra costó, qué había dicho originalmente o por qué suena más natural).
                - "gramatica": 0 a 3 puntos gramaticales clave de esa oración: [{"f": "-느라고", "nota": "por estar haciendo algo"}].
-               - "palabras": palabras clave o desconocidas que aparecen en esa oración (forma de diccionario): [{"f": "미루다", "t": "v", "en": "to postpone", "es": "postergar"}].
+               - "palabras": palabras clave o desconocidas que aparecen en esa oración (forma de diccionario): [{"f": "미루다", "t": "v", "en": "to postpone", "es": "postergar, aplazar"}]. "es": ${Prompts.MEANING_THERE} "en": lo mismo en inglés, corto.
 
             FORMATO EXACTO:
             {
@@ -206,7 +206,7 @@ object ExternalChatPrompts {
                 {"f": "-느라고", "t": "g", "ok": false, "ayuda": false, "en": "", "es": "por estar haciendo", "id": null}
               ],
               "consultadas": [
-                {"f": "미루다", "t": "v", "en": "to postpone", "es": "postergar"}
+                {"f": "미루다", "t": "v", "en": "to postpone", "es": "postergar, aplazar"}
               ],
               "oraciones": [
                 {
@@ -216,8 +216,8 @@ object ExternalChatPrompts {
                   "nota": "Preguntaste por 밀리다 (acumularse) y 미루다 (postergar).",
                   "gramatica": [{"f": "-아서/어서", "nota": "causa o motivo"}],
                   "palabras": [
-                    {"f": "밀리다", "t": "v", "en": "to pile up", "es": "acumularse"},
-                    {"f": "미루다", "t": "v", "en": "to postpone", "es": "postergar"}
+                    {"f": "밀리다", "t": "v", "en": "to pile up", "es": "acumularse, amontonarse, atrasarse"},
+                    {"f": "미루다", "t": "v", "en": "to postpone", "es": "postergar, aplazar"}
                   ]
                 }
               ]

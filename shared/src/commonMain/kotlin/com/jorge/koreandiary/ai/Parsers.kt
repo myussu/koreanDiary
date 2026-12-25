@@ -398,9 +398,9 @@ object WorkbookParser {
         return WorkbookHints(exercises, vocab, grammar, unit(json.opt("unidad")), extras)
     }
 
-    /** El significado en inglés de [Prompts.wordEnglish]; vacío si no vino. */
-    fun wordEnglish(raw: String): String =
-        runCatching { JSONObject(extractJsonObject(raw)).str("en").orEmpty() }.getOrDefault("")
+    /** Los significados de [Prompts.wordMeaning], en inglés y en español; vacío el que no vino. */
+    fun wordMeaning(raw: String): Pair<String, String> =
+        runCatching { JSONObject(extractJsonObject(raw)).let { it.str("en").orEmpty() to it.str("es").orEmpty() } }.getOrDefault("" to "")
 
     fun parseReview(raw: String): WorkbookReview {
         val json = parseObject(raw)

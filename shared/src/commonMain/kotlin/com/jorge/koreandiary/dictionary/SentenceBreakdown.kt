@@ -31,14 +31,24 @@ object SentenceBreakdown {
     private val WORD = Regex("\\S+")
     private val EDGE = Regex("^[^가-힣ㄱ-ㅣ0-9A-Za-z]+|[^가-힣ㄱ-ㅣ0-9A-Za-z]+$")
 
-    fun of(dictionary: KoreanDictionary, sentence: String, analyzer: SentenceAnalyzer?): Result {
+    /**
+     * [known]: lo que ya se sabe que significan algunas palabras, por su forma de diccionario (las de la página del
+     * libro, las del chat); elige entre los sentidos del diccionario, para que la oración diga lo mismo que su tarjeta. Si
+     * ninguno es ese, va ese, como en la tarjeta (D-23).
+     */
+    fun of(
+        dictionary: KoreanDictionary,
+        sentence: String,
+        analyzer: SentenceAnalyzer?,
+        known: Map<String, String> = emptyMap(),
+    ): Result {
         val morphs = analyzer?.let { runCatching { it.analyze(sentence) }.getOrNull() }
         // Reutilizar `morphs` evita una segunda llamada a analyze() y captura cierres de Kiwi a mitad de camino.
         val analyzedWords = if (analyzer != null && morphs != null) {
             runCatching {
                 SentenceLemmas.words(analyzer, dictionary, sentence, morphs).map { w ->
                     val head = w.pieces.firstOrNull { !it.tag.startsWith("S") }?.tag
-                    Word(w.text, w.lemma, w.lemma?.let { gloss(dictionary, it, head) }, grammar(w.pieces))
+                    Word(w.text, w.lemma, w.lemma?.let { gloss(dictionary, it, head, sentence, w.start, known[it]) }, grammar(w.pieces))
                 }
             }.getOrNull()
         } else {
@@ -47,8 +57,10 @@ object SentenceBreakdown {
         val words = analyzedWords ?: WORD.findAll(sentence).mapNotNull { m ->
             val text = m.value.replace(EDGE, "")
             if (text.isEmpty()) return@mapNotNull null
-            val lemma = dictionary.baseForms(text).firstOrNull()?.form
-            Word(text, lemma, lemma?.let { gloss(dictionary, it) }, emptyList())
+            val at = m.range.first + m.value.indexOf(text)
+            val usual = usual(sentence, text, at)
+            val lemma = usual?.first ?: dictionary.baseForms(text).firstOrNull()?.form
+            Word(text, lemma, lemma?.let { gloss(dictionary, it, usual?.second, sentence, at, known[it]) }, emptyList())
         }.toList()
         return Result(
             sentence = sentence,
@@ -61,15 +73,69 @@ object SentenceBreakdown {
 
     /**
      * El primer sentido del diccionario, corto: «encontrarse». Con [tag] (la etiqueta del analizador), la
-     * entrada de esa categoría: 이 de «이 옷» es «este», no «diente».
+     * entrada de esa categoría: 이 de «이 옷» es «este», no «diente». Con [sentence] y [at] (dónde empieza ahí la
+     * palabra), el verbo que admite el objeto que lleva: 타다 en «비행기를 타고» es «montar», no «arder». Con [meaning], lo
+     * que ya se sabe que significa, el sentido de esa categoría que lo dice.
      */
-    fun gloss(dictionary: KoreanDictionary, form: String, tag: String? = null): String? {
+    fun gloss(
+        dictionary: KoreanDictionary,
+        form: String,
+        tag: String? = null,
+        sentence: String? = null,
+        at: Int? = null,
+        meaning: String? = null,
+    ): String? {
         val words = dictionary.entries(form).filter { !it.grammar }
-        val pos = tag?.let { POS[it] }
-        val e = words.firstOrNull { pos != null && it.pos in pos } ?: words.firstOrNull() ?: return null
-        val s = dictionary.detail(e)?.senses?.firstOrNull() ?: return null
-        s.lemma?.trim()?.takeIf { it.isNotEmpty() }?.let { return DictionaryExtrasOf.shortGloss(it) }
-        return s.definition?.substringBefore('.')?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
+        // Las categorías, en orden: 수 en «할 수 있다» es el sustantivo dependiente (la posibilidad), no «número».
+        val same = tag?.let { POS[it] }.orEmpty()
+            .firstNotNullOfOrNull { pos -> words.filter { it.pos == pos }.ifEmpty { null } } ?: words
+        val e = WordSense.byObject(dictionary, same, sentence, at) ?: same.firstOrNull() ?: return null
+        val sense = dictionary.detail(e)?.senses?.firstOrNull()
+        val usual = WordSense.Choice(e, sense, WordSense.gloss(sense), decided = false)
+        return (WordSense.there(dictionary, form, same, null, meaning, usual) ?: usual).gloss
+    }
+
+    /**
+     * Sin el analizador, la forma de diccionario y la etiqueta de unas pocas palabras muy comunes que el lematizador
+     * confunde (나는 como 날다 «volar», 안 como «interior»); null para las demás. Ver [USUAL].
+     */
+    private fun usual(sentence: String, text: String, at: Int): Pair<String, String>? {
+        val next = sentence.getOrNull(at + text.length)
+        // «네.» es «sí»; en «네 명» o «네 가방» no se sabe.
+        if (text == "네") return if (next != null && next in ",.!?…") "네" to "IC" else null
+        // «할 수 있다», «갈 수밖에 없다»: tras un verbo en -ㄹ es la posibilidad; en «박동 수가», el número (y no 수가 «honorarios»).
+        if (text.startsWith("수") && text.drop(1) in SU_ENDINGS) {
+            val before = sentence.substring(0, at).trimEnd()
+            if (before.isNotEmpty() && Hangul.finalOf(before) == "ㄹ") return "수" to "NNB"
+            return if (text == "수가") "수" to "NNG" else null
+        }
+        return USUAL[text]
+    }
+
+    private val SU_ENDINGS = setOf("", "가", "는", "도", "를", "밖에")
+
+    /**
+     * Palabra escrita → forma de diccionario y etiqueta. Solo las que el analizador lee así al menos 9 de cada 10 veces
+     * en las oraciones de ejemplo del diccionario (medido el 2026-12-24) y que sin él salían como otra palabra.
+     */
+    private val USUAL: Map<String, Pair<String, String>> = buildMap {
+        put("나는", "나" to "NP")
+        listOf("이", "그", "새").forEach { put(it, it to "MM") }
+        put("안", "안" to "MAG")
+        put("위해", "위하다" to "VV")
+        listOf("대한", "대해").forEach { put(it, "대하다" to "VV") }
+        listOf("할", "해", "해요", "해야", "해도", "하지").forEach { put(it, "하다" to "VV") }
+        listOf("주세요", "주셨다", "주셨어요", "주는", "준").forEach { put(it, "주다" to "VV") }
+        listOf("큰", "크게", "크고").forEach { put(it, "크다" to "VA") }
+        put("가는", "가다" to "VV")
+        listOf("보고", "본", "볼").forEach { put(it, "보다" to "VV") }
+        put("따라", "따르다" to "VV")
+        put("서", "서다" to "VV")
+        put("알", "알다" to "VV")
+        put("게", "것" to "NNB")
+        put("대로", "대로" to "NNB")
+        put("배가", "배" to "NNG")
+        put("화가", "화" to "NNG")
     }
 
     /** Las partículas y terminaciones de una palabra, en orden. */
@@ -115,11 +181,11 @@ object SentenceBreakdown {
         return i == parts.size
     }
 
-    /** Las categorías del diccionario que corresponden a cada etiqueta del analizador. */
+    /** Las categorías del diccionario que corresponden a cada etiqueta del analizador, la más propia primero. */
     private val POS = mapOf(
-        "NNG" to setOf("명사"), "NNP" to setOf("명사"), "NNB" to setOf("의존 명사", "명사"), "NR" to setOf("수사", "명사"),
-        "NP" to setOf("대명사"), "VV" to setOf("동사"), "VA" to setOf("형용사"), "VX" to setOf("보조 동사", "보조 형용사"),
-        "MAG" to setOf("부사"), "MAJ" to setOf("부사"), "MM" to setOf("관형사"), "IC" to setOf("감탄사"), "XR" to setOf("명사", "형용사"),
+        "NNG" to listOf("명사"), "NNP" to listOf("명사"), "NNB" to listOf("의존 명사", "명사"), "NR" to listOf("수사", "명사"),
+        "NP" to listOf("대명사"), "VV" to listOf("동사"), "VA" to listOf("형용사"), "VX" to listOf("보조 동사", "보조 형용사"),
+        "MAG" to listOf("부사"), "MAJ" to listOf("부사"), "MM" to listOf("관형사"), "IC" to listOf("감탄사"), "XR" to listOf("명사", "형용사"),
     )
 
     // ------------------------------------------------------------------ qué hace cada pieza

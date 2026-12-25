@@ -85,13 +85,27 @@ class WorkbookLessonsTest {
     }
 
     @Test
-    fun theEnglishMeaningOfAWordAddedByHand() {
-        val prompt = Prompts.wordEnglish("강하다", "제 친구의 장점은 책임감이 강하다는 점입니다.")
+    fun thePageAsksWhatEachWordMeansInItsSentence() {
+        for (prompt in listOf(Prompts.workbookHints("4A", 4, emptyList(), emptyList()), Prompts.workbookDirectReview("4A", 4))) {
+            assertTrue(prompt.contains(Prompts.MEANING_THERE))
+            // La oración va antes que el significado: así lo piensa con ella.
+            val example = prompt.substringAfter("\"vocab\": [{\"f\"")
+            assertTrue(example.indexOf("\"o\":") in 0 until example.indexOf("\"s\":"))
+        }
+    }
+
+    @Test
+    fun theMeaningOfAWordAddedByHand() {
+        val prompt = Prompts.wordMeaning("강하다", "제 친구의 장점은 책임감이 강하다는 점입니다.")
         assertTrue(prompt.contains("«강하다»"))
         assertTrue(prompt.contains("책임감이 강하다는"))
-        assertEquals("test meaning", WorkbookParser.wordEnglish(FixedResponses.answer(prompt)))
-        assertEquals("strong", WorkbookParser.wordEnglish("```json\n{\"en\": \" strong \"}\n```"))
-        assertEquals("", WorkbookParser.wordEnglish("no sé"))
+        assertEquals("test meaning" to "", WorkbookParser.wordMeaning(FixedResponses.answer(prompt)))
+        assertEquals("strong" to "", WorkbookParser.wordMeaning("```json\n{\"en\": \" strong \"}\n```"))
+        assertEquals("strong" to "fuerte, firme", WorkbookParser.wordMeaning("{\"es\": \"fuerte, firme\", \"en\": \"strong\"}"))
+        assertEquals("" to "", WorkbookParser.wordMeaning("no sé"))
+        // Sin oración no hay sentido que elegir: solo el inglés, como antes.
+        assertTrue(prompt.contains(Prompts.MEANING_THERE))
+        assertFalse(Prompts.wordMeaning("강하다", null).contains("\"es\""))
         assertFalse(prompt.contains(Prompts.SPANISH))
     }
 }

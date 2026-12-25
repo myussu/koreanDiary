@@ -28,14 +28,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jorge.koreandiary.AppContainer
+import com.jorge.koreandiary.anki.AnkiCase
 import com.jorge.koreandiary.anki.SentenceOrigin
 import com.jorge.koreandiary.anki.SentenceProposal
 import com.jorge.koreandiary.anki.WordProposal
 import com.jorge.koreandiary.anki.WorkbookCards
+import com.jorge.koreandiary.ui.AnkiCaseActions
 import com.jorge.koreandiary.ui.AppButton
 import com.jorge.koreandiary.ui.AppOutlinedButton
 import com.jorge.koreandiary.ui.AppTextButton
 import com.jorge.koreandiary.ui.CorrectionIntegrityNote
+import com.jorge.koreandiary.ui.MissingAnalyzerNote
 import com.jorge.koreandiary.ui.SpeakButton
 import com.jorge.koreandiary.voice.KoreanSpeech
 
@@ -61,7 +64,7 @@ internal fun AnkiSection(
     onDismissMessage: () -> Unit,
     onToggle: (String) -> Unit,
     onSelectAll: (words: Boolean, selectAll: Boolean) -> Unit,
-    onEditWord: (String, String, String, String) -> Unit,
+    onEditWord: (key: String, english: String, spanish: String, sentence: String, translation: String) -> Unit,
     onResetWord: (String) -> Unit,
     onRemoveManualWord: (String) -> Unit,
     onEditSentence: (String, String, String, String) -> Unit,
@@ -75,6 +78,8 @@ internal fun AnkiSection(
     onSend: () -> Unit,
     onSync: () -> Unit,
     onDecks: (String, String) -> Unit,
+    /** Los botones de una palabra que Anki tiene con otro significado: su clave y si va en una tarjeta aparte. */
+    onPut: (key: String, apart: Boolean) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     var editingDecks by rememberSaveable { mutableStateOf(false) }
@@ -87,6 +92,7 @@ internal fun AnkiSection(
     editingWordProposal?.let { proposal ->
         val wordKey = WorkbookCards.key(proposal.card)
         var englishText by rememberSaveable(wordKey, proposal.card.meaningEn) { mutableStateOf(proposal.card.meaningEn) }
+        var spanishText by rememberSaveable(wordKey, proposal.card.meaningEs) { mutableStateOf(proposal.card.meaningEs) }
         var sentenceText by rememberSaveable(wordKey, proposal.card.sentence) { mutableStateOf(proposal.card.sentence) }
         var translationText by rememberSaveable(wordKey, proposal.card.translation) { mutableStateOf(proposal.card.translation) }
         AlertDialog(
@@ -98,6 +104,14 @@ internal fun AnkiSection(
                         value = englishText,
                         onValueChange = { englishText = it },
                         label = { Text("Significado en inglés") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = spanishText,
+                        onValueChange = { spanishText = it },
+                        label = { Text("Significado en español") },
+                        supportingText = if (proposal.meaningByAi) ({ Text("Según la IA: no coincide con los del diccionario.") }) else null,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -122,7 +136,7 @@ internal fun AnkiSection(
             confirmButton = {
                 AppButton(
                     onClick = {
-                        onEditWord(wordKey, englishText, sentenceText, translationText)
+                        onEditWord(wordKey, englishText, spanishText, sentenceText, translationText)
                         editingWordKey = null
                     },
                 ) { Text("Guardar") }
@@ -270,6 +284,9 @@ internal fun AnkiSection(
                 inAnki = key in state.inAnki,
                 isManual = isManual,
                 enabled = !busy,
+                case = state.cases[key],
+                caseNote = state.caseNote?.takeIf { it.first == key }?.second,
+                onPut = { apart -> onPut(key, apart) },
                 onToggle = { onToggle(key) },
                 onEdit = { editingWordKey = key },
                 onRemove = if (isManual) ({ onRemoveManualWord(p.card.word) }) else null,
@@ -345,6 +362,7 @@ internal fun AnkiSection(
                     ) { Text(if (allSentencesSelected) "Desmarcar todas" else "Marcar todas") }
                 }
             }
+            MissingAnalyzerNote(container.kiwi)
         }
         mainSentences.forEach { p ->
             val key = WorkbookCards.key(p.card)
@@ -437,6 +455,10 @@ private fun WordRow(
     inAnki: Boolean,
     isManual: Boolean,
     enabled: Boolean,
+    /** Está en Anki, pero con otro significado o es otra palabra que se escribe igual (D-24). */
+    case: AnkiCase?,
+    caseNote: String?,
+    onPut: (apart: Boolean) -> Unit,
     onToggle: () -> Unit,
     onEdit: () -> Unit,
     onRemove: (() -> Unit)?,
@@ -445,14 +467,16 @@ private fun WordRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     val card = p.card
+    // Marcada y fija: Anki ya la tiene como está aquí.
+    val done = inAnki && case == null
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         Row(
             Modifier.weight(1f)
-                .toggleable(value = checked || inAnki, enabled = enabled && !inAnki, role = Role.Checkbox) { onToggle() }
+                .toggleable(value = checked || done, enabled = enabled && !inAnki, role = Role.Checkbox) { onToggle() }
                 .padding(vertical = 2.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            Checkbox(checked = checked || inAnki, onCheckedChange = null, enabled = enabled && !inAnki)
+            Checkbox(checked = checked || done, onCheckedChange = null, enabled = enabled && !inAnki)
             Column(Modifier.weight(1f).padding(start = 8.dp)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
@@ -471,6 +495,13 @@ private fun WordRow(
                 }
                 val meaning = listOf(card.meaningEn, card.meaningEs).filter { it.isNotBlank() }.joinToString(" · ")
                 if (meaning.isNotEmpty()) Text(meaning, style = MaterialTheme.typography.bodySmall)
+                if (p.meaningByAi && p.verified && !done) {
+                    Text(
+                        WorkbookCards.aiMeaningNote(card),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.error,
+                    )
+                }
                 if (card.usage.isNotBlank()) Text(card.usage, style = MaterialTheme.typography.bodySmall, color = scheme.primary)
                 if (card.sentence.isNotBlank()) {
                     TappableKorean(
@@ -491,13 +522,14 @@ private fun WordRow(
                         color = scheme.error,
                     )
                 }
-                if (inAnki) Text("ya en Anki", style = MaterialTheme.typography.labelSmall, color = scheme.secondary)
+                if (done) Text("ya en Anki", style = MaterialTheme.typography.labelSmall, color = scheme.secondary)
+                AnkiCaseActions(case, card, caseNote, enabled, onPut)
             }
         }
-        if (!inAnki) {
+        if (!done) {
             Column(horizontalAlignment = Alignment.End) {
                 AppTextButton(onClick = onEdit, enabled = enabled) { Text("Editar") }
-                if (onRemove != null) {
+                if (onRemove != null && !inAnki) {
                     AppTextButton(onClick = onRemove, enabled = enabled) { Text("Quitar") }
                 }
             }

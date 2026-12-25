@@ -186,9 +186,14 @@ agrega el detalle del aviso o el logcat.
 - [ ] «Importar»: con algo pegado, girar el celular no lo borra.
 - [ ] Vocabulario › «+ Agregar»: al escribir 먹다 se marca solo «Verbo», y con 빨리, «Adverbio». Si tocas otro tipo, queda el tuyo.
 - [ ] «Chat externo» (tercera pestaña de «Hablar y escuchar») › «Registrar en Estudio» y volver atrás enseguida: al abrir otra vez esa conversación sale lo que se registró, sin el botón, y cada palabra cuenta una sola vez.
+- [ ] Estudio › «Vocabulario» › una palabra que entró del workbook › «Mandar a Anki», con AnkiDroid: el mensaje termina en «Lleva la
+  oración de tu libro» y la tarjeta trae la oración de la página, su traducción y el inglés. Cuál página va se prueba en `BookCardsTest`.
 - [ ] Pestañas Resumen, Vocabulario, Gramática, Por revisar y Para agregar.
 - [ ] Diccionario: revisar una página (respuestas fijas) agrega a la lista las palabras que existen (con significado del diccionario) y manda a «Por revisar» las que no. Importar una lista con una palabra inventada dice «… no están en el diccionario: quedaron en «Por revisar».». Ajustes › General › Fuentes nombra el 한국어기초사전.
 - [ ] Tocar un ítem de la lista abre su memoria, tus oraciones y lo que te corrigieron.
+- [ ] «Gramática»: si alguna no está en el diccionario ni en el estándar, sale el filtro «Sin diccionario (N)» y «No en dicc.» en su fila; al
+  abrirla dice a cuál se parece (`gramatica_sin_diccionario`). Si todas están, no hay filtro. Para tener una, «+ Agregar gramática» con
+  -느라구 y «Guardar de todos modos». Cuáles se reconocen se prueba en `GrammarPiecesTest`.
 - [ ] Kiwi: Ajustes › Escritura › «Descargar analizador (84 MB)» (`kiwi_descargar`; con datos móviles pide «Descargar igual», `kiwi_descargar_igual`) baja de verdad el modelo, también en la versión de prueba: «Bajando… N de 84 MB» y luego «Listo: Kiwi 0.25.0, 93 MB en el celular.» (`kiwi_estado`). En el repaso rápido, toca 들어요 en una oración con 음악을: sale «Elegida por la oración» (`diccionario_por_oracion`) y 듣다 primero; con 가방을, 들다. «Quitar» (`kiwi_quitar`) lo borra y todo sigue como antes. Si al usarlo sale «No se pudo cargar el analizador…», «Reintentar» (`kiwi_reintentar`) prueba a cargarlo otra vez. En una tarjeta de gramática -는 동안, escribe 먹으면서: «El verbo está bien (먹다), pero usaste «-으면서» …».
 - [ ] Kiwi en la escena viva y en «Revisar» (con el analizador bajado): en una escena escribe 어제 산 옷이 예뻐요: no sale la montaña; 주말에 산에 갔어요, sí. En una página del diario con una palabra de tu lista bien usada en una oración sin corrección (p. ej. 영화), «Revisar»: en «Memoria del repaso» esa palabra queda repasada aunque la IA no la haya puesto en «usados» (las respuestas fijas de la versión de prueba solo nombran lo sugerido en la página: usa una palabra de tu lista que no esté entre las sugerencias).
 - [ ] «Desglosar» (repaso rápido): cierra una tarjeta y toca «Desglosar» (`repaso_desglosar`) junto a «Escuchar». En el recuadro (`repaso_desglose`) sale «CÓMO SUENA» con la oración entre corchetes y lo que cambia en color (`desglose_suena`, p. ej. [어제 친구를 만나써요]), cada palabra con su forma de diccionario y significado, y debajo sus partículas y terminaciones (-었- pasado · -어요 cortés). Con una oración que tenga 마음에 들어요 sale «MODISMOS: 마음에 들다» (`desglose_modismo`). Sin el analizador bajado, sale cómo suena, la forma de cada palabra y una nota de que con el analizador salen también las partículas.
@@ -268,6 +273,18 @@ agrega el detalle del aviso o el logcat.
   de la voz del celular (si el emulador no tiene voz coreana, van sin audio y lo dice).
 - [ ] Una respuesta modelo con varias partes (① … ④, o «→ …» copiada del ejemplo) sale como una tarjeta por oración, sin el
   número ni la flecha y cada una con su traducción. Las respuestas fijas no traen partes: se prueba en `SentencePartsTest`.
+- [ ] Sin el analizador (Ajustes › Escritura), debajo de «Oraciones» sale el aviso `sin_analizador`; con él, no. Qué significado lleva
+  cada palabra se prueba en `WordSenseTest`, `SentenceBreakdownTest` y `AnkiCardsTest`.
+- [ ] Una gramática impresa que no está en el diccionario (-느라구 por -느라고) lleva «No en dicc.» en «Gramática de la página», con el aviso de
+  mirarla en el libro; la de la lección (★) sigue marcada. En «Repasado», una nueva así dice «no en dicc.». Las respuestas fijas no traen
+  ninguna: hace falta guardar una sesión con esas pistas desde una prueba.
+- [ ] Una palabra cuyo significado no tiene el diccionario (정 en «약을 두 정 먹었어요») sale con «…», según la IA, en rojo. «Editar» ›
+  «Significado en español» lo cambia y el aviso se va. Las respuestas fijas no traen ninguna: hace falta una página real, o guardar
+  una sesión con esas pistas desde una prueba.
+- [ ] Una palabra que AnkiDroid ya tiene con otro significado sale sin marcar, con «En Anki la tienes como «…»» y los botones «Agregar a
+  mi tarjeta» y «Hacer otra tarjeta». El primero suma el significado, su oración y su audio detrás de la tarjeta, sin cambiar lo
+  demás; con el segundo, las dos muestran su oración por delante. Después queda «ya en Anki». Cuándo sale cada uno se prueba en
+  `CardMeaningsTest`.
 - [ ] Volver a abrir la página: lo mandado sale «ya en Anki» y no se puede volver a mandar. «Cambiar» los mazos se recuerda en la
   página siguiente.
 - [ ] Una página leída antes de las tarjetas (sin "en"/"o" en las pistas ni "tr" en la revisión; las respuestas fijas siempre los
@@ -316,6 +333,11 @@ En Ajustes › IA, «Usar respuestas fijas de prueba» hace lo mismo que la vers
 
 - [ ] Inicio: «Nueva página», «Escenas», «Estudio», «Ajustes» y «?».
 - [ ] Estudio: las cinco pestañas en una columna centrada. «Importar» › «Elegir archivo TXT» abre el diálogo de Windows (lee los TXT del Bloc de notas, en UTF-8 o UTF-16); «Copiar prompt de importación» deja el prompt en el portapapeles.
+- [ ] Estudio con Anki abierto en **otro perfil** (uno de prueba, con pocas palabras): «Actualizar Anki» dice qué perfil está abierto, la
+  lista queda igual y sale «Usar lo que hay en Anki» (`estudio_anki_usar_otra`), que sí la cambia; «Mandar a Anki» tampoco manda nada.
+  Al volver a tu perfil, «Actualizar Anki» la lee como siempre. El resto se prueba en `AnkiProfileTest`, con un AnkiConnect de mentira.
+- [ ] «Chat externo» con Anki abierto (en un perfil de prueba: escribe en tus tarjetas): una palabra que ya tienes con otro significado
+  trae «Agregar a mi tarjeta» y «Hacer otra tarjeta», como en el workbook del celular. Lo que escriben se prueba en `AnkiMeaningsTest`.
 - [ ] En «Teclado» de la página, «¿Esto es lo que escribiste?» y «Pega la respuesta del chat», un clic fuera del cuadro no lo cierra ni borra lo escrito.
 - [ ] Repaso rápido: responder en el recuadro con el lápiz o el ratón y «Comprobar» (Windows lee la letra; hace falta «Escritura a mano» del idioma coreano), o con «Teclado». La rueda del ratón sobre el recuadro no mueve lo escrito. «Escuchar» usa la voz coreana de Windows; si no está instalada, lo dice.
 - [ ] «Prueba de vocabulario» hasta «Listo»; cerrar la app y abrirla: «Tu nivel» sigue mostrando el resultado.

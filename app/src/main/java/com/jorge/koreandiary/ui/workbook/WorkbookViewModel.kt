@@ -18,11 +18,13 @@ import com.jorge.koreandiary.ai.WorkbookHints
 import com.jorge.koreandiary.ai.WorkbookParser
 import com.jorge.koreandiary.ai.WorkbookReview
 import com.jorge.koreandiary.anki.AnkiBatchOutcome
+import com.jorge.koreandiary.anki.AnkiCase
 import com.jorge.koreandiary.anki.SentenceEdit
 import com.jorge.koreandiary.anki.SentenceProposal
 import com.jorge.koreandiary.anki.WordEdit
 import com.jorge.koreandiary.anki.WordProposal
 import com.jorge.koreandiary.anki.WorkbookCards
+import com.jorge.koreandiary.anki.casesOf
 import com.jorge.koreandiary.conversation.ConversationParser
 import com.jorge.koreandiary.conversation.ConversationPrompts
 import com.jorge.koreandiary.conversation.Drill
@@ -37,6 +39,7 @@ import com.jorge.koreandiary.dictionary.DictionaryLookup
 import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
 import com.jorge.koreandiary.dictionary.WordLookupResult
+import com.jorge.koreandiary.dictionary.WordSense
 import com.jorge.koreandiary.settings.ExplainChoice
 import com.jorge.koreandiary.ui.canAskAi
 import com.jorge.koreandiary.settings.ExplainOption
@@ -87,6 +90,8 @@ data class WorkbookUiState(
     val knownGrammar: Set<String> = emptySet(),
     /** Gramáticas marcadas para agregar a tu lista. */
     val grammarSelection: Set<String> = emptySet(),
+    /** Gramáticas de la página que no están ni en el estándar ni en el diccionario: se marcan, no se bloquean. */
+    val unverifiedGrammar: Set<String> = emptySet(),
     /** Gramáticas de la lección que practicas (una o varias formas); vacía = que la IA la detecte en la página. */
     val focus: List<String> = emptyList(),
     /** Tu lista de gramática, para el buscador del selector. */
@@ -104,6 +109,8 @@ data class WorkbookUiState(
     val drill: DrillState? = null,
     /** Ítems calificados por esta sesión en FSRS (panel «Repasado · N» en Paso 2). */
     val reviews: List<RecordedReview> = emptyList(),
+    /** De [reviews], las gramáticas nuevas que no aparecen en el diccionario. */
+    val unverifiedReviews: Set<String> = emptySet(),
     /** True cuando esta sesión tiene eventos etiquetados con `originPage = wb:<id>` y admite reemplazo FSRS. */
     val canReplaceReview: Boolean = false,
     /** Casilla opcional en Paso 2: reemplazar el repaso FSRS anterior de esta sesión (p. ej. foto borrosa). */
@@ -154,6 +161,10 @@ data class AnkiState(
     val selected: Set<String> = emptySet(),
     /** Las que ya están en Anki: de antes o mandadas desde esta página. */
     val inAnki: Set<String> = emptySet(),
+    /** De las palabras que ya están en Anki, lo que les falta ahí: otro significado, u otra palabra que se escribe igual (D-24). */
+    val cases: Map<String, AnkiCase> = emptyMap(),
+    /** En qué va o cómo terminó lo que pediste con los botones de esa palabra: su clave y el texto. */
+    val caseNote: Pair<String, String>? = null,
     val wordDeck: String = "",
     val sentenceDeck: String = "",
     /** Mandando: en qué va. */
@@ -209,6 +220,8 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         viewModelScope.launch {
             c.study.observeWorkbookReviews(sessionId).collect { list ->
                 _state.update { it.copy(reviews = list, canReplaceReview = it.canReplaceReview || list.isNotEmpty()) }
+                val unverified = c.study.unverifiedNewGrammar(list)
+                _state.update { it.copy(unverifiedReviews = unverified) }
             }
         }
     }
@@ -315,9 +328,11 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         // También las de las pistas, para marcar las que salen de tu lista.
         val forms = hints.grammar.map { it.form } + hints.exercises.flatMap { e -> e.hints.filter { it.isGrammar }.map { it.form } }
         val known = c.study.knownGrammar(forms.distinct())
+        val unverified = c.study.unverifiedGrammar(hints.grammar.map { it.form }.filter { it !in known })
         _state.update { st ->
             st.copy(
                 knownGrammar = known,
+                unverifiedGrammar = unverified,
                 grammarSelection = hints.grammar.filter { it.focus && it.form !in known }.map { it.form }.toSet(),
             )
         }
@@ -1125,12 +1140,13 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         }
     }
 
-    /** El significado de las palabras impresas: el del diccionario primero, como en el resto de la app. */
+    /** El significado de las palabras impresas: el del diccionario primero, como en el resto de la app, y el mismo que su tarjeta. */
     private fun refreshVocabGloss(hints: WorkbookHints) {
         viewModelScope.launch {
             val gloss = withContext(Dispatchers.Default) {
                 hints.vocab.associate { v ->
-                    v.form to (runCatching { SentenceBreakdown.gloss(c.dictionary, v.form.trim()) }.getOrNull() ?: v.meaning.orEmpty())
+                    // Lo que dijo la IA elige entre los del diccionario (D-22); si no está, va lo suyo (D-23).
+                    v.form to (runCatching { WordSense.of(c.dictionary, v.form.trim(), v.kind, v.meaning, inSentence = true)?.gloss }.getOrNull() ?: v.meaning.orEmpty())
                 }
             }
             _state.update { it.copy(vocabGloss = gloss) }
@@ -1276,16 +1292,21 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         m.form, m.english, hints, st.review, c.dictionary, c.catalog, analyzer, source, month,
                         edits = session.ankiSentenceEdits,
                         wordEdits = session.ankiWordEdits,
+                        spanish = m.spanish,
                     )
                 }
+                // En las oraciones, lo que significan las que agregaste o editaste tú, igual que en su tarjeta.
+                val mine = session.ankiManual.filter { it.spanish.isNotBlank() }.associate { it.form to it.spanish } +
+                    session.ankiWordEdits.mapNotNull { (key, edit) -> edit.spanish?.let { key.removePrefix("w:") to it } }
                 (page + manual).distinctBy { WorkbookCards.key(it.card) } to
-                    WorkbookCards.sentences(hints, st.review, session.focus, c.dictionary, analyzer, source, month, session.ankiSentenceEdits)
+                    WorkbookCards.sentences(hints, st.review, session.focus, c.dictionary, analyzer, source, month, session.ankiSentenceEdits, mine)
             }
             val permitted = withContext(Dispatchers.IO) { !c.anki.needsPermission() }
             val syncedCards = c.anki.status.value?.cards.orEmpty()
             val alreadyFromSnapshot = words.filter { it.card.word.trim() in syncedCards }.map { WorkbookCards.key(it.card) }
             val existing = c.anki.existingKeys(words.map { it.card }, sentences.map { it.card })
             val inAnki = session.ankiSent + alreadyFromSnapshot + existing
+            val cases = c.anki.casesOf(c.dictionary, words.map { it.card to it.hint })
             val keys = words.map { WorkbookCards.key(it.card) } + sentences.map { WorkbookCards.key(it.card) }
             val preselected = words.filter { it.preselected }.map { WorkbookCards.key(it.card) } +
                 sentences.filter { it.preselected }.map { WorkbookCards.key(it.card) }
@@ -1303,8 +1324,9 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         words = words,
                         sentences = sentences,
                         manualForms = manualForms,
-                        selected = (if (s.anki.ready) kept + fresh else preselected).toSet() - inAnki,
-                        inAnki = inAnki,
+                        selected = (if (s.anki.ready) kept + fresh else preselected).toSet() - inAnki - cases.keys,
+                        inAnki = inAnki + cases.keys,
+                        cases = cases,
                         wordDeck = settings.ankiDeck(words = true),
                         sentenceDeck = settings.ankiDeck(words = false),
                     )
@@ -1321,7 +1343,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
 
     /**
      * Una palabra que la página no trajo (los verbos y adjetivos de un recuadro, como 강하다): se busca en el
-     * diccionario y en las oraciones de la página, y el significado en inglés se le pide a la IA de las
+     * diccionario y en las oraciones de la página, y qué significa ahí se le pide a la IA de las
      * explicaciones (con respaldo offline del diccionario si falla). Si no aparece en el diccionario ni en el
      * estándar, frena y pide confirmación ([allowUnverified]) antes de llamar a la IA o sumarla a las tarjetas.
      */
@@ -1382,13 +1404,13 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             }
             _state.update {
                 it.copy(
-                    anki = it.anki.copy(adding = "Buscando el significado de «$form» en inglés…"),
+                    anki = it.anki.copy(adding = "Buscando el significado de «$form»…"),
                     quickNotice = if (fromLookup) "Buscando significado de «$form» para Anki…" else null,
                 )
             }
-            val (english, note) = englishMeaning(form, proposal.card.sentence)
+            val (english, spanish, note) = meaningOf(form, proposal.card.sentence, offline = proposal.card.meaningEn)
             val updated = updateSession { cur ->
-                cur.copy(ankiManual = (cur.ankiManual + ManualWord(form, english)).distinctBy { it.form })
+                cur.copy(ankiManual = (cur.ankiManual + ManualWord(form, english, spanish)).distinctBy { it.form })
             } ?: return@launch
             val doneMessage = note ?: "«$form» agregada a tarjetas para Anki."
             _state.update {
@@ -1426,30 +1448,27 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
 
     fun dismissManualWarning() = _state.update { it.copy(anki = it.anki.copy(manualWarning = null)) }
 
-    /** El significado en inglés para la tarjeta (como las de Maru), con respaldo offline (`verb_en.tsv`). */
-    private suspend fun englishMeaning(word: String, sentence: String): Pair<String, String?> {
-        val offline = withContext(Dispatchers.Default) {
-            runCatching { c.dictionary.englishGloss(word) }.getOrNull().orEmpty().trim()
-        }
-        val provider = c.explainProvider() ?: return if (offline.isNotEmpty()) {
-            offline to null
-        } else {
-            "" to "«$word» quedó sin significado en inglés: para eso, configura Gemini, Claude o Azure en Ajustes › IA."
-        }
+    /**
+     * Qué significa la palabra en [sentence], según la IA: en inglés (para la tarjeta, como las de Maru) y en español (para
+     * elegir el del diccionario, D-23; vacío sin oración o sin IA), y qué avisar. El inglés tiene respaldo offline:
+     * [offline], el del diccionario (`verb_en.tsv`) para la misma palabra que eligió la tarjeta entre las que se escriben igual.
+     */
+    private suspend fun meaningOf(word: String, sentence: String, offline: String): Triple<String, String, String?> {
+        fun without(reason: String) =
+            if (offline.isNotEmpty()) Triple(offline, "", null) else Triple("", "", "«$word» quedó sin significado en inglés: $reason")
+        val provider = c.explainProvider() ?: return without("para eso, configura Gemini, Claude o Azure en Ajustes › IA.")
         if (c.settings.usageToday(provider.first) >= c.settings.state.value.dailyLimit(provider.first)) {
-            return if (offline.isNotEmpty()) offline to null
-            else "" to "«$word» quedó sin significado en inglés: llegaste al límite diario de la IA."
+            return without("llegaste al límite diario de la IA.")
         }
         return try {
-            val raw = provider.second.complete(CorrectionRequest(Prompts.wordEnglish(word, sentence.ifBlank { null })))
+            val raw = provider.second.complete(CorrectionRequest(Prompts.wordMeaning(word, sentence.ifBlank { null })))
             c.settings.registerUse(provider.first)
-            val english = WorkbookParser.wordEnglish(raw).ifBlank { offline }
-            english to (if (english.isEmpty()) "«$word» quedó sin significado en inglés: la IA no lo dio." else null)
+            val (en, es) = WorkbookParser.wordMeaning(raw)
+            if (en.isBlank()) without("la IA no lo dio.").copy(second = es) else Triple(en, es, null)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (offline.isNotEmpty()) offline to null
-            else "" to "«$word» quedó sin significado en inglés: ${e.message ?: "la IA falló"}."
+            without("${e.message ?: "la IA falló"}.")
         }
     }
 
@@ -1474,14 +1493,15 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
 
     private var cardEditJob: Job? = null
 
-    /** Edita el significado en inglés, la oración o su traducción en una tarjeta de palabra antes de mandarla a Anki. */
-    fun editAnkiWord(wordKey: String, english: String, sentence: String, translation: String) {
+    /** Edita los significados, la oración o su traducción en una tarjeta de palabra antes de mandarla a Anki. */
+    fun editAnkiWord(wordKey: String, english: String, spanish: String, sentence: String, translation: String) {
         if (_state.value.anki.sending != null) return
         val previous = cardEditJob
         cardEditJob = viewModelScope.launch {
             previous?.join()
             if (_state.value.anki.sending != null) return@launch
-            val edit = WordEdit(english.trim(), sentence.trim(), translation.trim())
+            // Vacío: el que elige la app.
+            val edit = WordEdit(english.trim(), sentence.trim(), translation.trim(), spanish.trim().takeIf { it.isNotEmpty() })
             val updated = updateSession { cur ->
                 cur.copy(ankiWordEdits = cur.ankiWordEdits + (wordKey to edit))
             } ?: return@launch
@@ -1619,6 +1639,31 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         messageStage = null,
                     )
                 }
+            }
+        }
+    }
+
+    /** Suma el significado de una palabra a la tarjeta que ya tienes o, con [apart], le hace la suya (D-24). */
+    fun putInAnki(key: String, apart: Boolean) {
+        val a = _state.value.anki
+        val case = a.cases[key] ?: return
+        val card = a.words.firstOrNull { WorkbookCards.key(it.card) == key }?.card ?: return
+        if (a.sending != null) return
+        val step: (String) -> Unit = { text -> _state.update { it.copy(anki = it.anki.copy(sending = text, caseNote = key to text)) } }
+        step("Preparando…")
+        viewModelScope.launch {
+            val result = if (apart) c.anki.sendApart(card, a.wordDeck, step) else c.anki.addMeaning(card, case.note, step)
+            val done = result.sent || result.alreadyExists
+            if (done) updateSession { cur -> cur.copy(ankiSent = cur.ankiSent + key) }
+            _state.update {
+                it.copy(
+                    anki = it.anki.copy(
+                        sending = null,
+                        sent = it.anki.sent || result.sent,
+                        cases = if (done) it.anki.cases - key else it.anki.cases,
+                        caseNote = key to result.message,
+                    )
+                )
             }
         }
     }

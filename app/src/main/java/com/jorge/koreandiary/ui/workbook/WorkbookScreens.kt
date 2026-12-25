@@ -92,6 +92,7 @@ import com.jorge.koreandiary.ui.AppToggle
 import com.jorge.koreandiary.ui.CorrectionIntegrityNote
 import com.jorge.koreandiary.ui.DrillCard
 import com.jorge.koreandiary.ui.SpeakButton
+import com.jorge.koreandiary.ui.UnverifiedBadge
 import com.jorge.koreandiary.ui.rememberKoreanVoice
 import com.jorge.koreandiary.voice.KoreanSpeech
 import com.jorge.koreandiary.workbook.WorkbookPractice
@@ -523,6 +524,7 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                 if (state.reviews.isNotEmpty()) {
                     WorkbookReviewsPanel(
                         reviews = state.reviews,
+                        unverified = state.unverifiedReviews,
                         onWord = { vm.lookupWord(it, null) },
                         onGrammar = { vm.explainItem(it, isGrammar = true, meaning = null) },
                     )
@@ -532,6 +534,7 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                 PageGrammarCard(
                     grammar = hints.grammar,
                     known = state.knownGrammar,
+                    unverified = state.unverifiedGrammar,
                     selected = state.grammarSelection,
                     unit = hints.unit,
                     onToggle = vm::toggleGrammar,
@@ -684,6 +687,7 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                 if (state.reviews.isNotEmpty()) {
                     WorkbookReviewsPanel(
                         reviews = state.reviews,
+                        unverified = state.unverifiedReviews,
                         onWord = { vm.lookupWord(it, null) },
                         onGrammar = { vm.explainItem(it, isGrammar = true, meaning = null) },
                     )
@@ -739,6 +743,7 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                     onSend = { vm.sendToAnki() },
                     onSync = ::syncAnki,
                     onDecks = vm::setAnkiDecks,
+                    onPut = vm::putInAnki,
                 )
             }
         }
@@ -810,6 +815,7 @@ private fun StageFeedback(
 @Composable
 private fun WorkbookReviewsPanel(
     reviews: List<RecordedReview>,
+    unverified: Set<String>,
     onWord: (String) -> Unit,
     onGrammar: (String) -> Unit,
 ) {
@@ -837,6 +843,7 @@ private fun WorkbookReviewsPanel(
                 buildString {
                     append("REPASADO · ${reviews.size}")
                     if (failed > 0) append(" · $failed ${if (failed == 1) "fallo" else "fallos"}")
+                    if (unverified.isNotEmpty()) append(" · ${unverified.size} sin diccionario")
                 },
                 style = MaterialTheme.typography.labelMedium,
                 color = if (failed > 0) scheme.error else scheme.onSurface,
@@ -854,7 +861,7 @@ private fun WorkbookReviewsPanel(
                         else -> "✓"
                     }
                     AppTag(
-                        text = "$badge ${item.label}",
+                        text = "$badge ${item.label}" + if (item.label in unverified) " · no en dicc." else "",
                         accent = item.isFailed || item.isNew,
                         fontSize = 14.sp,
                     ) {
@@ -1051,6 +1058,7 @@ private fun ZoomDialog(file: File, photoVersion: Int, onClose: () -> Unit) {
 private fun PageGrammarCard(
     grammar: List<WorkbookGrammar>,
     known: Set<String>,
+    unverified: Set<String>,
     selected: Set<String>,
     unit: Int?,
     onToggle: (String) -> Unit,
@@ -1087,6 +1095,7 @@ private fun PageGrammarCard(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(g.form, fontSize = 17.sp, fontWeight = if (g.focus) FontWeight.SemiBold else FontWeight.Normal)
                         if (g.focus) Text("★", color = scheme.secondary)
+                        if (g.form in unverified) UnverifiedBadge()
                     }
                     val detail = listOfNotNull(g.meaning, g.where, if (isKnown) "ya en tu lista" else null).joinToString(" · ")
                     if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
@@ -1094,6 +1103,13 @@ private fun PageGrammarCard(
                 // Cómo se usa: el diccionario primero, como en el resto de la app.
                 AppTextButton(onClick = { onExplain(g.form, g.meaning) }) { Text("Ver") }
             }
+        }
+        if (unverified.isNotEmpty()) {
+            Text(
+                "«No en dicc.»: no aparece en el diccionario ni en el estándar. Mira en el libro si se leyó bien antes de agregarla.",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.error,
+            )
         }
         if (toAdd > 0) {
             AppButton(onClick = onAdd, modifier = Modifier.padding(top = 4.dp)) {
@@ -1365,6 +1381,6 @@ private fun VocabCard(forms: List<String>, gloss: Map<String, String>, onWord: (
                 AppTag(if (meaning != null) "$form · $meaning" else form, fontSize = 15.sp) { onWord(form, meaning) }
             }
         }
-        Text("El significado es el del diccionario; si no la tiene, el de la IA.", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+        Text("El significado es el del diccionario para esa oración; si no lo tiene, el de la IA.", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
     }
 }

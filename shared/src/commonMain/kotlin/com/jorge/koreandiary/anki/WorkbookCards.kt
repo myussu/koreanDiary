@@ -9,10 +9,12 @@ import com.jorge.koreandiary.dictionary.GrammarMatch
 import com.jorge.koreandiary.dictionary.KoreanDictionary
 import com.jorge.koreandiary.dictionary.LexicalIntegrity
 import com.jorge.koreandiary.dictionary.NounParticles
+import com.jorge.koreandiary.dictionary.PeruSpanish
 import com.jorge.koreandiary.dictionary.SentenceAnalyzer
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
 import com.jorge.koreandiary.dictionary.VerbUsage
 import com.jorge.koreandiary.dictionary.WordPrefix
+import com.jorge.koreandiary.dictionary.WordSense
 import com.jorge.koreandiary.review.Cloze
 import com.jorge.koreandiary.review.ClozeKind
 import com.jorge.koreandiary.review.DictionaryCloze
@@ -28,12 +30,18 @@ enum class SentenceOrigin(val label: String) {
     HINT("Ejemplo de pista"),
 }
 
-/** Una palabra propuesta para Anki. [verified]: existe en el estándar o en el 한국어기초사전. */
+/**
+ * Una palabra propuesta para Anki. [verified]: existe en el estándar o en el 한국어기초사전. [meaningByAi]: el significado en
+ * español lo dio la IA porque ninguno del diccionario es ese (D-23): se avisa para que lo revises ([WorkbookCards.aiMeaningNote]).
+ * [hint]: para saber si una tarjeta que ya tienes dice lo mismo ([CardMeanings.caseOf]).
+ */
 data class WordProposal(
     val card: WordCard,
     val preselected: Boolean,
     val verified: Boolean = true,
     val edited: Boolean = false,
+    val meaningByAi: Boolean = false,
+    val hint: MeaningHint = MeaningHint(),
 )
 
 /** Una oración propuesta para Anki. [rawKey]: clave original antes de cualquier edición manual. */
@@ -48,20 +56,28 @@ data class SentenceProposal(
 /** Edición manual de una oración antes de mandarla a Anki. */
 data class SentenceEdit(val sentence: String, val translation: String)
 
-/** Edición manual de una tarjeta de palabra (significado en inglés, oración y traducción) antes de mandarla a Anki. */
-data class WordEdit(val english: String, val sentence: String, val translation: String)
+/**
+ * Edición manual de una tarjeta de palabra antes de mandarla a Anki: los significados, la oración y su traducción.
+ * [spanish] en null: el que elige la app (las ediciones de antes de 2026-12-24 no lo traen).
+ */
+data class WordEdit(val english: String, val sentence: String, val translation: String, val spanish: String? = null)
 
 /**
  * Las tarjetas que propone una página del workbook, en el formato de Maru ([MaruCards]): las palabras
  * impresas (con la oración de la página donde aparecen) y las oraciones (tus respuestas ya corregidas, las
  * respuestas modelo y los ejemplos de las pistas). Lo que el diccionario sabe sale de él, sin IA: el
  * significado en español, la categoría, el nivel, cómo se pronuncia y, en las oraciones, cada palabra con sus
- * piezas. La IA da el inglés (significado y traducciones), como en las tarjetas que Maru hace en la PC.
+ * piezas. La IA da el inglés (significado y traducciones), como en las tarjetas que Maru hace en la PC, y dice qué
+ * significa cada palabra en su oración: con eso se elige el significado del diccionario, y si no lo tiene va lo suyo (D-23).
  */
 object WorkbookCards {
     const val TAG = "diario"
     const val WORKBOOK_TAG = "diario::workbook"
     const val STUDY_TAG = "diario::estudio"
+
+    /** El aviso de una palabra cuyo significado no es del diccionario ([WordProposal.meaningByAi]). */
+    fun aiMeaningNote(card: WordCard): String =
+        "«${card.meaningEs}», según la IA: no coincide con los del diccionario. Revísalo antes de enviarla."
 
     /** Tarjeta `Maru Korean` a partir de una palabra de Estudio (sin IA: usa diccionario, estándar y tus oraciones). */
     fun studyWordCard(
@@ -76,30 +92,36 @@ object WorkbookCards {
         month: String,
     ): WordCard {
         val base = form.trim()
-        val entry = dictionary?.entries(base)?.firstOrNull { !it.grammar }
-        val pos = englishPos(entry?.pos) ?: englishKind(kind)
-        val verb = entry?.isVerb == true || kind == "verbo" || kind == "adjetivo"
+        val verb = isVerb(base, kind, dictionary)
         val candidateSentence = sentence?.trim().orEmpty()
         // Nunca adjuntar a la tarjeta de Anki una oración que realmente no contenga la palabra.
-        val cleanSentence = if (candidateSentence.isNotEmpty() && mentions(candidateSentence, base, verb, dictionary, analyzer)) {
-            candidateSentence
-        } else ""
-        val gloss = meaningEs?.trim()?.takeIf { it.isNotEmpty() }
-            ?: dictionary?.let { runCatching { SentenceBreakdown.gloss(it, base) }.getOrNull() }.orEmpty()
+        val at = if (candidateSentence.isEmpty()) null else startOf(candidateSentence, base, verb, dictionary, analyzer)
+        val cleanSentence = if (at != null) candidateSentence else ""
+        // Entre varias que se escriben igual, la que dicen tu tipo y tu significado (D-22): 크다 adjetivo no es «crecer».
+        val choice = senseOf(dictionary, base, kind, meaningEs, cleanSentence, at, typeFirst = true)
+        val entry = choice?.entry
+        val pos = englishPos(entry?.pos) ?: englishKind(kind)
+        val saved = meaningEs?.trim()?.takeIf { it.isNotEmpty() }
+            ?.takeUnless { m -> dictionary != null && runCatching { WordSense.filledFromAnother(dictionary, base, kind, m) }.getOrDefault(false) }
+        val gloss = saved ?: choice?.gloss.orEmpty()
         val cardLevel = level.takeUnless { it.isBlank() || it == "desconocido" }
             ?: catalog?.let { runCatching { it.word(base) }.getOrNull() }?.let { "${it.level}급" }
             ?: entry?.level?.let(::dictionaryLevel).orEmpty()
         val verbUsage = if (pos == "verb" || entry?.pos == "동사") {
-            dictionary?.let { runCatching { VerbUsage.analyze(it, base, sentence = cleanSentence, meaningEs = gloss) }.getOrNull() }
+            dictionary?.let {
+                runCatching {
+                    VerbUsage.analyze(it, base, sentence = cleanSentence, meaningEs = gloss, preferredHomonym = choice?.homonym)
+                }.getOrNull()
+            }
         } else null
         val cardUsage = dictionary?.let { runCatching { WordPrefix.combinedUsage(it, base, verbUsage) }.getOrNull() }
             ?: verbUsage?.cardText.orEmpty()
         return WordCard(
             word = base,
-            surface = if (cleanSentence.isEmpty()) base else surfaceIn(cleanSentence, base, verb, dictionary, analyzer),
+            surface = at?.let { tokenAt(cleanSentence, it) } ?: base,
             meaningEn = "",
             meaningEs = gloss,
-            pronunciation = entry?.let { e -> runCatching { dictionary.detail(e)?.pronunciation }.getOrNull() }.orEmpty(),
+            pronunciation = entry?.let { e -> runCatching { dictionary?.detail(e)?.pronunciation }.getOrNull() }.orEmpty(),
             pos = pos.orEmpty(),
             usage = cardUsage,
             level = cardLevel,
@@ -140,24 +162,28 @@ object WorkbookCards {
         val (autoSentence, autoTranslation) = firstMentioning(
             candidates, form, verb, dictionary, analyzer, allowSingleFallback = false,
         ) ?: ("" to "")
-        val finalEnglish = customWord?.english?.trim()
-            ?: extra?.english?.trim()?.takeIf { it.isNotEmpty() }
-            ?: dictionary?.let { runCatching { it.englishGloss(form) }.getOrNull() }.orEmpty()
+        // Sin inglés de la IA (null), va el del diccionario para la misma palabra que se elija.
+        val finalEnglish = customWord?.english?.trim() ?: extra?.english?.trim()?.takeIf { it.isNotEmpty() }
         val finalSentence = customWord?.sentence?.trim() ?: autoSentence
         val finalTranslation = if (customWord != null) customWord.translation.trim() else autoTranslation
         val verified = LexicalIntegrity.isKnownWord(form, dictionary, catalog)
+        val (card, byAi, hint) = wordCard(
+            form, v.kind, v.meaning, customWord?.spanish, finalEnglish, finalSentence, finalTranslation, dictionary, catalog, analyzer, source, month,
+        )
         WordProposal(
-            wordCard(form, v.kind, v.meaning, finalEnglish, finalSentence, finalTranslation, dictionary, catalog, analyzer, source, month),
+            card,
             // Si la lectura de la página no aparece en el diccionario ni en el estándar, no entra premarcada para Anki.
             preselected = verified,
             verified = verified,
             edited = customWord != null,
+            meaningByAi = byAi,
+            hint = hint,
         )
     }
 
     /**
      * Una palabra que agregas tú porque la página no la trajo (los verbos y adjetivos de un recuadro, como
-     * 강하다), con [english] (su significado en inglés, si ya se sabe). Se busca en el diccionario (si
+     * 강하다), con [english] y [spanish] (qué significa en su oración, si ya lo dijo la IA). Se busca en el diccionario (si
      * escribes 강한, entra 강하다) y va con la primera oración de la página que la usa, con su traducción. Null
      * si no escribiste nada.
      */
@@ -173,6 +199,7 @@ object WorkbookCards {
         month: String,
         edits: Map<String, SentenceEdit> = emptyMap(),
         wordEdits: Map<String, WordEdit> = emptyMap(),
+        spanish: String = "",
     ): WordProposal? {
         val typed = written.trim().trim('.', ',', '!', '?')
         if (typed.isEmpty()) return null
@@ -187,16 +214,21 @@ object WorkbookCards {
         val (autoSentence, autoTranslation) = firstMentioning(
             pageSentences(hints, review, edits), form, verb, dictionary, analyzer, allowSingleFallback = false,
         ) ?: ("" to "")
-        val finalEnglish = customWord?.english?.trim()
-            ?: english.trim().ifEmpty { dictionary?.let { runCatching { it.englishGloss(form) }.getOrNull() }.orEmpty() }
+        val finalEnglish = customWord?.english?.trim() ?: english.trim().takeIf { it.isNotEmpty() }
         val finalSentence = customWord?.sentence?.trim() ?: autoSentence
         val finalTranslation = if (customWord != null) customWord.translation.trim() else autoTranslation
         val verified = LexicalIntegrity.isKnownWord(form, dictionary, catalog)
+        val (card, byAi, hint) = wordCard(
+            form, null, spanish.trim().takeIf { it.isNotEmpty() }, customWord?.spanish, finalEnglish, finalSentence, finalTranslation,
+            dictionary, catalog, analyzer, source, month,
+        )
         return WordProposal(
-            wordCard(form, null, null, finalEnglish, finalSentence, finalTranslation, dictionary, catalog, analyzer, source, month),
+            card,
             preselected = true,
             verified = verified,
             edited = customWord != null,
+            meaningByAi = byAi,
+            hint = hint,
         )
     }
 
@@ -234,15 +266,45 @@ object WorkbookCards {
     ): Pair<String, String>? = sentences.firstOrNull { mentions(it.first, form, verb, dictionary, analyzer) }
         ?: if (allowSingleFallback && sentences.size == 1) sentences.first() else null
 
-    private fun isVerb(form: String, kind: String?, dictionary: KoreanDictionary?): Boolean =
+    internal fun isVerb(form: String, kind: String?, dictionary: KoreanDictionary?): Boolean =
         dictionary?.entries(form)?.firstOrNull { !it.grammar }?.isVerb == true || kind == "verbo" || kind == "adjetivo"
 
-    /** La tarjeta de una palabra: lo que sabe el diccionario y el estándar, y lo que dio la IA. */
+    /** Qué palabra del diccionario es [form] y qué significa ([WordSense.of]); [at]: dónde empieza en [sentence]. */
+    internal fun senseOf(
+        dictionary: KoreanDictionary?,
+        form: String,
+        kind: String?,
+        meaning: String?,
+        sentence: String,
+        at: Int?,
+        typeFirst: Boolean = false,
+        inSentence: Boolean = false,
+    ): WordSense.Choice? =
+        dictionary?.let { runCatching { WordSense.of(it, form, kind, meaning, sentence, at, typeFirst, inSentence) }.getOrNull() }
+
+    /**
+     * Cómo más se dice el significado que lleva una tarjeta: las otras traducciones de su sentido en el diccionario y lo
+     * primero que dijo la IA ([said]), que fue lo que eligió ese sentido.
+     */
+    internal fun hintOf(choice: WordSense.Choice?, said: String?): MeaningHint {
+        val lemma = choice?.takeIf { !it.byAi }?.sense?.lemma
+        val first = said?.split(',', ';', '/')?.firstOrNull()
+        return MeaningHint(choice?.homonym, listOfNotNull(lemma, lemma?.let(PeruSpanish::adaptLemma), first).filter { it.isNotBlank() }.joinToString(", "))
+    }
+
+    /** Una tarjeta de palabra, si su significado en español es el de la IA y lo que se sabe de él. */
+    private data class Built(val card: WordCard, val byAi: Boolean, val hint: MeaningHint)
+
+    /**
+     * La tarjeta de una palabra: lo que sabe el diccionario y el estándar, y lo que dio la IA. [spanish]: el significado
+     * que escribiste tú, que manda. [english] en null: no se sabe, va el del diccionario (los verbos y adjetivos lo tienen).
+     */
     private fun wordCard(
         form: String,
         kind: String?,
         aiMeaning: String?,
-        english: String,
+        spanish: String?,
+        english: String?,
         sentence: String,
         translation: String,
         dictionary: KoreanDictionary?,
@@ -250,27 +312,33 @@ object WorkbookCards {
         analyzer: SentenceAnalyzer?,
         source: String,
         month: String,
-    ): WordCard {
-        val entry = dictionary?.entries(form)?.firstOrNull { !it.grammar }
+    ): Built {
+        val verb = isVerb(form, kind, dictionary)
+        val at = if (sentence.isEmpty()) null else startOf(sentence, form, verb, dictionary, analyzer)
+        val typed = spanish?.trim()?.takeIf { it.isNotEmpty() }
+        // Lo que dijo la IA (o tú) elige entre las que se escriben igual (눈 «nieve», no «ojo»; D-22).
+        val choice = senseOf(dictionary, form, kind, typed ?: aiMeaning, sentence, at, inSentence = true)
+        val entry = choice?.entry
         val pos = englishPos(entry?.pos) ?: kind?.let(::englishKind)
-        val verb = entry?.isVerb == true || kind == "verbo" || kind == "adjetivo"
-        // Del diccionario primero (datos fijos, no de la IA); si no la tiene, lo que dijo la IA.
-        val glossEs = dictionary?.let { runCatching { SentenceBreakdown.gloss(it, form) }.getOrNull() } ?: aiMeaning?.trim().orEmpty()
+        // Del diccionario primero (datos fijos, no de la IA); si no tiene ese significado, lo que dijo la IA (D-23).
+        val glossEs = typed ?: choice?.gloss ?: aiMeaning?.trim().orEmpty()
+        val byAi = typed == null && glossEs.isNotEmpty() && (choice?.gloss == null || choice.byAi)
+        val meaningEn = english ?: entry?.let { e -> runCatching { dictionary?.englishGloss(form, e.homonym) }.getOrNull() }.orEmpty()
         val verbUsage = if (pos == "verb" || entry?.pos == "동사") {
             dictionary?.let {
                 runCatching {
-                    VerbUsage.analyze(it, form, sentence = sentence, meaningEn = english, meaningEs = glossEs)
+                    VerbUsage.analyze(it, form, sentence = sentence, meaningEn = meaningEn, meaningEs = glossEs, preferredHomonym = choice?.homonym)
                 }.getOrNull()
             }
         } else null
         val cardUsage = dictionary?.let { runCatching { WordPrefix.combinedUsage(it, form, verbUsage) }.getOrNull() }
             ?: verbUsage?.cardText.orEmpty()
-        return WordCard(
+        val card = WordCard(
             word = form,
-            surface = if (sentence.isEmpty()) form else surfaceIn(sentence, form, verb, dictionary, analyzer),
-            meaningEn = english.trim(),
+            surface = at?.let { tokenAt(sentence, it) } ?: form,
+            meaningEn = meaningEn.trim(),
             meaningEs = glossEs,
-            pronunciation = entry?.let { e -> runCatching { dictionary.detail(e)?.pronunciation }.getOrNull() }.orEmpty(),
+            pronunciation = entry?.let { e -> runCatching { dictionary?.detail(e)?.pronunciation }.getOrNull() }.orEmpty(),
             pos = pos.orEmpty(),
             usage = cardUsage,
             level = catalog?.let { runCatching { it.word(form) }.getOrNull() }?.let { "${it.level}급" }
@@ -280,11 +348,13 @@ object WorkbookCards {
             source = source,
             tags = MaruCards.tags(listOfNotNull(TAG, WORKBOOK_TAG, pos?.let(MaruCards::posTag), verbUsage?.ankiTag, "added::$month")),
         )
+        return Built(card, byAi, hintOf(choice, typed ?: aiMeaning))
     }
 
     /**
      * Las oraciones de la página, sin repetir: primero tus respuestas (ya corregidas: vienen marcadas), después
-     * las respuestas modelo y los ejemplos de las pistas (sin marcar: son muchas y no todas sirven).
+     * las respuestas modelo y los ejemplos de las pistas (sin marcar: son muchas y no todas sirven). [meanings]: qué
+     * significan las palabras que agregaste o editaste tú, por su forma; mandan sobre lo que dijo la IA.
      */
     fun sentences(
         hints: WorkbookHints,
@@ -295,6 +365,7 @@ object WorkbookCards {
         source: String,
         month: String,
         edits: Map<String, SentenceEdit> = emptyMap(),
+        meanings: Map<String, String> = emptyMap(),
     ): List<SentenceProposal> {
         val tags = MaruCards.tags(listOf(TAG, "sentence", WORKBOOK_TAG, "added::$month"))
         // La gramática de la lección (una o varias formas): la elegida o la que la IA marcó con ★.
@@ -307,6 +378,8 @@ object WorkbookCards {
             hints.grammar.forEach { add(it.form to it.meaning.orEmpty()) }
             hints.exercises.forEach { e -> e.hints.filter { it.isGrammar }.forEach { add(it.form to it.use) } }
         }.distinctBy { it.first }
+        // Las palabras impresas ya traen su significado: en la oración, el mismo que en su tarjeta.
+        val vocab = hints.vocab.associate { it.form.trim() to it.meaning.orEmpty() } + meanings
 
         fun grammarOf(sentence: String): List<GrammarNote> = known.filter { (form, _) ->
             matchesGrammar(sentence, form, dictionary)
@@ -315,7 +388,7 @@ object WorkbookCards {
         fun card(sentence: String, translation: String, extra: List<GrammarNote>) = SentenceCard(
             sentence = sentence,
             translation = translation.trim(),
-            words = dictionary?.let { wordsOf(it, sentence, analyzer) }.orEmpty(),
+            words = dictionary?.let { wordsOf(it, sentence, analyzer, vocab) }.orEmpty(),
             grammar = (grammarOf(sentence) + extra).distinctBy { it.head.ifEmpty { it.body } },
             source = source,
             tags = tags,
@@ -408,7 +481,7 @@ object WorkbookCards {
         startOf(sentence, form, verb, dictionary, analyzer) != null
 
     /** Dónde usa [sentence] la palabra [form]; null si no la usa. */
-    private fun startOf(sentence: String, form: String, verb: Boolean, dictionary: KoreanDictionary?, analyzer: SentenceAnalyzer?): Int? {
+    internal fun startOf(sentence: String, form: String, verb: Boolean, dictionary: KoreanDictionary?, analyzer: SentenceAnalyzer?): Int? {
         if (form.isEmpty()) return null
         val kind = if (verb) ClozeKind.VERB else ClozeKind.WORD
         if (dictionary != null && dictionary.isWord(form)) {
@@ -455,9 +528,17 @@ object WorkbookCards {
             .distinct()
     }
 
-    /** Cada palabra de la oración con su forma de diccionario, su significado y sus piezas, como el campo `Words` de Maru. */
-    fun wordsOf(dictionary: KoreanDictionary, sentence: String, analyzer: SentenceAnalyzer?): List<SentenceWord> {
-        val result = runCatching { SentenceBreakdown.of(dictionary, sentence, analyzer) }.getOrNull() ?: return emptyList()
+    /**
+     * Cada palabra de la oración con su forma de diccionario, su significado y sus piezas, como el campo `Words` de Maru.
+     * [known]: qué significan las que ya se explicaron, por su forma de diccionario ([SentenceBreakdown.of]).
+     */
+    fun wordsOf(
+        dictionary: KoreanDictionary,
+        sentence: String,
+        analyzer: SentenceAnalyzer?,
+        known: Map<String, String> = emptyMap(),
+    ): List<SentenceWord> {
+        val result = runCatching { SentenceBreakdown.of(dictionary, sentence, analyzer, known) }.getOrNull() ?: return emptyList()
         return result.words.mapNotNull { w ->
             val lemma = w.lemma?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             val pieces = w.grammar.joinToString(" + ") { p -> if (p.label.isNullOrBlank()) p.form else "${p.form} (${p.label})" }

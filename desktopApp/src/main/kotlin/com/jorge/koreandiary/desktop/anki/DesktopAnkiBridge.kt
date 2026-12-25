@@ -3,12 +3,14 @@ package com.jorge.koreandiary.desktop.anki
 import com.jorge.koreandiary.anki.AnkiBatchOutcome
 import com.jorge.koreandiary.anki.AnkiCardInfo
 import com.jorge.koreandiary.anki.AnkiDecks
+import com.jorge.koreandiary.anki.AnkiNote
 import com.jorge.koreandiary.anki.AnkiRefreshResult
 import com.jorge.koreandiary.anki.AnkiSendResult
 import com.jorge.koreandiary.anki.AnkiSnapshot
 import com.jorge.koreandiary.anki.AnkiStage
 import com.jorge.koreandiary.anki.AnkiStudyBridge
 import com.jorge.koreandiary.anki.CardAudio
+import com.jorge.koreandiary.anki.CardMeanings
 import com.jorge.koreandiary.anki.SentenceCard
 import com.jorge.koreandiary.anki.WordCard
 import com.jorge.koreandiary.anki.WorkbookCards
@@ -23,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -44,6 +47,8 @@ class DesktopAnkiBridge(
     private val onSnapshotChanged: () -> Unit,
     private val client: AnkiConnectClient = AnkiConnectClient(),
     private val audio: DesktopAnkiAudio? = null,
+    /** De qué perfil de Anki es la foto; es de esta PC, no se sincroniza. */
+    private val profileFile: File = File(statusFile.absoluteFile.parentFile, "anki-perfil.json"),
 ) : AnkiStudyBridge {
 
     private val _status = MutableStateFlow(loadDisk())
@@ -62,9 +67,24 @@ class DesktopAnkiBridge(
         }
     }
 
-    override suspend fun refresh(existingForms: Set<String>): AnkiRefreshResult {
+    /** El perfil de Anki de donde salió la foto; null si todavía no se sabe. */
+    @Volatile private var yourProfile: String? = loadProfile()
+
+    override suspend fun refresh(existingForms: Set<String>, acceptOther: Boolean): AnkiRefreshResult {
         return try {
+            val open = client.activeProfile()
             val (snapshot, allWords) = client.readOwnVocab()
+            val known = _status.value?.cards?.keys.orEmpty()
+            val still = known.count { it in snapshot.cards }
+            if (!acceptOther && !sameCollection(known.size, still, sameName = open == null || open == yourProfile)) {
+                return AnkiRefreshResult(
+                    available = false,
+                    snapshot = _status.value,
+                    note = otherCollectionNote(open, known.size, still),
+                    otherCollection = true,
+                )
+            }
+            rememberProfile(open)
             persist(snapshot)
             _status.value = snapshot
             onSnapshotChanged()
@@ -82,19 +102,61 @@ class DesktopAnkiBridge(
         }
     }
 
+    /**
+     * ¿Lo que se acaba de leer es de tu colección de siempre? De [known] palabras que había, [still] siguen ahí. Con otro
+     * nombre de perfil tienen que estar casi todas (se renombró); con el mismo basta la mitad, porque pudiste borrar un
+     * mazo. Sin esto, abrir Anki en un perfil de prueba cambiaba tu lista y la mandaba al celular.
+     */
+    private fun sameCollection(known: Int, still: Int, sameName: Boolean): Boolean =
+        known < MIN_TO_COMPARE || still * 10 >= known * (if (sameName) 5 else 9)
+
+    private fun otherCollectionNote(open: String?, known: Int, still: Int): String {
+        val yours = yourProfile
+        val there = when (still) {
+            0 -> "no está ninguna de tus $known palabras"
+            1 -> "solo está 1 de tus $known palabras"
+            else -> "solo están $still de tus $known palabras"
+        }
+        return if (open == null || open == yours) {
+            "Ahora en Anki $there: no cambié nada. Si borraste o moviste esos mazos, pulsa «Usar lo que hay en Anki»."
+        } else {
+            "Anki tiene abierto el perfil «$open» y ahí $there: no cambié nada. " +
+                "Abre ${yours?.let { "«$it»" } ?: "tu perfil de siempre"} en Anki y pulsa «Actualizar Anki»."
+        }
+    }
+
+    /**
+     * Por qué no mandar nada: Anki tiene abierto un perfil que no es el tuyo. Null si es el tuyo o no se puede saber. La
+     * primera vez todavía no se sabe cuál es: lo dice una lectura.
+     */
+    private suspend fun wrongProfile(): String? {
+        val open = client.activeProfile() ?: return null
+        if (yourProfile == null) refresh(emptySet()).let { if (it.otherCollection) return it.note }
+        val yours = yourProfile
+        if (yours == null || yours == open) return null
+        return "Anki tiene abierto el perfil «$open», no «$yours»: no mandé nada. Cambia de perfil en Anki y vuelve a " +
+            "mandar; si ahora usas «$open», pulsa «Actualizar Anki» en Estudio."
+    }
+
     override suspend fun existingKeys(words: List<WordCard>, sentences: List<SentenceCard>): Set<String> {
         return try {
-            client.existingKeys(words, sentences)
+            if (wrongProfile() != null) knownKeys(words) else client.existingKeys(words, sentences)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            val known = _status.value?.cards ?: return emptySet()
-            words.filter { it.word.trim() in known }.map(WorkbookCards::key).toSet()
+            knownKeys(words)
         }
+    }
+
+    /** Las que ya estaban en la última foto: con Anki cerrado o en otro perfil. */
+    private fun knownKeys(words: List<WordCard>): Set<String> {
+        val known = _status.value?.cards ?: return emptySet()
+        return words.filter { it.word.trim() in known }.map(WorkbookCards::key).toSet()
     }
 
     override suspend fun sendWord(word: Word, deck: String, exampleSentence: String?): AnkiSendResult {
         return try {
+            wrongProfile()?.let { return AnkiSendResult(sent = false, message = it) }
             val card = withContext(Dispatchers.Default) {
                 WorkbookCards.studyWordCard(
                     form = word.baseForm,
@@ -169,6 +231,7 @@ class DesktopAnkiBridge(
             }
         }
         return try {
+            wrongProfile()?.let { return AnkiBatchOutcome.Sent(words = 0, sentences = 0, already = 0, keys = emptySet(), message = it) }
             progress("Comprobando duplicados en Anki…")
             val already = client.existingKeys(words, sentences)
             val newWords = words.filter { WorkbookCards.key(it) !in already }
@@ -269,6 +332,67 @@ class DesktopAnkiBridge(
         }
     }
 
+    override suspend fun wordNotes(forms: Collection<String>): List<AnkiNote> = try {
+        if (forms.isEmpty() || wrongProfile() != null) emptyList() else client.wordNotes(forms)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    override suspend fun addMeaning(card: WordCard, note: AnkiNote, progress: (String) -> Unit): AnkiSendResult = attempt {
+        // Antes de grabar el sonido, para no gastar cuota si la tarjeta ya no está o ya lo dice.
+        progress("Buscando tu tarjeta en Anki…")
+        val now = client.wordNotes(listOf(card.word)).firstOrNull { it.id == note.id } ?: error(CardMeanings.goneMessage(card))
+        if (now.says(card)) return@attempt CardMeanings.meaningResult(card, added = false, note = null)
+        val sounds = uploadSounds(listOf(card.sentence.trim()).filter { it.isNotEmpty() }, progress)
+        progress("Agregando el significado en Anki…")
+        val added = client.addMeaning(card, note.id, sounds.tags[card.sentence.trim()].orEmpty())
+        CardMeanings.meaningResult(card, added, sounds.note)
+    }
+
+    override suspend fun sendApart(card: WordCard, deck: String, progress: (String) -> Unit): AnkiSendResult = attempt {
+        progress("Buscando tus tarjetas en Anki…")
+        if (client.wordNotes(listOf(card.word)).any { it.says(card) }) return@attempt CardMeanings.meaningResult(card, added = false, note = null)
+        val sounds = uploadSounds(CardAudio.texts(listOf(card), emptyList()), progress)
+        progress("Agregando la tarjeta en Anki…")
+        // Las dos cosas o ninguna, aunque cierres la pantalla a la mitad.
+        withContext(NonCancellable) {
+            client.sendWord(
+                card = card,
+                deck = deck,
+                wordAudio = sounds.tags[card.word.trim()].orEmpty(),
+                sentenceAudio = sounds.tags[card.sentence.trim()].orEmpty(),
+                apart = true,
+            )
+            val other = otherCardNote { client.tellApart(card.word) }
+            CardMeanings.apartResult(card, deck, listOfNotNull(sounds.note, other).joinToString(" ").ifEmpty { null })
+        }
+    }
+
+    /** La tarjeta nueva ya está: que la otra no se pueda cambiar no la deshace, se avisa. */
+    private suspend fun otherCardNote(change: suspend () -> Unit): String? = try {
+        change()
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        "La otra no se pudo cambiar: ${e.message ?: e.javaClass.simpleName}"
+    }
+
+    /** Escribe en Anki solo con tu perfil abierto y dice en palabras simples lo que falle. */
+    private suspend fun attempt(write: suspend () -> AnkiSendResult): AnkiSendResult = try {
+        wrongProfile()?.let { AnkiSendResult(sent = false, message = it) } ?: write()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        val msg = when (e) {
+            is ConnectException, is SocketTimeoutException -> "Abre Anki en esta PC (con AnkiConnect activo) para cambiar tus tarjetas."
+            else -> e.message ?: "No se pudo cambiar la tarjeta en Anki."
+        }
+        AnkiSendResult(sent = false, message = msg)
+    }
+
     private data class UploadedAudio(val tags: Map<String, String>, val note: String?)
 
     private suspend fun uploadSounds(texts: List<String>, progress: (String) -> Unit): UploadedAudio {
@@ -314,18 +438,35 @@ class DesktopAnkiBridge(
     private fun loadDisk(): AnkiSnapshot? =
         if (!statusFile.isFile) null else runCatching { AnkiSnapshot.decode(statusFile.readText()) }.getOrNull()
 
-    private suspend fun persist(snapshot: AnkiSnapshot) = withContext(Dispatchers.IO) {
-        statusFile.parentFile?.mkdirs()
-        val tmp = Files.createTempFile(statusFile.parentFile.toPath(), statusFile.name, ".tmp")
+    private fun loadProfile(): String? =
+        if (!profileFile.isFile) null
+        else runCatching { JSONObject(profileFile.readText()).optString("perfil").takeIf { it.isNotBlank() } }.getOrNull()
+
+    private suspend fun rememberProfile(name: String?) {
+        if (name == null || name == yourProfile) return
+        write(profileFile, JSONObject().put("perfil", name).toString())
+        yourProfile = name
+    }
+
+    private suspend fun persist(snapshot: AnkiSnapshot) = write(statusFile, snapshot.encode())
+
+    private suspend fun write(file: File, text: String) = withContext(Dispatchers.IO) {
+        file.parentFile?.mkdirs()
+        val tmp = Files.createTempFile(file.absoluteFile.parentFile.toPath(), file.name, ".tmp")
         try {
-            Files.writeString(tmp, snapshot.encode())
+            Files.writeString(tmp, text)
             try {
-                Files.move(tmp, statusFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                Files.move(tmp, file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             } catch (_: Exception) {
-                Files.move(tmp, statusFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                Files.move(tmp, file.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
         } finally {
             Files.deleteIfExists(tmp)
         }
+    }
+
+    private companion object {
+        /** Con menos palabras que estas no se puede decir si es otra colección. */
+        const val MIN_TO_COMPARE = 10
     }
 }

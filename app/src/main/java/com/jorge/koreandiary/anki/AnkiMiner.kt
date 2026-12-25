@@ -121,8 +121,7 @@ class AnkiMiner(private val c: AppContainer) {
 
         val audio = sounds(CardAudio.texts(newWords, newSentences), progress)
         progress("Pasando el audio a AnkiDroid…")
-        val sound = mutableMapOf<String, String>()
-        for ((text, file) in audio.files) runCatching { droid.addSound(file) }.getOrNull()?.let { sound[text] = it }
+        val sound = stored(audio)
         val lostAudio = audio.files.size - sound.size
 
         progress("Agregando las tarjetas…")
@@ -149,13 +148,81 @@ class AnkiMiner(private val c: AppContainer) {
         val missingUsageField = wt != null && "Usage" !in wt.fields && newWords.any { it.usage.isNotBlank() }
         val note = listOfNotNull(
             audio.note,
-            if (lostAudio > 0) "AnkiDroid no aceptó $lostAudio audios: esas tarjetas van sin sonido." else null,
+            lostNote(lostAudio),
             if (missingUsageField) "AnkiDroid aún tiene el formato anterior de «Maru Korean»: sincroniza Anki en tu PC para activar el campo Usage." else null,
         ).joinToString(" ").ifEmpty { null }
         Outcome.Sent(addedWords, addedSentences, alreadyKeys.size, sentKeys, note)
     }
 
+    /** Las tarjetas «Maru Korean» que AnkiDroid tiene de [forms], con lo que dice cada una. */
+    suspend fun wordNotes(forms: Collection<String>): List<AnkiNote> = withContext(Dispatchers.IO) {
+        if (!droid.installed() || !droid.permitted()) return@withContext emptyList()
+        runCatching {
+            droid.noteType(MaruCards.WORD_MODEL)?.let { notesOf(it, forms) }.orEmpty().map { it.toAnkiNote() }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun notesOf(type: AnkiDroid.NoteType, forms: Collection<String>) = droid.notes(type, forms.map { MaruCards.esc(it.trim()) })
+
+    private fun AnkiDroid.Note.toAnkiNote() = AnkiNote(id, MaruCards.plain(fields["Word"].orEmpty()).trim(), CardMeanings.meaningsOf(fields))
+
+    /** Suma el significado de [card] a la tarjeta [noteId] (D-24). Falla si AnkiDroid ya no la tiene. */
+    suspend fun addMeaning(card: WordCard, noteId: Long, progress: (String) -> Unit): AnkiSendResult = withContext(Dispatchers.IO) {
+        progress("Buscando tu tarjeta en AnkiDroid…")
+        val type = wordType()
+        fun now() = notesOf(type, listOf(card.word)).firstOrNull { it.id == noteId } ?: error(CardMeanings.goneMessage(card))
+        // Antes de grabar el sonido, para no gastar cuota si la tarjeta ya no está o ya lo dice.
+        if (now().toAnkiNote().says(card)) return@withContext CardMeanings.meaningResult(card, added = false, note = null)
+        val audio = sounds(listOf(card.sentence.trim()).filter { it.isNotEmpty() }, progress)
+        val sound = stored(audio)
+        progress("Agregando el significado…")
+        // Grabar tarda: se escribe sobre lo que la nota dice ahora.
+        val note = now()
+        val examples = CardMeanings.withMeaning(note.fields, card, sound[card.sentence.trim()].orEmpty())
+        if (examples != null) check(droid.update(type, note, mapOf("Examples" to examples))) { "AnkiDroid no cambió la tarjeta." }
+        CardMeanings.meaningResult(card, added = examples != null, note = noteOf(audio, sound))
+    }
+
+    /** Otra tarjeta para [card], una palabra distinta que se escribe igual que una que ya tienes (D-24). */
+    suspend fun sendApart(card: WordCard, deck: String, progress: (String) -> Unit): AnkiSendResult = withContext(Dispatchers.IO) {
+        progress("Buscando tus tarjetas en AnkiDroid…")
+        val type = wordType()
+        if (notesOf(type, listOf(card.word)).any { it.toAnkiNote().says(card) }) {
+            return@withContext CardMeanings.meaningResult(card, added = false, note = null)
+        }
+        val deckId = droid.deckId(deck) ?: error("AnkiDroid no pudo abrir el mazo «$deck».")
+        val audio = sounds(CardAudio.texts(listOf(card), emptyList()), progress)
+        val sound = stored(audio)
+        progress("Agregando la tarjeta…")
+        val fields = CardMeanings.apart(MaruCards.wordFields(card, sound[card.word.trim()].orEmpty(), sound[card.sentence.trim()].orEmpty()))
+        check(droid.addNotes(type, deckId, listOf(MaruCards.inOrder(type.fields, fields) to card.tags)) == 1) { "AnkiDroid no agregó la tarjeta." }
+        // La tarjeta nueva ya está: que la otra no se pueda cambiar no la deshace, se avisa.
+        val other = runCatching {
+            for (note in notesOf(type, listOf(card.word))) {
+                CardMeanings.withFront(note.fields)?.let { check(droid.update(type, note, mapOf("WordAudio" to it))) { "AnkiDroid no la cambió." } }
+            }
+        }.exceptionOrNull()?.let { "La otra no se pudo cambiar: ${it.message ?: it.javaClass.simpleName}" }
+        CardMeanings.apartResult(card, deck, listOfNotNull(noteOf(audio, sound), other).joinToString(" ").ifEmpty { null })
+    }
+
+    private fun wordType(): AnkiDroid.NoteType {
+        check(droid.installed()) { "AnkiDroid no está instalado." }
+        check(droid.permitted()) { "falta el permiso para usar AnkiDroid." }
+        return droid.noteType(MaruCards.WORD_MODEL) ?: error("Falta el tipo de nota «${MaruCards.WORD_MODEL}» en AnkiDroid.")
+    }
+
     private class Audio(val files: Map<String, File>, val note: String?)
+
+    /** Pasa los audios a AnkiDroid: el `[sound:…]` de cada texto que aceptó. */
+    private fun stored(audio: Audio): Map<String, String> = buildMap {
+        for ((text, file) in audio.files) runCatching { droid.addSound(file) }.getOrNull()?.let { put(text, it) }
+    }
+
+    private fun lostNote(lost: Int): String? =
+        if (lost > 0) "AnkiDroid no aceptó $lost audios: esas tarjetas van sin sonido." else null
+
+    private fun noteOf(audio: Audio, stored: Map<String, String>): String? =
+        listOfNotNull(audio.note, lostNote(audio.files.size - stored.size)).joinToString(" ").ifEmpty { null }
 
     /**
      * Un WAV por texto. Los ya grabados (en `cache/anki_audio`) no se piden de nuevo: reenviar después de un
@@ -169,7 +236,10 @@ class AnkiMiner(private val c: AppContainer) {
         val files = LinkedHashMap<String, File>()
         val left = mutableListOf<String>()
         for (t in texts) {
-            val cached = listOf(voice, SYSTEM_VOICE).map { File(dir, CardAudio.fileName(t, it)) }.firstOrNull { it.length() > 44 }
+            // Un audio en silencio o de otra cosa guardado antes se vuelve a grabar.
+            val cached = listOf(voice, SYSTEM_VOICE).firstNotNullOfOrNull { v ->
+                File(dir, CardAudio.fileName(t, v)).takeIf { it.length() > 44 && CardAudio.usable(it.readBytes(), t, v == SYSTEM_VOICE) }
+            }
             if (cached != null) files[t] = cached else left += t
         }
         if (left.isEmpty()) return Audio(files, null)
@@ -183,11 +253,10 @@ class AnkiMiner(private val c: AppContainer) {
                 progress("Grabando el audio con la voz de Gemini (${chunk.size} textos)…")
                 try {
                     val pcm = api.speech(CardAudio.request(chunk), s.listenTtsModel, voice, CardAudio.STYLE)
-                    val parts = withContext(Dispatchers.Default) {
-                        if (chunk.size == 1) listOf(CardAudio.trim(pcm)) else CardAudio.split(pcm, chunk)
-                    }
+                    val parts = withContext(Dispatchers.Default) { CardAudio.split(pcm, chunk) }
                     if (parts == null) {
-                        notes += "La voz de Gemini no dejó pausas claras entre los textos: se usó la voz del celular."
+                        notes += (if (chunk.size == 1) "La voz de Gemini no grabó bien «${chunk[0]}»" else "La voz de Gemini no dejó pausas claras entre los textos") +
+                            ": se usó la voz del celular."
                         continue
                     }
                     chunk.forEachIndexed { i, t ->
@@ -210,7 +279,9 @@ class AnkiMiner(private val c: AppContainer) {
                 for (t in left.toList()) {
                     // Aislar el error por texto: si falla uno, el resto igual obtiene su audio.
                     try {
-                        files[t] = write(dir, CardAudio.fileName(t, SYSTEM_VOICE), CardAudio.trim(system.synth(t)))
+                        val audio = CardAudio.trim(system.synth(t))
+                        if (!CardAudio.hasSound(audio)) throw java.io.IOException("la voz del celular no dijo nada.")
+                        files[t] = write(dir, CardAudio.fileName(t, SYSTEM_VOICE), audio)
                         left -= t
                     } catch (e: CancellationException) {
                         throw e

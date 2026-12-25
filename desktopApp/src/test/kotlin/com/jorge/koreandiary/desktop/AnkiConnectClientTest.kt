@@ -2,6 +2,7 @@ package com.jorge.koreandiary.desktop
 
 import com.jorge.koreandiary.anki.AnkiBatchOutcome
 import com.jorge.koreandiary.anki.AnkiStage
+import com.jorge.koreandiary.anki.CardAudio
 import com.jorge.koreandiary.anki.GrammarNote
 import com.jorge.koreandiary.anki.MaruCards
 import com.jorge.koreandiary.anki.SentenceCard
@@ -483,8 +484,8 @@ class AnkiConnectClientTest {
         val dir = Files.createTempDirectory("desktop_anki_audio").toFile()
         try {
             val calls = AtomicInteger(0)
-            // PCM no silencioso de ~100 ms a 24 kHz (4800 bytes)
-            val samplePcm = PcmAudio(ByteArray(4800) { i -> if (i % 2 == 0) 0 else 40 }, rate = 24000)
+            // PCM no silencioso de ~600 ms a 24 kHz (28800 bytes): lo que dura una palabra dicha.
+            val samplePcm = PcmAudio(ByteArray(28_800) { i -> if (i % 2 == 0) 0 else 40 }, rate = 24000)
             val audio = DesktopAnkiAudio(
                 cacheDir = dir,
                 settings = { AppSettings(fixedAi = false, voiceName = "Kore") },
@@ -519,6 +520,37 @@ class AnkiConnectClientTest {
             val res = silent.sounds(listOf("새단어"))
             assertTrue(res.files.isEmpty())
             assertTrue(res.note?.contains("sin audio") == true)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun desktopAnkiAudioDoesNotKeepASilentOrWrongSound() = runBlocking {
+        val dir = Files.createTempDirectory("desktop_anki_silent").toFile()
+        try {
+            fun pcm(ms: Int, high: Byte) = PcmAudio(ByteArray(24 * ms * 2) { i -> if (i % 2 == 0) 0 else high }, rate = 24000)
+            var answer = pcm(600, 0)
+            val audio = DesktopAnkiAudio(
+                cacheDir = dir,
+                settings = { AppSettings(fixedAi = false, voiceName = "Kore") },
+                geminiKey = { "fake-key" },
+                allowFixedResponses = false,
+                synthesizeGemini = { _, _, _, _ -> answer },
+                isWindows = false,
+            )
+            val silent = audio.sounds(listOf("미루다"))
+            assertTrue("Una tarjeta sin sonido antes que con silencio", silent.files.isEmpty())
+            assertEquals("La voz de Gemini no grabó bien «미루다».", silent.note)
+            answer = pcm(20_000, 40)
+            assertTrue("Veinte segundos no son una palabra", audio.sounds(listOf("미루다")).files.isEmpty())
+
+            // Uno en silencio que quedó guardado de antes se vuelve a grabar.
+            val cached = dir.resolve(CardAudio.fileName("미루다", "Kore")).apply { writeBytes(CardAudio.wav(pcm(600, 0))) }
+            answer = pcm(600, 40)
+            val again = audio.sounds(listOf("미루다"))
+            assertEquals(cached, again.files["미루다"])
+            assertTrue(CardAudio.usable(cached.readBytes(), "미루다", systemVoice = false))
         } finally {
             dir.deleteRecursively()
         }

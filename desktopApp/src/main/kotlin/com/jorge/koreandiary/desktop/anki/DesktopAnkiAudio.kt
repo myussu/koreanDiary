@@ -47,9 +47,9 @@ class DesktopAnkiAudio(
         val files = LinkedHashMap<String, File>()
         val left = mutableListOf<String>()
         for (t in clean) {
-            val cached = listOf(voice, WINDOWS_VOICE)
-                .map { File(cacheDir, CardAudio.fileName(t, it)) }
-                .firstOrNull { it.isFile && it.length() > WAV_HEADER_BYTES }
+            val cached = listOf(voice, WINDOWS_VOICE).firstNotNullOfOrNull { v ->
+                File(cacheDir, CardAudio.fileName(t, v)).takeIf { isUsable(it, t, systemVoice = v == WINDOWS_VOICE) }
+            }
             if (cached != null) files[t] = cached else left += t
         }
         if (left.isEmpty()) return@withContext Result(files, null)
@@ -65,12 +65,11 @@ class DesktopAnkiAudio(
                 progress("Grabando el audio con la voz de Gemini (${chunk.size} ${if (chunk.size == 1) "texto" else "textos"})…")
                 try {
                     val pcm = synthesizeGemini(chunk, model, voice, key)
-                    val parts = withContext(Dispatchers.Default) {
-                        if (chunk.size == 1) listOf(CardAudio.trim(pcm)) else CardAudio.split(pcm, chunk)
-                    }
+                    val parts = withContext(Dispatchers.Default) { CardAudio.split(pcm, chunk) }
                     if (parts == null) {
                         geminiFailed = true
-                        notes += "La voz de Gemini no dejó pausas claras entre los textos."
+                        notes += if (chunk.size == 1) "La voz de Gemini no grabó bien «${chunk[0]}»."
+                        else "La voz de Gemini no dejó pausas claras entre los textos."
                         continue
                     }
                     chunk.forEachIndexed { i, t ->
@@ -172,7 +171,7 @@ class DesktopAnkiAudio(
             val ready = LinkedHashMap<String, File>()
             for ((text, pair) in pending) {
                 val (tmp, target) = pair
-                if (tmp.isFile && tmp.length() > WAV_HEADER_BYTES) {
+                if (isUsable(tmp, text, systemVoice = true)) {
                     moveAtomically(tmp, target)
                     ready[text] = target
                 }
@@ -188,6 +187,10 @@ class DesktopAnkiAudio(
             pending.forEach { (_, pair) -> pair.first.delete() }
         }
     }
+
+    /** ¿Hay un WAV en [file] y suena a [text]? Uno en silencio guardado antes se vuelve a grabar. */
+    private fun isUsable(file: File, text: String, systemVoice: Boolean): Boolean =
+        file.isFile && file.length() > WAV_HEADER_BYTES && CardAudio.usable(file.readBytes(), text, systemVoice)
 
     private fun writeWav(dir: File, name: String, audio: PcmAudio): File {
         val file = File(dir, name)

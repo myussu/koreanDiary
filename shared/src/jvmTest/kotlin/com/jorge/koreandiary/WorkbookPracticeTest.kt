@@ -153,6 +153,25 @@ class WorkbookPracticeTest {
     }
 
     @Test
+    fun theListTakesTheSenseTheAiSaidFirst() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder<AppDatabase>().setDriver(BundledSQLiteDriver()).build()
+        try {
+            val study = StudyRepository(db, StandardCatalog { emptyList() }, KiwiFixtures.dictionary)
+            suspend fun saved(form: String, kind: String, said: String): String {
+                study.registerSeenWords(listOf(UsedItemDto(itemRef = null, form = form, kind = kind, correct = true, meaning = said)))
+                return db.studyDao().findWord(form)!!.meaning.orEmpty()
+            }
+            // Con una página entera la IA suele poner detrás otros significados de la palabra (D-23).
+            assertEquals("té", saved("차", "sustantivo", "té, carro"))
+            assertEquals("usar", saved("쓰다", "verbo", "usar, ponerse, escribir").substringBefore(','))
+            // Si nada de lo que dijo está en el diccionario, el más común: en tu lista nunca va lo de la IA.
+            assertEquals("ojo", saved("눈", "sustantivo", "pestaña"))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun blankFillingUsesFullSentenceForDrillWithoutCreditingPrintedWordsToFsrs() {
         val review = WorkbookReview(
             listOf(

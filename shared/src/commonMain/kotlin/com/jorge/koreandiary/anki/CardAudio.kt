@@ -2,6 +2,7 @@ package com.jorge.koreandiary.anki
 
 import com.jorge.koreandiary.listen.PcmAudio
 import com.jorge.koreandiary.listen.SilenceSplitter
+import com.jorge.koreandiary.listen.Wav
 import com.jorge.koreandiary.listen.sample
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
@@ -35,8 +36,8 @@ object CardAudio {
     }
 
     /**
-     * Una parte por texto, sin el silencio de las puntas. null si no hay una pausa entre cada texto: es mejor
-     * una tarjeta sin audio que con el de otra palabra.
+     * Una parte por texto, sin el silencio de las puntas. null si no hay una pausa entre cada texto o si alguna parte no
+     * puede ser su texto ([plausible]): es mejor una tarjeta sin audio que con el de otra palabra.
      */
     fun split(audio: PcmAudio, texts: List<String>): List<PcmAudio>? {
         if (texts.isEmpty()) return emptyList()
@@ -45,13 +46,30 @@ object CardAudio {
         val ranges = SilenceSplitter.atPauses(audio, weights) ?: return null
         if (ranges.size != texts.size) return null
         val parts = ranges.map { trim(audio.slice(it)) }
-        // Cada parte tiene que durar lo que su texto: dos palabras juntas o media palabra delatan un corte corrido.
-        val plausible = parts.indices.all { i -> parts[i].durationMs.toDouble() / weights[i] in MS_PER_UNIT }
-        return parts.takeIf { plausible }
+        return parts.takeIf { parts.indices.all { i -> plausible(parts[i], texts[i]) } }
+    }
+
+    /**
+     * ¿[audio] (sin el silencio de las puntas) puede ser [text] dicho en voz alta? Con sonido y con una duración
+     * razonable: dos palabras juntas o media palabra delatan un corte corrido, y la voz a veces devuelve silencio.
+     */
+    fun plausible(audio: PcmAudio, text: String): Boolean =
+        hasSound(audio) && audio.durationMs.toDouble() / (syllables(text) + 2) in MS_PER_UNIT
+
+    /** ¿Suena algo? El tramo más fuerte de una palabra grabada pasa de 1.000; el silencio no llega a [MIN_LOUDNESS]. */
+    fun hasSound(audio: PcmAudio): Boolean = (loudness(audio).maxOrNull() ?: 0.0) >= MIN_LOUDNESS
+
+    /** ¿Sirve el WAV ya guardado de [text]? La voz del sistema deja silencios en las puntas: de ella solo se pide que suene. */
+    fun usable(wav: ByteArray, text: String, systemVoice: Boolean): Boolean {
+        val audio = runCatching { Wav.parse(wav) }.getOrNull() ?: return false
+        return if (systemVoice) hasSound(audio) else plausible(audio, text)
     }
 
     /** Duración razonable por sílaba (más dos de arranque), con el respiro que deja [trim]. */
     private val MS_PER_UNIT = 40.0..600.0
+
+    /** El mismo mínimo con el que [SilenceSplitter] distingue la voz del silencio. */
+    private const val MIN_LOUDNESS = 200.0
 
     /** Sílabas de hangul; un texto sin hangul cuenta por sus letras. */
     fun syllables(text: String): Int {
@@ -61,11 +79,11 @@ object CardAudio {
 
     /** Quita el silencio del principio y del final, dejando un respiro de 80 ms. */
     fun trim(audio: PcmAudio): PcmAudio {
-        val frameBytes = (audio.rate * 20 / 1000) * 2
-        val frames = audio.data.size / frameBytes.coerceAtLeast(2)
-        if (frameBytes < 2 || frames < 3) return audio
-        val rms = DoubleArray(frames) { f -> frameRms(audio.data, f * frameBytes, frameBytes) }
-        val loudest = rms.maxOrNull() ?: return audio
+        val frameBytes = frameBytes(audio)
+        val rms = loudness(audio)
+        val frames = rms.size
+        if (frames < 3) return audio
+        val loudest = rms.max()
         if (loudest <= 0.0) return audio
         val quiet = loudest * 0.04
         val first = rms.indexOfFirst { it > quiet }.takeIf { it >= 0 } ?: return audio
@@ -74,6 +92,15 @@ object CardAudio {
         val from = (first - pad).coerceAtLeast(0) * frameBytes
         val to = ((last + 1 + pad).coerceAtMost(frames) * frameBytes).coerceAtMost(audio.data.size)
         return if (to - from >= 2) audio.slice(from until to) else audio
+    }
+
+    /** Bytes de 20 ms. */
+    private fun frameBytes(audio: PcmAudio): Int = (audio.rate * 20 / 1000) * 2
+
+    /** El volumen (RMS) de cada tramo de 20 ms. */
+    private fun loudness(audio: PcmAudio): DoubleArray {
+        val length = frameBytes(audio)
+        return if (length < 2) DoubleArray(0) else DoubleArray(audio.data.size / length) { f -> frameRms(audio.data, f * length, length) }
     }
 
     private fun frameRms(data: ByteArray, from: Int, length: Int): Double {
