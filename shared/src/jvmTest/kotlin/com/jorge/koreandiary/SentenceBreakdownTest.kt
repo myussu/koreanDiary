@@ -47,12 +47,12 @@ class SentenceBreakdownTest {
 
     @Test
     fun cadaPalabraConElSignificadoQueTieneAhi() {
-        // 수 de «se puede» no es «número», y 타다 con objeto es «montar», no «arder».
+        // 수 de «se puede» no es «número», y 타다 con objeto es «subir a», no «arder».
         val can = SentenceBreakdown.of(dictionary, "할 수 있어요.", analyzer).words.first { it.lemma == "수" }
         assertTrue(can.gloss.orEmpty(), can.gloss.orEmpty().contains("posibilidad"))
         for (kiwi in listOf(analyzer, null)) {
             val ride = SentenceBreakdown.of(dictionary, "비행기를 타고 왔어요.", kiwi).words[1]
-            assertEquals("타다" to "montar", ride.lemma to ride.gloss)
+            assertEquals("타다" to "subir a (un vehículo)", ride.lemma to ride.gloss)
         }
         // Con lo que ya se sabe de la palabra (la página, el chat), ese sentido; sin cambiarle la categoría.
         val known = mapOf("눈" to "nieve", "이" to "diente")

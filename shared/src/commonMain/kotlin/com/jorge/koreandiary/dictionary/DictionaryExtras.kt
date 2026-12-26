@@ -69,7 +69,7 @@ object DictionaryExtrasOf {
      * estudias primero): sus relaciones van en ese orden. Llamar fuera del hilo principal la primera
      * vez: lee el índice de hanja y los modismos.
      */
-    fun of(dictionary: KoreanDictionary, entry: DictEntry, detail: DictDetail, senses: List<DictSense> = detail.senses): DictionaryExtras {
+    fun of(dictionary: KoreanDictionary, entry: DictEntry, detail: DictDetail, senses: List<DictSense> = detail.usualFirst): DictionaryExtras {
         val verb = VerbUsage.analyzeEntry(dictionary, entry, detail)
         val prefix = WordPrefix.analyzeEntry(dictionary, entry, detail)
             ?.takeUnless { verb != null && (verb.role == VerbRole.CAUSATIVE || verb.role == VerbRole.PASSIVE) }

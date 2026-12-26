@@ -2,6 +2,7 @@ package com.jorge.koreandiary
 
 import com.jorge.koreandiary.dictionary.WordSense
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -55,11 +56,22 @@ class WordSenseTest {
     @Test
     fun unObjetoDescartaElVerboQueNuncaLoLleva() {
         val plane = "비행기를 타고 왔어요."
-        assertEquals("montar", gloss("타다", "verbo", sentence = plane, at = plane.indexOf("타고")))
-        val fire = "불이 타고 있어요."
-        assertEquals("arder", gloss("타다", "verbo", sentence = fire, at = fire.indexOf("타고")))
+        assertEquals("subir a (un vehículo)", gloss("타다", "verbo", sentence = plane, at = plane.indexOf("타고")))
         // 가을 termina en 을 y no es un objeto.
-        assertEquals("arder", gloss("타다", "verbo", sentence = "가을 타고", at = 3))
+        assertFalse(WordSense.objectBefore("가을 타고", 3))
+    }
+
+    /** 타다 «subir a» y 들다 «llevar en la mano» van primero (D-31), salvo donde la oración dice que no son. */
+    @Test
+    fun loQueVaAntesDelVerboDiceSiNoEsElMasUsado() {
+        fun at(form: String, sentence: String, verb: String) = gloss(form, "verbo", sentence = sentence, at = sentence.indexOf(verb))
+        assertEquals("arder", at("타다", "불이 타고 있어요.", "타고"))
+        assertEquals("subir a (un vehículo)", at("타다", "버스에 타요.", "타요"))
+        assertEquals("sin partícula", "subir a (un vehículo)", at("타다", "택시 타고 왔어요.", "타고"))
+        assertEquals("entrar", at("들다", "이 옷이 마음에 들어요.", "들어요"))
+        assertEquals("entrar", at("들다", "저는 나이가 많이 들었어요.", "들었어요"))
+        assertEquals("같이 es un adverbio, no 같 + 이", "subir a (un vehículo)", at("타다", "친구하고 같이 탔어요.", "탔어요"))
+        assertEquals("llevar en la mano", at("들다", "가방을 들어요.", "들어요"))
     }
 
     /** Lo que va en una tarjeta con su oración (D-23) y si es de la IA. */
@@ -79,7 +91,7 @@ class WordSenseTest {
         // Con una página entera añade otros significados de la palabra detrás del de la oración.
         assertEquals("té" to false, there("차", "sustantivo", "té, carro"))
         assertEquals("carro" to false, there("차", "sustantivo", "carro, té"))
-        assertEquals("lavarse" to false, there("감다", "verbo", "lavar (el cabello), cerrar (los ojos)"))
+        assertEquals("lavarse (el pelo)" to false, there("감다", "verbo", "lavar (el cabello), cerrar (los ojos)"))
         assertEquals("usar" to false, there("쓰다", "verbo", "usar (gorro/lentes), escribir, beber"))
         assertEquals("agotarse" to false, there("떨어지다", "verbo", "agotarse, caerse"))
         // Lo demás desempata entre los que dicen lo primero.
@@ -173,11 +185,11 @@ class WordSenseTest {
 
     @Test
     fun loQueElDiccionarioSoloDefineLlevaLaPalabraDeLaIA() {
-        assertEquals("padres" to true, there("부모님", "sustantivo", "padres"))
+        assertEquals("agallas" to true, there("밸", "sustantivo", "agallas"))
         assertEquals("alzar, levantar" to true, there("치켜들다", "verbo", "alzar, levantar"))
         // Sin la IA, la definición sin la nota del diccionario.
-        assertEquals("padres", gloss("부모님"))
-        assertEquals("El habla del otro", gloss("말씀"))
+        assertEquals("Orgullo o audacia", gloss("밸"))
+        assertEquals("costumbre, hábito", gloss("버르장머리"))
     }
 
     @Test
@@ -188,7 +200,7 @@ class WordSenseTest {
 
     @Test
     fun unaDefinicionSeCortaEnUnEspacio() {
-        val text = gloss("싶다")!!
-        assertEquals("Adjetivo auxiliar que indica tener intención o deseo de…", text)
+        val text = gloss("겨레")!!
+        assertEquals("Conjunto de personas que adoran un mismo antepasado y…", text)
     }
 }

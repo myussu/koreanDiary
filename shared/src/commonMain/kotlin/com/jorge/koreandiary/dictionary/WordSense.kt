@@ -45,17 +45,25 @@ object WordSense {
     ): Choice? {
         val words = dictionary.entries(form).filter { !it.grammar }
         if (words.isEmpty()) return null
-        val sameType = words.filter { it.wordType == type && type in TYPES }.ifEmpty { words }
+        val sameType = ofType(dictionary, words, type)
         if (!inSentence) byMeaning(dictionary, if (typeFirst) sameType else words, type, meaning)?.let { return it }
         val byObject = byObject(dictionary, sameType, sentence, at)
         val entry = byObject ?: sameType.first()
-        val sense = dictionary.detail(entry)?.senses?.firstOrNull()
+        val sense = dictionary.detail(entry)?.usual
         val usual = Choice(entry, sense, gloss(sense), decided = byObject != null)
         if (!inSentence) return usual
         return counted(dictionary, form, words, type, meaning, sentence, at)
             ?: there(dictionary, form, words, type, meaning, usual)
             ?: usual
     }
+
+    /**
+     * Las de [words] que son de ese [type], o todas si ninguna lo es o no decide. «otro» solo pone por delante 새 «nuevo»,
+     * 이 «este»… (D-31).
+     */
+    private fun ofType(dictionary: KoreanDictionary, words: List<DictEntry>, type: String?): List<DictEntry> =
+        if (type == OTHER) words.sortedByDescending(dictionary::isUsualOther)
+        else words.filter { it.wordType == type && type in TYPES }.ifEmpty { words }
 
     /**
      * Tras un número («세 돌», «두 정»), la palabra con la que se cuenta (의존 명사), si la hay: 돌 no es ahí «primer
@@ -74,7 +82,7 @@ object WordSense {
         val units = words.filter { it.pos == "의존 명사" }.ifEmpty { return null }
         val first = items(meaning.orEmpty().split(SYNONYM_BREAK).first())
         if (first.isEmpty() || (words - units.toSet()).any { e -> dictionary.detail(e)?.senses.orEmpty().any { s -> lemmaItems(s).any { l -> first.any { sameWord(it, l) } } } }) return null
-        val sense = dictionary.detail(units.first())?.senses?.firstOrNull()
+        val sense = dictionary.detail(units.first())?.usual
         return there(dictionary, form, units, type, meaning, Choice(units.first(), sense, gloss(sense), decided = true), all = units)
     }
 
@@ -135,7 +143,9 @@ object WordSense {
         // Dicho igual, lo decide lo de siempre, que mira también los sinónimos.
         if (senses.any { (_, s) -> lemmaItems(s).any { it in said } }) return null
         return senses.firstNotNullOfOrNull { (e, s) ->
-            s.lemma.orEmpty().split(',', ';').firstOrNull { o -> items(PeruSpanish.adaptLemma(o)).any { l -> passiveOf(l).any { it in verbs } } }
+            fun saysIt(text: String?) = text.orEmpty().split(',', ';')
+                .firstOrNull { o -> items(PeruSpanish.adaptLemma(o)).any { l -> passiveOf(l).any { it in verbs } } }
+            (saysIt(s.lemma) ?: s.lemma?.takeIf { saysIt(s.before?.lemma) != null })
                 ?.let { Choice(e, s, DictionaryExtrasOf.shortGloss(it), decided = true) }
         }
     }
@@ -169,7 +179,7 @@ object WordSense {
     }
 
     private fun lemmaItems(sense: DictSense): Set<String> =
-        sense.lemma?.let { items(it) + items(PeruSpanish.adaptLemma(it)) }.orEmpty()
+        sense.everySpanish?.let(::items).orEmpty()
 
     /** El verbo de una pasiva: «ser cortado», «quedar cortado» y «cortarse» → cortar. Vacío si [item] no es una. */
     private fun passiveOf(item: String): Set<String> {
@@ -192,9 +202,10 @@ object WordSense {
     fun inSpanish(dictionary: KoreanDictionary, form: String, english: String): String? {
         val senses = dictionary.entries(form).filter { !it.grammar }.flatMap { e ->
             val inEnglish = dictionary.englishOfSenses(e)
-            dictionary.detail(e)?.senses.orEmpty().mapIndexed { i, s ->
+            val detail = dictionary.detail(e)
+            detail?.senses.orEmpty().mapIndexed { i, s ->
                 s to inEnglish.getOrNull(i).orEmpty().split(';').flatMap(::englishItems)
-            }
+            }.sortedBy { (s, _) -> s !== detail?.usual }
         }
         val found = english.split(';').map(::englishItems).filter { it.isNotEmpty() }.mapNotNull { said ->
             senses.filter { (_, items) -> said.any { it in items } }.maxWithOrNull(
@@ -207,7 +218,11 @@ object WordSense {
                 ),
             )?.let { (s, _) -> clearSpanish(form, s) }
         }
-        val all = found.ifEmpty { senses.mapNotNull { (s, _) -> clearSpanish(form, s) }.distinct().takeIf { it.size == 1 }.orEmpty() }
+        // Los que el diccionario traducía igual (동생, «hermano menor» y «persona menor») son aquí uno solo: el más usado.
+        val all = found.ifEmpty {
+            senses.map { (s, _) -> s }.distinctBy { clearSpanish(form, it.before ?: it) }
+                .mapNotNull { clearSpanish(form, it) }.takeIf { it.size == 1 }.orEmpty()
+        }
         return all.distinct().joinToString("; ").takeIf { it.isNotEmpty() }
     }
 
@@ -227,7 +242,7 @@ object WordSense {
 
     /** ¿Alguna traducción de [sense] es algo de [meaning], o su definición dice todas las palabras de [part]? Ver [there]. */
     private fun says(sense: DictSense?, meaning: String, part: String): Boolean {
-        val lemma = listOfNotNull(sense?.lemma?.let(PeruSpanish::adaptLemma), sense?.lemma).joinToString(", ")
+        val lemma = sense?.everySpanish.orEmpty()
         if (items(meaning).any { it in items(lemma) } || words(meaning).any { w -> words(lemma).any { sameWord(it, w) } }) return true
         val known = words(lemma) + words(sense?.definition.orEmpty())
         return words(part).let { said -> said.size > 1 && said.all { w -> known.any { sameWord(it, w) } } }
@@ -282,15 +297,20 @@ object WordSense {
 
     private fun whole(sense: DictSense?): String? = (sense?.lemma ?: sense?.definition)?.let(PeruSpanish::adaptLemma)
 
-    /** ¿[text] es [sense] como se guarda en Estudio, o como se guardaba hasta D-29, cortado en la letra 80? */
+    /** ¿[text] es [sense] como se guarda en Estudio, con el español de ahora o con el que traía el diccionario (hasta D-31)? */
     private fun savedFrom(text: String, sense: DictSense?): Boolean =
+        sense != null && listOfNotNull(sense, sense.before).any { savedAs(text, it) }
+
+    /** Como se guarda ahora, o como se guardaba hasta D-29, cortado en la letra 80. */
+    private fun savedAs(text: String, sense: DictSense): Boolean =
         text == studyMeaning(sense)?.trim() || text == whole(sense)?.take(MAX_STUDY)?.trim()
 
     /** [meaning] sin cortar a media palabra, si es uno del diccionario que se guardó así («…perplejidad, in»); si no, igual. */
     fun whole(dictionary: KoreanDictionary, form: String, meaning: String): String {
         if (meaning.length < MAX_STUDY - 1) return meaning
         val senses = dictionary.entries(form).filter { !it.grammar }.flatMap { dictionary.detail(it)?.senses.orEmpty() }
-        return senses.firstOrNull { savedFrom(meaning.trim(), it) }?.let(::studyMeaning) ?: meaning
+        // El mismo que se guardó: lo que ya está en Estudio no pasa solo al español corregido (D-20).
+        return senses.flatMap { listOfNotNull(it, it.before) }.firstOrNull { savedAs(meaning.trim(), it) }?.let(::studyMeaning) ?: meaning
     }
 
     /**
@@ -298,7 +318,7 @@ object WordSense {
      * iba siempre el de la más común: 싸다 (adjetivo, «barato») quedó con «envolver». Lo que escribiste tú no cuenta.
      */
     fun filledFromAnother(dictionary: KoreanDictionary, form: String, type: String?, meaning: String?): Boolean {
-        val words = dictionary.entries(form).filter { !it.grammar }
+        val words = dictionary.entriesAsListed(form).filter { !it.grammar }
         val first = words.firstOrNull() ?: return false
         if (type !in TYPES || first.wordType == type || words.none { it.wordType == type }) return false
         return !meaning.isNullOrBlank() && savedFrom(meaning.trim(), dictionary.detail(first)?.senses?.firstOrNull())
@@ -307,7 +327,12 @@ object WordSense {
     /** ¿[meaning] es el que la app guarda cuando nada le dice cuál es: el de la más común, o el de la más común de su [type]? */
     fun filledByDefault(dictionary: KoreanDictionary, form: String, type: String?, meaning: String?): Boolean {
         val text = meaning?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-        return listOf(null, type).any { savedFrom(text, of(dictionary, form, it)?.sense) }
+        // Hasta D-31, el primero del diccionario; desde ahí, el que sale primero.
+        val listed = dictionary.entriesAsListed(form).filter { !it.grammar }
+        return listOf(null, type).any { t ->
+            savedFrom(text, of(dictionary, form, t)?.sense) ||
+                savedFrom(text, ofType(dictionary, listed, t).firstOrNull()?.let(dictionary::detail)?.senses?.firstOrNull())
+        }
     }
 
     /**
@@ -367,7 +392,7 @@ object WordSense {
     }
 
     private fun rank(s: DictSense, said: Set<String>, saidWords: Set<String>, sameType: Boolean): Rank {
-        val lemma = listOfNotNull(s.lemma?.let(PeruSpanish::adaptLemma), s.lemma).joinToString(", ")
+        val lemma = s.everySpanish.orEmpty()
         val lemmaWords = words(lemma)
         val definitionWords = words(s.definition.orEmpty())
         val same = items(lemma).let { lemmas -> said.filter { it in lemmas } }
@@ -386,20 +411,41 @@ object WordSense {
      */
     internal fun byObject(dictionary: KoreanDictionary, entries: List<DictEntry>, sentence: String?, at: Int?): DictEntry? {
         if (sentence == null || at == null || entries.size < 2 || entries.first().pos != "동사") return null
-        if (!objectBefore(sentence, at)) return null
+        if (!objectBefore(sentence, at)) return withoutObject(dictionary, entries, sentence, at)
         if (takesObject(dictionary, entries.first()) != false) return null
         return entries.drop(1).firstOrNull { it.pos == "동사" && takesObject(dictionary, it) == true }
     }
 
+    /**
+     * 타다 «subir a» y 들다 «llevar en la mano» van antes que «arder» y «entrar» (D-31), que en el diccionario son las
+     * primeras; pero no en «불이 타요» ni en «마음에 들어요». Si la partícula más cercana antes del verbo («나이가 많이 들다») no cabe
+     * en los patrones de la que se puso delante y sí en los de la primera del diccionario, va esa. Null si no es el caso.
+     */
+    private fun withoutObject(dictionary: KoreanDictionary, entries: List<DictEntry>, sentence: String, at: Int): DictEntry? {
+        val listed = entries.minWith(KoreanDictionary.COMMON_FIRST)
+        if (listed == entries.first()) return null
+        val before = sentence.take(at).trimEnd().split(SPACES).takeLast(MAX_BACK).asReversed()
+        val slot = when (before.firstNotNullOfOrNull { word -> particle(word)?.takeIf { dictionary.entries(word).none { it.pos == "부사" } } }) {
+            '이', '가' -> ONLY_SUBJECT
+            '에', '로' -> PLACE_SLOT
+            else -> return null
+        }
+        fun fits(e: DictEntry) = dictionary.detail(e)?.senses.orEmpty().any { s -> s.patterns.any(slot::containsMatchIn) }
+        return listed.takeIf { fits(it) && !fits(entries.first()) }
+    }
+
     /** ¿La palabra de antes de [at] es un objeto (책을, 비행기를)? 을 va tras consonante y 를 tras vocal: así 가을 no cuenta. */
-    internal fun objectBefore(sentence: String, at: Int): Boolean {
-        if (at !in 1..sentence.length) return false
-        val before = sentence.substring(0, at).trimEnd().split(SPACES).last().trimEnd(',', '"', '\'', '”', '’', '»')
-        if (before.length < 2) return false
-        val noun = before[before.length - 2]
-        if (!Hangul.isSyllable(noun)) return false
+    internal fun objectBefore(sentence: String, at: Int): Boolean =
+        at in 1..sentence.length && particle(sentence.substring(0, at).trimEnd().split(SPACES).last()).let { it == '을' || it == '를' }
+
+    /** La partícula con la que termina [word]: 이 o 가, 을 o 를 (la que toca tras esa sílaba), 에 o 로. Null si no es una de esas. */
+    private fun particle(word: String): Char? {
+        val clean = word.trimEnd(',', '"', '\'', '”', '’', '»')
+        if (clean.length < 2) return null
+        val noun = clean[clean.length - 2]
+        if (!Hangul.isSyllable(noun)) return null
         val closed = (noun - '가') % 28 != 0
-        return if (closed) before.last() == '을' else before.last() == '를'
+        return clean.last().takeIf { it in if (closed) "이을에로" else "가를에로" }
     }
 
     /** ¿Admite objeto, según los patrones del diccionario («1이 2를 타다»)? Null si alguno de sus sentidos no lo dice. */
@@ -444,6 +490,7 @@ object WordSense {
     private const val MAX_STUDY = 80
     private const val MIN_WORD = 3
     private val TYPES = setOf("sustantivo", "verbo", "adjetivo", "adverbio")
+    private const val OTHER = "otro"
     private val SPACES = Regex("\\s+")
     private val MARKS = Regex("\\p{M}+")
     private val ITEM_BREAK = Regex("[,;/·()]")
@@ -471,6 +518,9 @@ object WordSense {
     private val NOT_ENGLISH = Regex("[^a-z' -]+")
     private val ENGLISH_START = Regex("^(?:to be|to|be|an?|the) ")
     private val PLURAL = Regex("(\\w{3,}[^su\\W])s$")
+    private val ONLY_SUBJECT = Regex("^1이 [가-힣]+$") // «1이 타다»
+    private val PLACE_SLOT = Regex("2에(?![가-힣])") // «1이 2에/를 타다»; en «1이 2를 3에 들다» falta el objeto
+    private const val MAX_BACK = 3 // palabras
     private val OBJECT_SLOT = Regex("\\d(?:[가-힣/]*/)?[을를](?![가-힣])")
     private val INFLECTIONS = setOf("", "s", "es", "se")
     private val STOPWORDS = setOf(

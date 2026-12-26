@@ -556,3 +556,22 @@ La implementación está en `Fsrs.kt`, `SuggestionEngine.kt`, `Repositories.kt`,
   - *Un solo control para todo:* bajar el gasto de «¿Cómo digo?» bajaría también la corrección.
   - *Cambiar también el modelo que ya estaba elegido a mano:* mueve algo puesto a propósito.
 - **Cómo cambiarlo en el futuro:** `GeminiChoice.kt` (modelos, niveles y el cambio de una vez), `AppSettings.kt` (`thinkingFor`), `Providers.kt` (`GeminiProvider`, `CorrectionRequest.readTimeoutMs`), `ListenApi.kt`, `SettingsScreen.kt`, `DiarySettings.kt`; significado: `WordSense.kt` (`counted`, `there`, `byPassive`, `fromBase`, `adverb`, `readable`). Pruebas en `GeminiChoiceTest.kt` y `WordSenseTest.kt`.
+
+---
+
+## D-31 · El español del diccionario, corregido por Jorge, y el significado más usado primero
+- **Fecha:** 2026-12-25
+- **Contexto:** El español del 한국어기초사전 a veces es raro (배고프다 «hambriento, famélico», 간장 «ganjang, salsa de soja»), y a veces está bien pero el primer significado es poco usado (만나다 «confluirse», que es de dos ríos). Las tarjetas y Estudio toman de ahí el texto (D-06). Jorge revisó una tabla con las palabras de 1급 y 2급.
+- **Decisión:**
+  - **Un archivo aparte, escrito a mano:** `spanish_fixes.tsv`, con 333 textos nuevos de 297 palabras y 47 palabras donde sale primero otro significado. Es la misma lista que lleva Maru: se cambian juntas. Los archivos del diccionario no se tocan, y llevan la misma licencia (CC BY-SA 2.0 KR).
+  - **El texto viejo se guarda para comparar** (`DictSense.before`, `everySpanish`), nunca para mostrar. Sin él, de las 45 correcciones que tocan palabras que Jorge ya tenía, 25 se habrían ofrecido como «otro significado», porque el texto nuevo no comparte nada con el viejo (D-24). También sirve para reconocer lo que la app guardó sola (D-25) y lo que dice la IA.
+  - **Los significados se marcan, no se mueven** (`DictDetail.first`, `usual`, `usualFirst`): el inglés va por su orden (`senses_en.tsv`). El inglés corto de un verbo es el del significado que sale primero: 돌아가다 «regresar · go back», no «spin».
+  - **타다 «subir a» y 들다 «llevar en la mano»** van antes que «arder» y «entrar», salvo donde la partícula más cercana dice que no: 불이 타요, 마음에 들어요. 새 «nuevo», 이 «este», 그 «ese» y 저 «aquel» van primero solo si se sabe que la palabra no es sustantivo.
+  - **Lo guardado no cambia solo (D-20):** las palabras de Estudio y las tarjetas de Anki siguen con el texto que tienen.
+  - Una corrección solo se aplica si el significado todavía dice lo que decía al revisarlo. Si el diccionario se arma de nuevo y cambia, la prueba `cadaCorreccionEsDeUnSignificadoQueElDiccionarioTiene` lo avisa.
+- **Medido el 2026-12-25** con el diccionario, antes y después. En 10.050 palabras, fuera de la lista solo cambian las que copian el texto de una de ella (끓이다, «de 끓다: hervir») o el orden de los homónimos de 타다, 들다 y 시. Con el significado dicho en español y una oración del diccionario, elige el correcto 2.531 veces de 2.667 (antes, 2.011) y en ninguna peor. Sin nada que diga el significado, 들다 «llevar en la mano» acierta 16 de 17 (antes, 0) y 타다 «subir a», 39 de 40 (antes, 34). A cambio, «entrar» baja de 145 a 122 de 145 y «arder» de 20 a 14 de 20: son frases sin partícula cerca (검게 탄 피부) o de otro uso con objeto (월세를 들다).
+- **Límites:** solo se revisaron las palabras de 1급 y 2급, y casi nunca del cuarto significado en adelante.
+- **Opciones descartadas:**
+  - *Cambiar los archivos del diccionario:* los genera `tools/build_dictionary.py` y se perdería al armarlo otra vez; además, no quedaría el texto viejo.
+  - *Mover los significados de lugar:* el inglés quedaría en el significado de al lado.
+- **Cómo cambiarlo en el futuro:** una línea en `app/src/main/assets/dictionary/spanish_fixes.tsv` (y la misma en Maru, `crates/maru-dict/data/spanish_fixes.tsv`). Sin comas dentro de un paréntesis: el significado corto se corta en la primera. Código: `SpanishFixes.kt`, `KoreanDictionary.kt`, `WordSense.kt` (`withoutObject`, `ofType`, `savedFrom`), `CardMeanings.kt` y `WorkbookCards.kt` (`hintOf`). Pruebas en `SpanishFixesTest.kt` y `WordSenseTest.kt`.

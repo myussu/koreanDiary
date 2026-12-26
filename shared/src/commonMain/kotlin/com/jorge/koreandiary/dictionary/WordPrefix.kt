@@ -193,7 +193,7 @@ object WordPrefix {
 
     private fun buildInfo(dictionary: KoreanDictionary, rule: PrefixRule, rootEntry: DictEntry): WordPrefixInfo {
         val rootDetail = dictionary.detail(rootEntry)
-        val rootEs = rootDetail?.senses.orEmpty().firstNotNullOfOrNull { it.lemma?.trim()?.takeIf { l -> l.isNotEmpty() } }
+        val rootEs = rootDetail?.usualFirst.orEmpty().firstNotNullOfOrNull { it.lemma?.trim()?.takeIf { l -> l.isNotEmpty() } }
         val rootEn = dictionary.englishGloss(rootEntry.form, rootEntry.homonym)
         return WordPrefixInfo(
             prefix = rule.hangul,

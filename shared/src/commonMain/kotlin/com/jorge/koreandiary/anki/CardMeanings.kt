@@ -2,7 +2,6 @@ package com.jorge.koreandiary.anki
 
 import com.jorge.koreandiary.dictionary.DictEntry
 import com.jorge.koreandiary.dictionary.KoreanDictionary
-import com.jorge.koreandiary.dictionary.PeruSpanish
 
 /** Qué dice una tarjeta que significa su palabra: en inglés, en español o en los dos. */
 data class CardMeaning(val en: String = "", val es: String = "") {
@@ -114,7 +113,7 @@ object CardMeanings {
     /** Las palabras del diccionario que se escriben así, con lo que significa cada una. */
     private fun entriesOf(dictionary: KoreanDictionary?, form: String): List<Pair<DictEntry, List<CardMeaning>>> =
         dictionary?.entries(form).orEmpty().filter { !it.grammar }.map { e ->
-            e to dictionary?.detail(e)?.senses.orEmpty().map { s -> CardMeaning(es = s.lemma?.let { "$it, ${PeruSpanish.adaptLemma(it)}" }.orEmpty()) }
+            e to dictionary?.detail(e)?.senses.orEmpty().map { s -> CardMeaning(es = s.everySpanish.orEmpty()) }
         }
 
     /**

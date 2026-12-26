@@ -288,6 +288,9 @@ agrega el detalle del aviso o el logcat.
   mi tarjeta» y «Hacer otra tarjeta». El primero suma el significado, su oración y su audio detrás de la tarjeta, sin cambiar lo
   demás; con el segundo, las dos muestran su oración por delante. Después queda «ya en Anki». Cuándo sale cada uno se prueba en
   `CardMeaningsTest`.
+- [ ] Español corregido (D-31): al tocar 만났어요 sale primero «encontrarse con alguien, verse», y 배고프다 dice «tener hambre». Una palabra
+  que AnkiDroid ya tiene con el texto de antes (배고프다 «hambriento») sale «ya en Anki», sin «Agregar a mi tarjeta». Toda la lista se
+  prueba en `SpanishFixesTest`.
 - [ ] Volver a abrir la página: lo mandado sale «ya en Anki» y no se puede volver a mandar. «Cambiar» los mazos se recuerda en la
   página siguiente.
 - [ ] Una página leída antes de las tarjetas (sin "en"/"o" en las pistas ni "tr" en la revisión; las respuestas fijas siempre los

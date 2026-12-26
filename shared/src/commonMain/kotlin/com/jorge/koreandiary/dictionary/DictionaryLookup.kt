@@ -42,7 +42,7 @@ object DictionaryLookup {
                 LookupEntry(
                     entry = e,
                     kind = kindOf(e),
-                    senses = detail?.senses.orEmpty().map { s ->
+                    senses = detail?.usualFirst.orEmpty().map { s ->
                         LookupSense(s.lemma?.let(PeruSpanish::adaptLemma), s.definition?.let(PeruSpanish::adapt))
                     },
                     origin = detail?.origin?.let { originParts(e.form, it) },

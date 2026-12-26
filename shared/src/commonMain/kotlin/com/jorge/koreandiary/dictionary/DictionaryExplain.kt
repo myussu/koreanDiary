@@ -29,8 +29,8 @@ object DictionaryExplain {
 
     /**
      * La palabra que estudias en el diccionario: el homónimo y el sentido que más se parecen a lo que
-     * dice tu lista ([meaning]); si empatan (o no hay lista), el homónimo más común y su primer
-     * sentido. [others]: los demás homónimos, para mencionarlos.
+     * dice tu lista ([meaning]); si empatan (o no hay lista), el homónimo más común y su sentido
+     * más usado. [others]: los demás homónimos, para mencionarlos.
      */
     class WordChoice(val entry: DictEntry, val detail: DictDetail, val senses: List<DictSense>, val main: Int, val others: List<Pair<DictEntry, List<DictSense>>>) {
         /** Los sentidos con el elegido primero. */
@@ -41,7 +41,7 @@ object DictionaryExplain {
         val entries = dictionary.entries(label).filter { !it.grammar }
         if (entries.isEmpty()) return null
         val details = entries.take(MAX_HOMONYMS).mapNotNull { e -> dictionary.detail(e)?.let { e to it } }
-            .map { (e, d) -> Triple(e, d, d.senses.filter { it.lemma != null || it.definition != null }) }
+            .map { (e, d) -> Triple(e, d, d.usualFirst.filter { it.lemma != null || it.definition != null }) }
             .filter { it.third.isNotEmpty() }
         if (details.isEmpty()) return null
         val spanish = BothMeanings.spanish(meaning)
@@ -123,7 +123,7 @@ object DictionaryExplain {
         if (meaning.isNullOrBlank()) return 0
         val words = plain(meaning).split(Regex("[^a-zñ]+")).filter { it.length >= 3 && it !in STOPWORDS }.toSet()
         if (words.isEmpty()) return 0
-        val text = plain(listOfNotNull(s.lemma?.let(PeruSpanish::adaptLemma), s.lemma, s.definition).joinToString(" "))
+        val text = plain(listOfNotNull(s.everySpanish, s.definition).joinToString(" "))
         return words.count { w -> Regex("\\b${Regex.escape(w)}").containsMatchIn(text) }
     }
 
@@ -478,7 +478,7 @@ object DictionaryExplain {
      * luego. Tiempo…» (en -은 뒤 importa el segundo). Null si no tiene.
      */
     private fun wordSenses(dictionary: KoreanDictionary, e: DictEntry): String? {
-        val senses = dictionary.detail(e)?.senses.orEmpty().filter { it.lemma != null || it.definition != null }.take(2)
+        val senses = dictionary.detail(e)?.usualFirst.orEmpty().filter { it.lemma != null || it.definition != null }.take(2)
         if (senses.isEmpty()) return null
         return senses.mapIndexed { i, s ->
             (if (senses.size > 1) "${i + 1}) " else "") +
@@ -488,7 +488,7 @@ object DictionaryExplain {
 
     /** Lo que significa una palabra en pocas: las traducciones de sus dos primeros sentidos (뒤: atrás, después, luego). */
     private fun gloss(dictionary: KoreanDictionary, e: DictEntry): String? {
-        val senses = dictionary.detail(e)?.senses.orEmpty().filter { it.lemma != null || it.definition != null }
+        val senses = dictionary.detail(e)?.usualFirst.orEmpty().filter { it.lemma != null || it.definition != null }
         val words = senses.take(2).mapNotNull { it.lemma?.let(::lemmaText) }
             .flatMap { it.split(',') }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         return words.take(4).joinToString(", ").ifEmpty { senses.firstOrNull()?.definition?.let(::cleanDefinition)?.let { shorten(it, 40) } }

@@ -1,2 +1,4 @@
 # Datos generados con tools/build_dictionary.py: no se revisan línea por línea.
 app/src/main/assets/dictionary/** linguist-generated=true -diff
+# Este sí se escribe a mano (D-31).
+app/src/main/assets/dictionary/spanish_fixes.tsv -linguist-generated diff

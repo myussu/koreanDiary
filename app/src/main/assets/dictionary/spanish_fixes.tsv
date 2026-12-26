@@ -1,0 +1,400 @@
+# Correcciones al español del 한국어기초사전, revisadas por Jorge el 2026-12-25 (D-31). Escritas a mano: no las genera
+# tools/build_dictionary.py. Es la misma lista que lleva Maru: se cambian juntas.
+# Licencia: CC BY-SA 2.0 KR, la misma del diccionario (ver FUENTE.txt).
+# primero: 1 = es el significado que sale primero, y su palabra va antes que las que se escriben igual;
+#          관형사 = lo mismo, pero solo cuando la palabra no es sustantivo, verbo, adjetivo ni adverbio.
+# nuevo: vacío si el texto no cambia. El significado 1 va siempre que otro salga primero, aunque no cambie.
+# id	palabra	homónimo	categoría	significado	primero	texto del diccionario	texto nuevo
+62497	가늘다	0	형용사	1		delgado fino, estrecho, angosto	delgado, fino
+62661	가득	0	부사	1		llenamente, atestadamente, abundantemente, copiosamente, repletamente	hasta llenarse, repleto
+70704	간장	1	명사	1		ganjang, salsa de soja	sillao, salsa de soya
+17220	감다	2	동사	1		lavarse	lavarse (el pelo)
+29738	갖다	1	동사	1		tomar	tener, llevar consigo
+29738	갖다	1	동사	2		tomar	tener, poseer
+26799	같이	1	부사	1		junto a, con	juntos, junto con
+22784	개	3	의존 명사	1			unidad (para contar cosas)
+62331	거	1	의존 명사	1		algo	cosa, lo que
+62331	거	1	의존 명사	3			lo de (alguien)
+60091	걱정하다	0	동사	1		preocupar	preocuparse
+86940	걸리다	1	동사	1		colgar	
+86940	걸리다	1	동사	21	1	pasar, correr	tardar (tiempo), durar
+64368	걸어오다	1	동사	1		regresar caminando	venir caminando
+62835	것	0	의존 명사	3			lo de (alguien)
+15943	게시판	0	명사	1		tabla de noticia, tabla de información	tablero de anuncios, foro
+54908	결정하다	0	동사	1		resolver	decidir
+62501	고개	1	명사	1			cabeza, cuello
+20052	고모	0	명사	1		gomo, tía paterna	tía (hermana del padre)
+19225	고민	0	명사	1		angustia, agonía, congoja	preocupación, dilema
+18359	고추장	0	명사	1		gochujang, pasta de chile coreana	pasta de ají (gochujang)
+18396	고프다	0	형용사	1		hambriento	tener hambre
+18686	공	4	명사	2		&quot;O&quot;	círculo, redondel
+31684	교수	0	명사	1		enseñanza, educación, capacitación	
+31684	교수	0	명사	2	1	profesor, catedrático	
+64484	구경	0	명사	1		observación, mirada, vista	mirar por gusto, ir a ver
+62355	구경하다	0	동사	1		ojear	mirar, ir a ver
+58299	구하다	1	동사	1		procurar	buscar, conseguir
+35136	궁금하다	0	형용사	1		curioso	tener curiosidad, querer saber
+38146	귀걸이	0	명사	1		pendiente	aretes
+43883	그	2	관형사	1	관형사	ese	
+36241	그냥	0	부사	1		tal como está	así nomás, tal como está
+27656	그래	1	감탄사	1		¡sí!	sí, de acuerdo, está bien
+60341	그런	1	관형사	1		tal, semejante	así, de ese tipo
+61178	그렇다	0	형용사	1		tal, semejante	ser así
+31674	그릇	0	명사	1		contenedor	plato, tazón, recipiente
+37070	그립다	0	형용사	1		echado de menos, extrañado	extrañar, echar de menos
+59226	글	0	명사	1		escritura	texto, escrito
+29723	글쎄	0	감탄사	1		pues	no sé…, a ver…
+60633	글쎄요	0	감탄사	1		pues	no sé…, a ver…
+62471	길이	1	명사	1		trayecto, trecho	longitud, largo
+45119	김	3	명사	1		gim, alga	alga seca (gim)
+28818	김치	0	명사	1		gimchi	kimchi
+37744	깜짝	1	부사	1		asustándose de repente, quedándose repentinamente atónito	de golpe, de repente (por un susto)
+62332	깨다	1	동사	1		desembriagarse, desemborracharse	
+62332	깨다	1	동사	3	1	despertarse, desadormecerse	despertarse
+62282	끓다	0	동사	1		calentar, hervir, bullir, borbotear, burbujear	hervir
+62210	나다	1	동사	1		producirse, salirse, levantarse, alzarse, elevarse, brotarse	salir, brotar
+56098	낚시	0	명사	1		anzuelo	
+56098	낚시	0	명사	3	1	pesca	
+64371	남기다	0	동사	1		quedarse, sobrarse	dejar, hacer que sobre
+31524	냉장고	0	명사	1		refrigerador	refrigeradora
+62363	넘어지다	0	동사	1		ladear, desnivelar	caerse, tropezar
+40105	노래방	0	명사	1		karaoke, orquestra vacía	karaoke
+88353	놀다	0	동사	1		divertirse	jugar, divertirse
+61607	놀라다	0	동사	1		asustar, sorprender, atemorizar, aterrar, espantar	asustarse, sorprenderse
+48746	높이	2	부사	1		altamente, elevadamente	alto, en lo alto
+32205	누나	0	명사	1		nuna, hermana mayor	hermana mayor (de un hombre)
+32205	누나	0	명사	2		nunca, hermana mayor	chica o amiga mayor (la llama así un hombre)
+29702	다니다	0	동사	1		frecuentar	
+29702	다니다	0	동사	3	1	asistir, concurrir	ir (al colegio o al trabajo), asistir
+60490	달	2	의존 명사	1			mes (para contar)
+66321	달리다	3	동사	1		trotar	correr
+49453	답장하다	0	동사	1		corresponder	responder (una carta o un mensaje)
+40639	대	10	의존 명사	1			unidad (para contar carros o máquinas)
+86300	대하다	0	동사	1		encarar	
+86300	대하다	0	동사	2	1	tratarse	tratar, comportarse con
+61306	대회	0	명사	1		reunión, encuentro, congreso	
+61306	대회	0	명사	2	1	competición, torneo	competencia, torneo
+64393	댁	2	대명사	1		tú	usted
+47410	덕분	0	명사	1		favor, gracia	gracias a (la ayuda de alguien)
+64541	데려가다	0	동사	1		guiar, acompañar	llevar (a alguien)
+47500	도	6	의존 명사	1			grado (de temperatura)
+47500	도	6	의존 명사	2			grado (de un ángulo)
+47813	도둑	0	명사	1		robo	
+47813	도둑	0	명사	2	1	ladrón	
+74103	돌아가다	0	동사	1		girar	
+74103	돌아가다	0	동사	9	1	regresar, volver	
+70748	동생	0	명사	1		dongsaeng, hermano menor	hermano menor, hermana menor
+70748	동생	0	명사	2		dongsaeng, hermano menor	persona menor (con confianza)
+89858	되다	1	동사	1		ser alguien	convertirse en, llegar a ser
+48241	된장	0	명사	1		doenjang	pasta de soya (doenjang)
+45275	두부	0	명사	1		dubu, tofu, cuajada de soja, queso de soja	tofu
+61168	드리다	1	동사	1		obsequiar	dar (con respeto), ofrecer
+57293	들다	3	동사	1	1	tomar	llevar en la mano, sostener
+67876	들르다	0	동사	1		detenerse	pasar por (un lugar)
+49992	등	3	의존 명사	1			etcétera
+48802	등산하다	0	동사	1		escalar	subir montañas, hacer caminatas
+57297	따뜻하다	0	형용사	1		templado	cálido, tibio, abrigado
+20199	떡	1	명사	1		tteok	pastel de arroz (tteok)
+15172	떡국	0	명사	1		tteokguk, sopa con garaetteok	sopa de pastel de arroz (tteokguk)
+15180	떡볶이	0	명사	1		tteokbokki	pastel de arroz picante (tteokbokki)
+15186	똑똑하다	0	형용사	1		evidente y exacto	
+15186	똑똑하다	0	형용사	2	1	inteligente, listo, brillante, genial	
+15191	뚱뚱하다	0	형용사	1		gordo, , gordete, grueso, corpulento, barrigudo	gordo, grueso
+14439	뛰어가다	0	동사	1		dirigirse deprisa	ir corriendo
+15236	뜻하다	0	동사	1		intentar, apuntar	
+15236	뜻하다	0	동사	3	1	significar	
+51771	마리	0	의존 명사	1			animal (para contar)
+20911	마음	0	명사	1		personalidad, carácter	
+20911	마음	0	명사	2	1	corazón	corazón, mente
+20911	마음	0	명사	3			ánimo, sentimiento
+20911	마음	0	명사	4			cariño, interés
+54342	마중	0	명사	1		recepción, recibimiento	ir a recibir a alguien
+15754	막걸리	0	명사	1		makgeolli	vino de arroz (makgeolli)
+50295	만	1	의존 명사	1			al cabo de, después de
+66591	만나다	0	동사	1		confluirse	
+66591	만나다	0	동사	2	1	encontrarse	encontrarse con alguien, verse
+60317	만들다	0	동사	1		crear	hacer, crear, fabricar
+28779	만약	0	명사	1		acaso	si acaso, en caso de que
+53017	만하다	0	보조 형용사	1			valer la pena (hacer algo)
+53017	만하다	0	보조 형용사	2			que se puede (hacer), suficiente para
+27260	말	1	명사	1		habla, palabra,	palabras, lo que se dice
+27260	말	1	명사	2			lo que uno dice, palabras
+53070	말	6	의존 명사	1			fin, finales
+69296	말다	3	동사	2		dejar, dejarse	no (hacer algo), dejar de
+27365	말씀	0	명사	1			palabras (de alguien a quien se respeta)
+27365	말씀	0	명사	2			lo que yo digo (hablando con respeto)
+62103	말하다	0	동사	1		decir	hablar, decir
+51597	망가지다	0	동사	1		estar roto, estropearse	malograrse, romperse
+66231	맞다	1	동사	1		acertar	ser correcto, estar bien
+66231	맞다	1	동사	3		acertarse	tener razón, ser así
+66232	맞다	2	동사	3		llegar	recibir (un día o una época), celebrar
+66233	맞다	3	동사	1		golpearse	recibir un golpe, ser golpeado
+66233	맞다	3	동사	2		recibir un tratamiento	ponerse una inyección
+55219	매표소	0	명사	1		taquilla, boletería	boletería
+55808	메모하다	0	동사	1		notar,anotar	anotar, tomar nota
+70812	명	4	의존 명사	1			persona (para contar)
+55877	목욕탕	0	명사	1		baño	casa de baños (para bañarse)
+68750	몽골	0	명사	1			Mongolia
+55637	무섭다	0	형용사	1		temeroso, miedoso	dar miedo, tener miedo
+55175	무척	0	부사	1		demasía, extremo, sumo	muy, muchísimo
+67883	미안하다	0	형용사	1		arrepentido, apenado, triste	lamentarlo, pedir disculpas
+56361	바깥쪽	0	명사	1			hacia afuera, lado de afuera
+85627	바람	1	명사	3			infidelidad, aventura amorosa
+64744	바로	0	부사	1		recto, en línea recta	
+64744	바로	0	부사	5	1	inmediatamente, al instante, en el acto, en breve	inmediatamente, al instante
+62652	바르다	1	동사	1		pegar, encolar, engomar, engrudar	
+62652	바르다	1	동사	3	1	untar, poner, pintar	
+66249	바지	0	명사	1		pantalón, calzón	pantalón
+57325	박수	0	명사	1		palmeo	aplauso
+64745	반대하다	0	동사	1		contrariar, oponer, enfrentar, contraponer	oponerse, estar en contra
+57585	반바지	0	명사	1		calzón, pantalón corto	short, pantalón corto
+62683	밥	0	명사	1			arroz cocido
+29316	배고프다	0	형용사	1		hambriento, famélico	tener hambre
+26844	백화점	0	명사	1		grandes almacenes	tienda por departamentos
+26846	번	0	의존 명사	1			número (de orden)
+26846	번	0	의존 명사	2	1	vez	
+26846	번	0	의존 명사	3			número (de una persona o cosa)
+59074	번째	0	의존 명사	1			número de orden (두 번째: segundo)
+59087	벌	3	의존 명사	1			prenda, conjunto (para contar ropa)
+58881	변하다	0	동사	1		cambiarse, mudarse, alterarse, variarse	cambiar
+58301	별로	0	부사	1		especialmente, particularmente	no mucho (con negación), no muy
+66274	복잡하다	0	형용사	2		confuso, desordenado	lleno de gente, congestionado
+59753	볶다	0	동사	1		asar, tostar, cocer, dorar	saltear, freír removiendo
+60125	부끄럽다	0	형용사	2		deshonroso, ignominioso, indecente, indigno	avergonzado, que da vergüenza
+59509	부럽다	0	형용사	1		envidioso, celoso	dar envidia, envidiar
+62272	부모님	0	명사	1			padres (con respeto)
+68895	부산	2	명사	1			Busan (ciudad)
+62505	부인	1	명사	1		señora	esposa, señora
+27780	분	1	의존 명사	1			persona (con respeto)
+70891	분	4	의존 명사	1			minuto
+65855	분위기	0	명사	1		emoción, impresión	
+65855	분위기	0	명사	2	1	ambiente, entorno, atmósfera	
+74179	불다	0	동사	1		soplarse	soplar
+71273	빠지다	2	동사	1		ahogarse, caer	caer (al agua), hundirse
+66638	빨래	0	명사	2			ropa para lavar, ropa lavada
+15656	사귀다	0	동사	1		juntarse, tratarse	hacerse amigos, salir con alguien
+61142	삼촌	0	명사	1		samchon, tío, tío paterno, tío materno	tío
+17884	새	3	관형사	1	관형사	nuevo	
+67896	새로	0	부사	1		nuevamente	recién, por primera vez
+62323	생각나다	0	동사	1		discurrir	ocurrírsele a uno
+62323	생각나다	0	동사	2		ocurrírsele a	acordarse, recordar
+71100	생각되다	0	동사	1		entenderse, convencerse	parecer, parecerle a uno
+26850	생선	0	명사	1		pescado crudo	pescado
+62299	샤워하다	0	동사	1		duchar	ducharse
+68756	서다	0	동사	1		levantar	estar de pie, ponerse de pie
+71116	서비스	0	명사	3		servicio	regalo de la casa, gratis
+36685	선물	0	명사	1		regalamiento, regalo	regalo
+66306	선배	0	명사	1		superior, veterano	colega con más experiencia
+66306	선배	0	명사	2		alumno mayor	alumno de un curso mayor
+62246	설거지	0	명사	1		limpieza de los platos, lavada de los platos	lavar los platos
+69055	설날	0	명사	1		Seollal, día de Año Nuevo, el primero de enero, el primer día del año	Año Nuevo coreano
+64457	성적	2	명사	1		récord	
+64457	성적	2	명사	2	1	nota	nota, calificación
+70184	세배	0	명사	1		sebae, reverencia de Año Nuevo	reverencia de Año Nuevo
+90335	세탁	0	명사	1		colada	lavado de ropa
+74826	센터	0	명사	1		pívot, centro	
+74826	센터	0	명사	3	1	centro	
+64301	소개	0	명사	2		introducción	presentación
+64301	소개	0	명사	3		introducción	presentación, explicación
+84999	소개하다	0	동사	2		introducir	presentar
+92071	소고기	0	명사	1		carne de vaca	carne de res
+49253	소중하다	0	형용사	1		importante, precioso, cuidadoso, cariñoso	valioso, preciado, querido
+26854	소풍	0	명사	1		excursión, correría	paseo, excursión, picnic
+71278	속	0	명사	3		órgano	estómago, barriga
+63828	송편	0	명사	1		songpyeon	pastelito de arroz de Chuseok (songpyeon)
+64597	수업	2	명사	1		enseñanza, instrucción	clase, lección
+64612	수영복	0	명사	1		bañador, traje de baño, vestido de baño, ropa de baño	ropa de baño
+65154	숟가락	0	명사	1		sutgarak, cuchara	cuchara
+71280	쉬다	3	동사	1		reposar, dormir, relajarse, echarse	descansar
+65063	스웨터	0	명사	1		jersey, suéter, pulóver	chompa
+65108	시	4	의존 명사	1	1		hora (몇 시: qué hora)
+65312	시청	1	명사	1		ayuntamiento, municipalidad	municipalidad
+30204	식다	0	동사	1		enfriar	enfriarse
+36693	식당	0	명사	1		comedor, cafetería	
+36693	식당	0	명사	2	1	restaurante, comedor	
+17855	식사하다	0	동사	1		comer la comida del día, desayunar, almorzar, cenar	comer
+66284	실례하다	0	동사	1		descortesía, falta de cortesía, desatención, desconsideración	molestar, ser descortés
+57271	싫다	0	형용사	1		desagradable, de disgustar	no gustarle a uno, ser desagradable
+62657	싶다	0	보조 형용사	1			querer (hacer algo)
+26878	아니다	0	형용사	1		no	no ser
+71288	아래	0	명사	1		pie, parte inferior	abajo, parte de abajo
+24506	아르바이트	0	명사	1		trabajo provisional, trabajo a tiempo parcial	trabajo a tiempo parcial
+58274	아무것	0	명사	1		cualquier cosa	cualquier cosa, nada (con negación)
+26237	아저씨	0	명사	1		ajeosi, tío	tío (pariente)
+26237	아저씨	0	명사	2	1	tío, señor	señor
+89820	아주머니	0	명사	1		ajumeoni, tía	tía (pariente)
+89820	아주머니	0	명사	2	1	señora	
+29610	아파트	0	명사	1		edificio residencial, edificio de apartamentos, apartamento, piso	departamento, edificio de departamentos
+62239	아프다	0	형용사	1		doloroso, dolorido	doler, estar enfermo
+73915	안되다	1	동사	1		malfuncionar, salir mal	salir mal, no funcionar
+71463	앉다	0	동사	1		sentar	sentarse
+88648	앞	0	명사	1		frente,, delante	adelante, delante, frente
+58149	야	2	감탄사	1		¡ay!, ¡ah!, ¡hombre!	
+58149	야	2	감탄사	2	1	¡oye!, ¡che!	¡oye!
+62513	양말	0	명사	1		calcetín, media	media, calcetín
+26153	어	2	감탄사	1			¿eh?, ¡oh!
+62822	어느	0	관형사	1		alguno	qué, cuál
+74176	어리다	2	형용사	1		joven	pequeño (de edad), joven
+67048	어울리다	0	동사	1		armonizarse	juntarse, mezclarse con otros
+67048	어울리다	0	동사	2		armonizarse	llevarse bien, juntarse con
+67048	어울리다	0	동사	4	1	armonizarse	quedar bien, combinar
+31971	언니	0	명사	1		eonni, hermana mayor	hermana mayor (de una mujer)
+31971	언니	0	명사	2		eonni, hermana mayor	chica o amiga mayor (la llama así una mujer)
+17860	언제	1	대명사	1		cuando	cuándo
+17856	언제	2	부사	1		cuando	cuándo
+66572	얼다	0	동사	1		helar, congelar	congelarse
+89917	없다	0	형용사	1		inexistente	no haber, no existir
+89917	없다	0	형용사	2		inexistente, irreal	no tener, faltar
+62514	에어컨	0	명사	1		sistema de aire acondicionado, acondicionador de aire	aire acondicionado
+28028	여러분	0	대명사	1		señores, ustedes	todos ustedes, ustedes
+17866	여보세요	0	감탄사	2		¡oiga!, ¡hola!	¿aló?, ¿hola? (por teléfono)
+70666	여쭙다	0	동사	1		decir, preguntar	preguntar (con respeto)
+67372	역시	0	부사	2		realmente	como se esperaba, tal como pensaba
+14014	연락처	0	명사	1		punto de contacto	datos de contacto
+91849	연습하다	2	동사	1		ejercitar	practicar, entrenar
+14021	연예인	0	명사	1		entretenedor, artista, actor, intérprete	artista, famoso
+67512	열심히	0	부사	1		apasionadamente, fervientemente, asiduamente	con empeño, con esfuerzo
+73966	예	4	감탄사	1			sí (cuando a uno lo llaman)
+73966	예	4	감탄사	2			sí (con respeto)
+14152	예습하다	0	동사	1		preparar, repasar	preparar la clase con anticipación
+14154	예약하다	0	동사	1		reservar, hacer la reerva	reservar, hacer una reserva
+57273	옛날	0	명사	1		antigüedad	hace mucho tiempo, el pasado
+57308	오래	0	부사	1		tiempo largo, tiempo prolongado	mucho tiempo
+69518	오르다	0	동사	1		mover	subir
+68006	오빠	0	명사	1		oppa, hermano mayor	hermano mayor (de una mujer)
+68006	오빠	0	명사	2		oppa, hermano mayor	chico o amigo mayor (lo llama así una mujer)
+67841	올라오다	0	동사	1		venir	subir (hacia aquí)
+17872	와	3	감탄사	1			¡guau!, ¡vaya!
+17182	우리	2	대명사	3		el nuestro, la nuestra	mi (우리 집: mi casa), nuestro
+26680	우표	0	명사	1		sello	estampilla, sello
+69521	운동	0	명사	1		ejercitación, ejercicio	ejercicio, deporte
+26683	운동복	0	명사	1		vestido deportivo	ropa deportiva, buzo
+69304	운전	0	명사	1		conducción	manejo, conducción
+69313	운전하다	0	동사	1		conducir	manejar, conducir
+69603	월	3	의존 명사	1			mes (en la fecha: 팔월 = agosto)
+69619	월급	0	명사	1		salario, mes	sueldo, salario mensual
+69948	위치하다	0	동사	1		localizar	estar ubicado, situarse
+29736	위하다	0	동사	1		pensar	hacer algo por (alguien o algo)
+70900	유행	0	명사	1		propagación	
+70900	유행	0	명사	2	1	moda	
+62366	유행하다	0	동사	1		proliferar, diseminarse, difundirse	
+62366	유행하다	0	동사	2	1	ponerse de moda	estar de moda, ponerse de moda
+70865	육교	0	명사	1		viaducto, puente de ferrocarril elevado	puente peatonal
+71113	음료수	0	명사	1		agua potable	
+71113	음료수	0	명사	2	1	bebida, refresco	
+71687	이	6	관형사	1	관형사	este	
+44878	이것	0	대명사	1		este	esto, este
+71133	이날	0	명사	1		hoy, este día, ese día	ese día, este día
+71156	이렇게	0	품사 없음	1			así, de este modo
+71157	이렇다	0	형용사	1		tal	ser así (como esto)
+71153	이모	0	명사	1		imo, tía materna	tía (hermana de la madre)
+71152	이분	0	대명사	1		él, ella	esta persona (con respeto)
+66580	이상	1	명사	1		lo superior	o más, más de
+70754	이틀	0	명사	1		ambos días	dos días
+62598	일	4	의존 명사	1			día (para contar o para la fecha)
+70784	일반	0	명사	1		lo igual	
+70784	일반	0	명사	2	1	lo común	lo común, lo general
+25142	일식	1	명사	1		comida japonésa	comida japonesa
+26226	일찍	0	부사	1		tempranamente, anticipadamente	temprano
+17174	입다	0	동사	1		vestirse	ponerse (ropa), llevar puesto
+68797	있다	2	형용사	1		existente	haber, existir
+70799	자동차	0	명사	1		automóvil. coche, auto	auto, carro
+24772	자랑	0	명사	1		presunción, vanagloria, jactancia	orgullo, alarde
+62348	자랑하다	0	동사	1		vanagloriarse, enorgullecerse	presumir de, alardear
+70073	잘하다	0	동사	1		hacer correctamente, hacer bien	hacer bien
+57313	잠깐	2	부사	1		por un tiempo, por un instante, por un rato	un momento, un rato
+71205	잡수시다	0	동사	1		ingerir	comer (con respeto)
+29607	장	8	의존 명사	1			hoja (para contar papel o fotos)
+71700	장마	0	명사	1		lluvia continua	temporada de lluvias
+71215	저	4	관형사	1	관형사	aquel, aquella	
+71220	저녁	0	명사	1		noche temprana	noche (temprano), atardecer
+71227	저번	0	명사	1		pasado	la vez pasada
+74869	저분	0	대명사	1		él, ella	aquella persona (con respeto)
+70836	전철	2	명사	1		ferrocarril eléctrico, tren eléctrico	metro, tren eléctrico
+75769	전혀	0	부사	1		totalmente, absolutamente	para nada (con negación), completamente
+62519	정류장	0	명사	1		parada	paradero
+70877	정문	1	명사	1		portón	puerta principal
+75826	제	2	품사 없음	1			mi (hablando con respeto)
+58278	제일	2	명사	1		primordial	el primero, lo primero
+92032	제일	3	부사	1		primeramente	el más, lo más
+63501	졸다	1	동사	1		dormirse	cabecear, dormitar
+75798	좀	0	부사	1		de bajo nivel o poca cantidad	un poco
+75798	좀	0	부사	2		en corto tiempo	un momento, un poco
+91763	죄송하다	0	형용사	1		sentir pena, sentir lamento	sentirlo mucho, pedir disculpas
+75803	주머니	0	명사	1		bolso	bolsa pequeña, bolsillo
+66583	주위	0	명사	1		contorno	alrededor, alrededores
+82138	줄다	0	동사	1		achicar, encoger	achicarse, disminuir
+79404	중	3	의존 명사	1			entre (varios)
+79404	중	3	의존 명사	2			en medio de, durante
+63606	지다	2	동사	1		sufrir una derrota, rendirse	perder
+62339	진행하다	0	동사	1		marchar	
+62339	진행하다	0	동사	2	1	proseguir	llevar adelante, dirigir
+71357	짐	0	명사	1		paquete, carga	equipaje, carga
+78928	짬뽕	0	명사	1			sopa picante de fideos (jjamppong)
+37216	찌다	2	동사	2		cocer	cocinar al vapor
+63320	찍다	2	동사	1		imprimir, marcar, grabar	
+63320	찍다	2	동사	8	1	tomar, capturar, filmar, sacar	tomar (una foto), grabar
+37233	차다	3	동사	1		poner, colocar	ponerse (reloj o cinturón)
+29758	찾아보다	0	동사	1		buscar, encontrar	ir a ver, visitar
+29758	찾아보다	0	동사	2	1	buscar, averiguar	
+71468	책	0	명사	2		chaek	libro, tomo (para contar)
+30117	청바지	0	명사	1		vaquero, jean	jean, pantalón jean
+17161	추다	0	동사	1		mover, bailar, danzar	bailar
+69061	추석	0	명사	1		Chuseok, fiesta de cosecha	fiesta de la cosecha (Chuseok)
+72139	출근	0	명사	1			ida al trabajo
+27818	출석하다	0	동사	1		tomar lista	asistir
+27849	출퇴근	0	명사	1			ida y vuelta del trabajo
+20264	층	0	명사	1		capa	
+20264	층	0	명사	2	1	piso, planta	
+72153	치과	0	명사	1		odontología, departamento de odontología, hospital de odontología	dentista, clínica dental
+80614	친하다	0	형용사	1		amigable, allegado, cercano	cercano, muy amigo, de confianza
+28144	칼국수	0	명사	1		kalguksu	sopa de fideos cortados a mano (kalguksu)
+83235	케이크	0	명사	1		tarta, torta, pastel	torta
+72171	콩	0	명사	1		soja, soya	soya, frijol
+17160	타다	2	동사	1	1	montar, subir, andar	subir a (un vehículo), tomar, montar
+82781	태극기	0	명사	1		taegeukgi	bandera de Corea
+89816	틀다	0	동사	1		torcer	
+89816	틀다	0	동사	5	1	poner, prender	prender (la tele o la música), poner
+82674	티셔츠	0	명사	1		camiseta, remera	polo
+71484	펴다	0	동사	1		tender	abrir, desplegar
+87901	편찮다	0	형용사	1		difícil, incómodo	estar enfermo (con respeto), sentirse mal
+71334	편하다	0	형용사	1		confortable, pacífico	cómodo, a gusto
+71341	평소	0	명사	1		tiempos normales	lo habitual, normalmente
+81325	평일	0	명사	1		tiempos ordinarios	
+81325	평일	0	명사	2	1	día hábil, día laborable	
+84696	포장하다	1	동사	1		(2 sentidos) envolver, papel de regalo, paquete	envolver, empaquetar
+71353	표	2	명사	1		papeleta, voto	boleto, entrada, pasaje
+73272	피우다	0	동사	1		hacer florecer, abrir	
+73272	피우다	0	동사	6	1	fumar	
+84661	필통	0	명사	1		lapicero	portalápices
+84661	필통	0	명사	2	1	cartuchera, estuche	
+31671	학년	0	명사	1		año lectivo	
+31671	학년	0	명사	2	1	año escolar	grado, año de estudios
+72425	학원	0	명사	1		escuela, colegio	
+72425	학원	0	명사	2	1	academia	
+84082	한가하다	0	형용사	1		sin prisa	libre, desocupado, tranquilo
+48061	한복	0	명사	1		hanbok, traje coreano	traje tradicional coreano (hanbok)
+85586	한옥	0	명사	1		hanok	casa tradicional coreana (hanok)
+27375	할머니	0	명사	1		halmeoni, abuela	abuela
+74121	할아버지	0	명사	1		harabeoji, abuelo	abuelo
+72469	해	2	의존 명사	1			año (para contar)
+72479	행동하다	0	동사	1		moverse, tomar acción	actuar, comportarse
+72480	행복	0	명사	1		bendición, suerte, fortuna	
+72480	행복	0	명사	2	1	felicidad, placer, satisfacción	
+20286	형	1	명사	1		hyeong, hermano mayor	hermano mayor (de un hombre)
+20286	형	1	명사	2		hyeong, hermano mayor	chico o amigo mayor (lo llama así un hombre)
+73223	형제	0	명사	1		hermano mayor y hermano menor	hermanos
+26911	호	4	의존 명사	1			número (de orden)
+26911	호	4	의존 명사	2			número (de una revista)
+26911	호	4	의존 명사	3			número (de una habitación)
+87810	회	1	명사	1		(문화소?) hoe, rodajas de pescado crudo, rodajas de carne cruda	pescado crudo en láminas (hoe)
+73241	회	2	의존 명사	1			vez (para contar)
+73244	회의	1	명사	1		reuniones, conferencia	reunión, conferencia
+73247	후배	0	명사	1		júnior	colega con menos experiencia
+73247	후배	0	명사	2		júnior	alumno de un curso menor
+73251	휴가	0	명사	1		vacación	vacaciones
+73252	휴일	0	명사	1		fiesta	feriado, día de descanso
+44797	휴지	0	명사	1		papel usado	
+44797	휴지	0	명사	2	1	papel higiénico	
+91709	흘리다	0	동사	1		dejar filtrar o caer	derramar, dejar caer
+62883	흰색	0	명사	1		blanco brillante	blanco

@@ -90,7 +90,7 @@ object SentenceBreakdown {
         val same = tag?.let { POS[it] }.orEmpty()
             .firstNotNullOfOrNull { pos -> words.filter { it.pos == pos }.ifEmpty { null } } ?: words
         val e = WordSense.byObject(dictionary, same, sentence, at) ?: same.firstOrNull() ?: return null
-        val sense = dictionary.detail(e)?.senses?.firstOrNull()
+        val sense = dictionary.detail(e)?.usual
         val usual = WordSense.Choice(e, sense, WordSense.gloss(sense), decided = false)
         return (WordSense.there(dictionary, form, same, null, meaning, usual) ?: usual).gloss
     }

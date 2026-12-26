@@ -289,13 +289,13 @@ object WorkbookCards {
         dictionary?.let { runCatching { WordSense.of(it, form, kind, meaning, sentence, at, typeFirst, inSentence) }.getOrNull() }
 
     /**
-     * Cómo más se dice el significado que lleva una tarjeta: las otras traducciones de su sentido en el diccionario y lo
+     * Cómo más se dice el significado que lleva una tarjeta: las traducciones de su sentido, también la de antes de D-31, y lo
      * primero que dijo la IA ([said]), que fue lo que eligió ese sentido.
      */
     internal fun hintOf(choice: WordSense.Choice?, said: String?): MeaningHint {
-        val lemma = choice?.takeIf { !it.byAi }?.sense?.lemma
+        val known = choice?.takeIf { !it.byAi }?.sense?.everySpanish
         val first = said?.split(',', ';', '/')?.firstOrNull()
-        return MeaningHint(choice?.homonym, listOfNotNull(lemma, lemma?.let(PeruSpanish::adaptLemma), first).filter { it.isNotBlank() }.joinToString(", "))
+        return MeaningHint(choice?.homonym, listOfNotNull(known, first).filter { it.isNotBlank() }.joinToString(", "))
     }
 
     /** Una tarjeta de palabra, si su significado en español es el de la IA y lo que se sabe de él. */

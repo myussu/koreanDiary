@@ -21,6 +21,7 @@ Salida:
                 forma, nivel, traducción corta]]}, con las palabras comunes primero (máx. 12). El 훈음 sale
                 de libhangul (data/hanja/hanja.txt, licencia BSD de 3 cláusulas), si se pasa.
   FUENTE.txt    atribución y licencias.
+spanish_fixes.tsv, en la misma carpeta, no sale de aquí: es el español corregido a mano (D-31).
 
 Las traducciones van tal cual vienen: la app adapta algunas palabras de España al hablar de Perú
 (PeruSpanish en :shared).
@@ -277,7 +278,8 @@ def main(src, out_dir, hanja_txt=None):
         "https://creativecommons.org/licenses/by-sa/2.0/kr/\n"
         "Cambios: se guardan palabras, gramática, modismos y refranes, con la traducción al español,\n"
         "algunos ejemplos, la pronunciación y los sinónimos y contrarios; la app cambia algunas palabras\n"
-        "de España por las de Perú al mostrarlas. Estos archivos se comparten con la misma licencia.\n"
+        "de España por las de Perú al mostrarlas. spanish_fixes.tsv corrige a mano parte del español.\n"
+        "Estos archivos se comparten con la misma licencia.\n"
         "Formato: tools/build_dictionary.py\n"
         + (HANJA_NOTICE if readings else ""),
         encoding="utf-8",

@@ -190,7 +190,7 @@ class DictionaryExplainTest {
     @Test
     fun eligeElSentidoDeTuLista() {
         // 장 más común: el contador de hojas; si tu lista dice «mercado», el 장 de mercado.
-        assertTrue(DictionaryExplain.explain(dictionary, "장", false)!!.meaning.contains("conteo"))
+        assertTrue(DictionaryExplain.explain(dictionary, "장", false)!!.meaning.contains("hoja"))
         assertTrue(DictionaryExplain.explain(dictionary, "장", false, "mercado")!!.meaning.contains("mercado"))
         assertEquals("disculpa, perdón, exculpación", DictionaryExplain.explain(dictionary, "사과", false, "disculpa")!!.meaning)
         assertEquals("manzana", DictionaryExplain.explain(dictionary, "사과", false)!!.meaning)

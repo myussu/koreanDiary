@@ -241,7 +241,9 @@ object VerbUsage {
             val reqPat = stripParens(rawPat)
             val hasObj = STRICT_OBJ.containsMatchIn(reqPat)
             val hasDat = DAT.containsMatchIn(reqPat)
-            val firstGloss = detail.senses.firstOrNull()?.lemma?.let(PeruSpanish::adaptLemma)?.trim()?.lowercase().orEmpty()
+            // Con el español que trae el diccionario: RETAINED_OBJECT_PASSIVE_GLOSSES está escrito para ese.
+            val firstGloss = detail.senses.firstOrNull()?.let { it.before ?: it }?.lemma
+                ?.let(PeruSpanish::adaptLemma)?.trim()?.lowercase().orEmpty()
             val retainedObjectPassive = hasObj && hasDat && isPassiveSpanishGloss(firstGloss)
             val role = when {
                 baseEntry.pos == "형용사" -> VerbRole.CAUSATIVE
@@ -362,7 +364,7 @@ object VerbUsage {
             .orEmpty()
 
     private fun firstGloss(detail: DictDetail?): String? =
-        detail?.senses.orEmpty().firstNotNullOfOrNull { it.lemma?.trim()?.takeIf { l -> l.isNotEmpty() } }
+        detail?.usualFirst.orEmpty().firstNotNullOfOrNull { it.lemma?.trim()?.takeIf { l -> l.isNotEmpty() } }
 
     private fun stripParens(pat: String): String = pat.replace(PAREN_SLOT, " ").replace(SPACES, " ").trim()
 
@@ -390,7 +392,7 @@ object VerbUsage {
     private fun meaningOverlap(meaning: String, sense: DictSense): Int {
         val words = plainAscii(meaning).split(Regex("[^a-z]+")).filter { it.length >= 3 && it !in STOPWORDS }.toSet()
         if (words.isEmpty()) return 0
-        val text = plainAscii(listOfNotNull(sense.lemma?.let(PeruSpanish::adaptLemma), sense.lemma, sense.definition).joinToString(" "))
+        val text = plainAscii(listOfNotNull(sense.everySpanish, sense.definition).joinToString(" "))
         return words.count { w -> Regex("\\b${Regex.escape(w)}").containsMatchIn(text) }
     }
 

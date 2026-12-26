@@ -8,7 +8,8 @@ Licencia: Creative Commons Atribución-CompartirIgual 2.0 Corea (CC BY-SA 2.0 KR
 https://creativecommons.org/licenses/by-sa/2.0/kr/
 Cambios: se guardan palabras, gramática, modismos y refranes, con la traducción al español,
 algunos ejemplos, la pronunciación y los sinónimos y contrarios; la app cambia algunas palabras
-de España por las de Perú al mostrarlas. Estos archivos se comparten con la misma licencia.
+de España por las de Perú al mostrarlas. spanish_fixes.tsv corrige a mano parte del español.
+Estos archivos se comparten con la misma licencia.
 Formato: tools/build_dictionary.py
 verb_en.tsv y senses_en.tsv: la traducción al inglés del mismo diccionario
 (tools/import_verb_en_from_nikl.py y tools/import_senses_en_from_nikl.py), con la misma licencia.

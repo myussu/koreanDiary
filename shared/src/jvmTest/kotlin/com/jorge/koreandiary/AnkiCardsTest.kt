@@ -149,8 +149,8 @@ class AnkiCardsTest {
         // El verbo se resalta conjugado.
         assertEquals("만났어요", words[1].card.surface)
         assertEquals("verb", words[1].card.pos)
-        // El diccionario da varios significados y ninguno es ese: va lo de la IA, con aviso (D-23).
-        assertEquals("ver" to true, words[1].card.meaningEs to words[1].meaningByAi)
+        // La IA dijo «ver»: el significado del diccionario que lo dice es «encontrarse con alguien, verse» (D-31).
+        assertEquals("verse" to false, words[1].card.meaningEs to words[1].meaningByAi)
         assertEquals("tarea" to false, words[2].card.meaningEs to words[2].meaningByAi)
         // Sin oración de la página, la tarjeta va sin oración.
         assertEquals("", words[2].card.sentence)
@@ -168,7 +168,7 @@ class AnkiCardsTest {
         val (snow, ride) = WorkbookCards.words(page, KiwiFixtures.dictionary, catalog = null, analyzer = null, source = "Workbook", month = "2026-12").map { it.card }
         assertEquals("nieve", snow.meaningEs)
         // Sin significado de la IA decide el objeto, y el inglés es el de esa misma palabra.
-        assertEquals("montar", ride.meaningEs)
+        assertEquals("subir a (un vehículo)", ride.meaningEs)
         assertEquals(KiwiFixtures.dictionary.englishGloss("타다", 2), ride.meaningEn)
         // La tarjeta de la oración dice lo mismo que la de la palabra.
         val sentences = WorkbookCards.wordsOf(KiwiFixtures.dictionary, "눈이 많이 왔어요.", null, mapOf("눈" to "nieve"))
