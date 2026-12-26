@@ -256,6 +256,9 @@ class KoreanDictionary(private val open: (String) -> List<String>) {
     /** ¿Es la que va si se sabe que la palabra no es sustantivo, verbo, adjetivo ni adverbio (새 «nuevo», no «pájaro»)? */
     internal fun isUsualOther(entry: DictEntry): Boolean = fixes.goesFirstAsOther(entry.id)
 
+    /** ¿La corrección la adelantó a otra que se escribe igual (타다 «subir a» a «arder»)? No, si ya iba primera (깨다 «despertar»). */
+    internal fun wasMovedFirst(entry: DictEntry): Boolean = fixes.goesFirst(entry.id) && entriesAsListed(entry.form).first().id != entry.id
+
     /** ¿Existe como palabra o gramática en el diccionario? */
     fun exists(form: String): Boolean = index.byForm.containsKey(form.trim())
 

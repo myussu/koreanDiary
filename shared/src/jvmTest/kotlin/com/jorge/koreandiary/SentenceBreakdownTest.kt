@@ -1,5 +1,6 @@
 package com.jorge.koreandiary
 
+import com.jorge.koreandiary.dictionary.DictionaryLookup
 import com.jorge.koreandiary.dictionary.Morph
 import com.jorge.koreandiary.dictionary.SentenceAnalyzer
 import com.jorge.koreandiary.dictionary.SentenceBreakdown
@@ -102,5 +103,34 @@ class SentenceBreakdownTest {
         val fallback = SentenceBreakdown.of(dictionary, "어제 친구를 만났어요.", closedMidway)
         assertFalse(fallback.analyzed)
         assertEquals(listOf("어제", "친구", "만나다"), fallback.words.map { it.lemma })
+    }
+
+    /** Sin el analizador, 들어요 era siempre 듣다; ahora manda la palabra de antes, si el diccionario tiene la frase (D-32). */
+    @Test
+    fun sinElAnalizadorLaPalabraDeAntesEligeElVerbo() {
+        fun lemma(sentence: String, word: String) = SentenceBreakdown.of(dictionary, sentence, null).words.first { it.text == word }.lemma
+        assertEquals("들다", lemma("이 옷이 마음에 들어요.", "들어요"))
+        assertEquals("들다", lemma("아기가 곧 잠이 들었어요.", "들었어요"))
+        assertEquals("듣다", lemma("매일 음악을 들어요.", "들어요"))
+        assertEquals("알다", lemma("다 끝난 줄 안다.", "안다"))
+        assertEquals("«muy», no «llenar»", "참", lemma("물이 참 시원해요.", "참"))
+
+        val liked = DictionaryLookup.lookup(dictionary, "들어요", previous = "마음에")!!
+        assertEquals("들다" to "2", liked.entries.first().entry.let { it.form to it.homonym.toString() })
+        assertTrue("Lo dice la pantalla: «Elegida por la oración»", liked.byContext)
+        assertTrue("La otra sigue a mano", "듣다" in liked.forms)
+        assertEquals("Con el analizador, manda él", "듣다", DictionaryLookup.lookup(dictionary, "들어요", previous = "마음에", preferred = "듣다")!!.forms.first())
+    }
+
+    /** 리 en «그럴 리가 없다» salía «ri», la distancia (D-32). */
+    @Test
+    fun riEsLaPosibilidadSalvoTrasUnNumero() {
+        fun gloss(sentence: String) = SentenceBreakdown.gloss(dictionary, "리", "NNB", sentence, sentence.indexOf("리"))
+        assertEquals("posibilidad", gloss("그럴 리가 없어요."))
+        assertEquals("ri", gloss("천 리 길도 한 걸음부터."))
+        assertEquals("ri", gloss("여기서 10리쯤 가요."))
+        assertEquals("posibilidad", SentenceBreakdown.of(dictionary, "그럴 리가 없어요.", null).words[1].gloss)
+        assertEquals("posibilidad, razón", DictionaryLookup.lookup(dictionary, "리가", previous = "그럴")!!.entries.first().senses.first().lemma)
+        assertEquals("ri", DictionaryLookup.lookup(dictionary, "리", previous = "천")!!.entries.first().senses.first().lemma)
     }
 }

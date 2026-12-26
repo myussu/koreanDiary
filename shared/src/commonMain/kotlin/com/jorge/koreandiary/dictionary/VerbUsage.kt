@@ -37,6 +37,9 @@ data class VerbUsageInfo(
             else -> null
         }
 
+    /** ¿Va con objeto y sin él (버스에 타다, 버스를 타다)? El papel es entonces [VerbRole.INTRANSITIVE] y el patrón dice los dos (D-32). */
+    val withAndWithoutObject: Boolean get() = role == VerbRole.INTRANSITIVE && pattern.contains(VerbUsage.OR_OBJECT)
+
     /** Línea lista para el campo `Usage` de Anki (`Maru Korean` v3) y para Estudio / Diccionario. */
     val cardText: String get() = format()
 
@@ -46,7 +49,7 @@ data class VerbUsageInfo(
             VerbRole.CAUSATIVE -> buildDerived("Causativo", baseForm, gloss, pattern)
             VerbRole.PASSIVE -> buildDerived("Pasivo", baseForm, gloss, pattern)
             VerbRole.TRANSITIVE -> buildRegular("Transitivo", pattern, partnerRole, partnerForm)
-            VerbRole.INTRANSITIVE -> buildRegular("Intransitivo", pattern, partnerRole, partnerForm)
+            VerbRole.INTRANSITIVE -> buildRegular(if (withAndWithoutObject) "Transitivo e intransitivo" else "Intransitivo", pattern, partnerRole, partnerForm)
         }
     }
 
@@ -79,6 +82,11 @@ object VerbUsage {
     private val PAREN_SLOT = Regex("\\([^)]*\\)")
     private val SPACES = Regex("\\s+")
     private val STRICT_OBJ = Regex("\\d[을를](?:\\s|$|\\))")
+    /** El objeto aunque no sea lo único que cabe ahí: «2에/를», «2를/로/에». */
+    private val ANY_OBJ = Regex("\\d(?:[가-힣]+/)*[을를](?:/[가-힣]+)*(?:\\s|$|\\))")
+    /** Lo que va con el verbo además del sujeto, también si es opcional: «2에/를», «(2와)». */
+    private val COMPLEMENT = Regex("[2-9]([가-힣/]+)(?=\\s|$|\\))")
+    internal const val OR_OBJECT = " o N을/를 "
     private val DAT = Regex("\\d[가-힣/]*에게(?:\\s|$|\\))")
     private val TARGET_HOMONYM = Regex("^(.+?)\\s*(\\d+)$")
     private val SENTENCE_OBJ_TOKEN = Regex("[가-힣]{2,}[을를](?![가-힣])")
@@ -162,7 +170,9 @@ object VerbUsage {
             if (hasPassiveHint && !hasCausativeHint && info.role == VerbRole.PASSIVE) score += 3
             if (hasSentence) {
                 if (hasSentenceObjOrDat) {
-                    if (info.role == VerbRole.CAUSATIVE || info.role == VerbRole.TRANSITIVE) score += 2
+                    // De los que van con objeto y sin él, solo el que Jorge adelantó: 버스를 타요 es «subir a», no «mezclar».
+                    // Con todos, 달걀을 깨다 «romper» pasaría a «despertar» (D-32).
+                    if (info.role == VerbRole.CAUSATIVE || info.role == VerbRole.TRANSITIVE || info.withAndWithoutObject && dictionary.wasMovedFirst(info.entry)) score += 2
                 } else {
                     if (info.role == VerbRole.PASSIVE || info.role == VerbRole.INTRANSITIVE) score += 1
                 }
@@ -190,11 +200,25 @@ object VerbUsage {
         return VerbUsageInfo(
             entry = entry,
             role = role,
-            pattern = normalizePattern(rawPat, entry.form, role),
+            pattern = withAndWithoutObject(detail, entry.form).takeIf { role == VerbRole.INTRANSITIVE } ?: normalizePattern(rawPat, entry.form, role),
             partnerRole = partner?.first,
             partnerForm = partner?.second,
         )
     }
+
+    /**
+     * «N에 o N을/를 타다», si en el significado que sale primero el verbo admite objeto pero no siempre lo lleva; null si no.
+     * Con mirar solo el primer patrón, 타다, 만나다 o 가다 decían «N이/가», como si 버스를 타요 estuviera mal (D-32).
+     */
+    private fun withAndWithoutObject(detail: DictDetail, form: String): String? {
+        val patterns = detail.usualFirst.firstNotNullOfOrNull { s -> s.patterns.map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { null } }.orEmpty()
+        if (patterns.none { ANY_OBJ.containsMatchIn(stripParens(it)) }) return null
+        val without = patterns.firstOrNull { !hasStrictObject(it) } ?: return null
+        val particle = COMPLEMENT.find(without)?.groupValues?.get(1)?.split('/')?.firstOrNull { it != "을" && it != "를" }
+        return "N${PARTICLES[particle] ?: particle ?: "이/가"}$OR_OBJECT$form"
+    }
+
+    private val PARTICLES = mapOf("이" to "이/가", "가" to "이/가", "와" to "와/과", "로" to "(으)로")
 
     /**
      * Formatea la glosa del verbo base priorizando español y sumando inglés si ambos existen:

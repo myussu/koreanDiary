@@ -59,7 +59,9 @@ object SentenceBreakdown {
             if (text.isEmpty()) return@mapNotNull null
             val at = m.range.first + m.value.indexOf(text)
             val usual = usual(sentence, text, at)
-            val lemma = usual?.first ?: dictionary.baseForms(text).firstOrNull()?.form
+            val lemma = usual?.first ?: dictionary.baseForms(text).let { all ->
+                (DictionaryLookup.byPhrase(dictionary, all, wordBefore(sentence, at)) ?: all.firstOrNull())?.form
+            }
             Word(text, lemma, lemma?.let { gloss(dictionary, it, usual?.second, sentence, at, known[it]) }, emptyList())
         }.toList()
         return Result(
@@ -88,12 +90,18 @@ object SentenceBreakdown {
         val words = dictionary.entries(form).filter { !it.grammar }
         // Las categorías, en orden: 수 en «할 수 있다» es el sustantivo dependiente (la posibilidad), no «número».
         val same = tag?.let { POS[it] }.orEmpty()
-            .firstNotNullOfOrNull { pos -> words.filter { it.pos == pos }.ifEmpty { null } } ?: words
+            .firstNotNullOfOrNull { pos -> words.filter { it.pos == pos }.ifEmpty { null } }
+            .orEmpty().ifEmpty { words }
+            .let { found -> if (sentence != null && at != null && found.all { it.pos == "의존 명사" }) DictionaryLookup.rank(found, wordBefore(sentence, at)) else found }
         val e = WordSense.byObject(dictionary, same, sentence, at) ?: same.firstOrNull() ?: return null
         val sense = dictionary.detail(e)?.usual
         val usual = WordSense.Choice(e, sense, WordSense.gloss(sense), decided = false)
         return (WordSense.there(dictionary, form, same, null, meaning, usual) ?: usual).gloss
     }
+
+    /** La palabra que va antes de [at], sin su puntuación: «마음에» en «마음에 들어요»; «10» en «10리». */
+    private fun wordBefore(sentence: String, at: Int): String =
+        sentence.take(at).trimEnd().takeLastWhile { !it.isWhitespace() }.replace(EDGE, "")
 
     /**
      * Sin el analizador, la forma de diccionario y la etiqueta de unas pocas palabras muy comunes que el lematizador

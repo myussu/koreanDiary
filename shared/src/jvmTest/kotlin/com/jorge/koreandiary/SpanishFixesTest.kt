@@ -44,7 +44,7 @@ class SpanishFixesTest {
 
     @Test
     fun cadaCorreccionEsDeUnSignificadoQueElDiccionarioTiene() {
-        assertEquals(393, rows.size)
+        assertEquals(394, rows.size)
         assertEquals("Una fila por significado", rows.size, rows.distinctBy { it.id to it.sense }.size)
         for (r in rows) {
             assertEquals(r.form, dictionary.entry(r.id)!!.form)
@@ -56,8 +56,8 @@ class SpanishFixesTest {
             }
             if (r.first.isNotEmpty()) assertSame(r.form, s, dictionary.detail(r.id)!!.usual)
         }
-        assertEquals(333, rows.count { it.new.isNotEmpty() })
-        assertEquals(47, rows.count { it.first.isNotEmpty() })
+        assertEquals(334, rows.count { it.new.isNotEmpty() })
+        assertEquals(48, rows.count { it.first.isNotEmpty() })
     }
 
     /** La app lo adapta al español de Perú y a veces lo corta en la primera coma: tiene que quedar entero y con sentido. */

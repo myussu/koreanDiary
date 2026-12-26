@@ -1,5 +1,8 @@
 package com.jorge.koreandiary.desktop
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.test.ComposeUiTest
@@ -180,6 +183,33 @@ class DesktopAuditFixesTest {
         withDatabase { db ->
             val events = db.memoryDao().eventsForOrigin(StudyRepository.externalChatOrigin(session))
             assertEquals(listOf(EventKind.CORRECT_SPONTANEOUS to 3, EventKind.ASKED to null), events.map { it.kind to it.rating })
+        }
+    }
+
+    /**
+     * El camino de verdad: Estudio abriéndose, y la ventana que se cierra. El fallo de D-32 necesita más carga y aquí no salía
+     * ni antes; quien lo repite es `CloseDatabaseTest`. Esta cuida que la app cierre a tiempo y suelte los archivos.
+     */
+    @Test
+    fun cerrarLaVentanaEnMedioDeUnaConsultaSueltaLaBase() {
+        for (pause in 0L..210L step 30) {
+            DesktopPaths.dataDir.listFiles()?.forEach { it.deleteRecursively() }
+            withDatabase { db -> repeat(300) { db.studyDao().insertWord(Word(baseForm = "말$it", type = "sustantivo", source = "import")) } }
+            uiTest {
+                var closing by mutableStateOf(false)
+                var closed = false
+                setContent { KoreanDiaryTheme(false) { DiaryApp(closing = closing, onClosed = { closed = true }) { null } } }
+                waitForText("Estudio")
+                onNodeWithText("Estudio").performClick()
+                Thread.sleep(pause)
+                closing = true
+                waitUntil(timeoutMillis = 20_000) {
+                    mainClock.advanceTimeBy(32)
+                    closed
+                }
+            }
+            val open = DesktopPaths.dataDir.listFiles().orEmpty().filter { it.name.startsWith(AppDatabase.FILE_NAME) && !it.delete() }
+            assertEquals("a los $pause ms", emptyList<String>(), open.map { it.name })
         }
     }
 

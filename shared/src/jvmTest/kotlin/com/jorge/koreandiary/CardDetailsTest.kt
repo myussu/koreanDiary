@@ -167,4 +167,18 @@ class CardDetailsTest {
             db.close()
         }
     }
+
+    /** 외할머니 se guardaba en Estudio como «oehalmeoni, abuela materna» (D-32). */
+    @Test
+    fun enEstudioNoVaLaPalabraEscritaConNuestrasLetras() {
+        fun study(form: String) = WordSense.studyMeaning(dictionary, WordSense.of(dictionary, form, "sustantivo"))
+        assertEquals("abuela materna", study("외할머니"))
+        assertEquals("cesta, canasta", study("바구니"))
+        assertEquals("El de un préstamo es su traducción", "robot, androide, autómata", study("로봇"))
+        assertTrue("El de un nombre propio también", study("고구려")!!.startsWith("Goguryeo, "))
+        assertEquals("Si no hay otra cosa, se queda", "kimchi", study("김치"))
+        // Lo guardado antes sigue siendo «lo que puso la app», y no cambia solo.
+        for (saved in listOf("oehalmeoni, abuela materna", "abuela materna")) assertTrue(saved, WordSense.filledByDefault(dictionary, "외할머니", "sustantivo", saved))
+        assertEquals("oehalmeoni, abuela materna", WordSense.whole(dictionary, "외할머니", "oehalmeoni, abuela materna"))
+    }
 }

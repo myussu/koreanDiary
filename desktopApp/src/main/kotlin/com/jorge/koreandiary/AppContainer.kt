@@ -11,6 +11,7 @@ import com.jorge.koreandiary.desktop.DesktopPaths
 import com.jorge.koreandiary.desktop.WindowsDriveAuthorization
 import com.jorge.koreandiary.desktop.anki.DesktopAnkiAudio
 import com.jorge.koreandiary.desktop.anki.DesktopAnkiBridge
+import com.jorge.koreandiary.desktop.closeWhenIdle
 import com.jorge.koreandiary.sync.*
 import com.jorge.koreandiary.dictionary.KoreanDictionary
 import com.jorge.koreandiary.ink.HandwritingRecognizer
@@ -111,7 +112,7 @@ class AppContainer(val database: AppDatabase) : DiaryAi {
         } finally {
             runCatching { withTimeoutOrNull(5_000L) { services.coroutineContext.job.cancelAndJoin() } }
             runCatching { kiwi.close() }
-            runCatching { database.close() }
+            runCatching { database.closeWhenIdle() }
         }
     }
 }

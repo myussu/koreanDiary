@@ -79,7 +79,7 @@ object WordSense {
         at: Int?,
     ): Choice? {
         if (sentence == null || at == null || !NUMBER_BEFORE.containsMatchIn(sentence.take(at))) return null
-        val units = words.filter { it.pos == "의존 명사" }.ifEmpty { return null }
+        val units = words.filter { it.pos == "의존 명사" }.sortedWith(KoreanDictionary.COMMON_FIRST).ifEmpty { return null }
         val first = items(meaning.orEmpty().split(SYNONYM_BREAK).first())
         if (first.isEmpty() || (words - units.toSet()).any { e -> dictionary.detail(e)?.senses.orEmpty().any { s -> lemmaItems(s).any { l -> first.any { sameWord(it, l) } } } }) return null
         val sense = dictionary.detail(units.first())?.usual
@@ -295,11 +295,34 @@ object WordSense {
         return text.take(MAX_STUDY).substringBeforeLast(' ').trimEnd(',', ';', ' ') + "…"
     }
 
+    /**
+     * Lo mismo con el sentido elegido, sin la palabra escrita con nuestras letras si además dice qué significa: 외할머니 es
+     * «abuela materna», no «oehalmeoni, abuela materna» (D-32). Se quedan los nombres propios (Goguryeo) y los préstamos,
+     * donde esa es la traducción (로봇 «robot»).
+     */
+    fun studyMeaning(dictionary: KoreanDictionary, choice: Choice?): String? =
+        choice?.let { studyMeaning(withoutSpelling(dictionary, it.entry, it.sense)) }
+
+    private fun withoutSpelling(dictionary: KoreanDictionary, entry: DictEntry, sense: DictSense?): DictSense? {
+        val all = sense?.lemma?.split(',') ?: return sense
+        val origin = plain(dictionary.detail(entry)?.origin.orEmpty())
+        val clear = all.filterNot { o ->
+            val text = o.trim()
+            text.isNotEmpty() && !text.first().isUpperCase() && spelledOut(entry.form, text) && plain(text) !in origin
+        }
+        return if (clear.size == all.size || clear.all { it.isBlank() }) sense else sense.copy(lemma = clear.joinToString(",").trim())
+    }
+
     private fun whole(sense: DictSense?): String? = (sense?.lemma ?: sense?.definition)?.let(PeruSpanish::adaptLemma)
 
-    /** ¿[text] es [sense] como se guarda en Estudio, con el español de ahora o con el que traía el diccionario (hasta D-31)? */
-    private fun savedFrom(text: String, sense: DictSense?): Boolean =
-        sense != null && listOfNotNull(sense, sense.before).any { savedAs(text, it) }
+    /**
+     * ¿[text] es [sense], de [entry], como se guarda en Estudio, con el español de ahora o con el que traía el diccionario
+     * (hasta D-31), sin la palabra en nuestras letras o con ella (hasta D-32)?
+     */
+    private fun savedFrom(text: String, dictionary: KoreanDictionary, entry: DictEntry?, sense: DictSense?): Boolean =
+        entry != null && sense != null && listOfNotNull(sense, sense.before).any { s ->
+            savedAs(text, s) || text == studyMeaning(withoutSpelling(dictionary, entry, s))?.trim()
+        }
 
     /** Como se guarda ahora, o como se guardaba hasta D-29, cortado en la letra 80. */
     private fun savedAs(text: String, sense: DictSense): Boolean =
@@ -321,7 +344,7 @@ object WordSense {
         val words = dictionary.entriesAsListed(form).filter { !it.grammar }
         val first = words.firstOrNull() ?: return false
         if (type !in TYPES || first.wordType == type || words.none { it.wordType == type }) return false
-        return !meaning.isNullOrBlank() && savedFrom(meaning.trim(), dictionary.detail(first)?.senses?.firstOrNull())
+        return !meaning.isNullOrBlank() && savedFrom(meaning.trim(), dictionary, first, dictionary.detail(first)?.senses?.firstOrNull())
     }
 
     /** ¿[meaning] es el que la app guarda cuando nada le dice cuál es: el de la más común, o el de la más común de su [type]? */
@@ -330,8 +353,10 @@ object WordSense {
         // Hasta D-31, el primero del diccionario; desde ahí, el que sale primero.
         val listed = dictionary.entriesAsListed(form).filter { !it.grammar }
         return listOf(null, type).any { t ->
-            savedFrom(text, of(dictionary, form, t)?.sense) ||
-                savedFrom(text, ofType(dictionary, listed, t).firstOrNull()?.let(dictionary::detail)?.senses?.firstOrNull())
+            val now = of(dictionary, form, t)
+            val before = ofType(dictionary, listed, t).firstOrNull()
+            savedFrom(text, dictionary, now?.entry, now?.sense) ||
+                savedFrom(text, dictionary, before, before?.let(dictionary::detail)?.senses?.firstOrNull())
         }
     }
 

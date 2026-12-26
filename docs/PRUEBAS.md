@@ -291,6 +291,9 @@ agrega el detalle del aviso o el logcat.
 - [ ] Español corregido (D-31): al tocar 만났어요 sale primero «encontrarse con alguien, verse», y 배고프다 dice «tener hambre». Una palabra
   que AnkiDroid ya tiene con el texto de antes (배고프다 «hambriento») sale «ya en Anki», sin «Agregar a mi tarjeta». Toda la lista se
   prueba en `SpanishFixesTest`.
+- [ ] Verbos y sustantivos (D-32): al tocar 탔어요 en «버스를 탔어요», el uso dice «Transitivo e intransitivo · N에 o N을/를 타다». 리 en «그럴
+  리가 없어요» dice «posibilidad, razón». Agregar 외할머니 a Estudio guarda «abuela materna». Sin el analizador («Quitar» en Ajustes ›
+  Escritura), 들어요 en «마음에 들어요» trae primero 들다, «Elegida por la oración».
 - [ ] Volver a abrir la página: lo mandado sale «ya en Anki» y no se puede volver a mandar. «Cambiar» los mazos se recuerda en la
   página siguiente.
 - [ ] Una página leída antes de las tarjetas (sin "en"/"o" en las pistas ni "tr" en la revisión; las respuestas fijas siempre los
@@ -354,6 +357,8 @@ En Ajustes › IA, «Usar respuestas fijas de prueba» hace lo mismo que la vers
 - [ ] En «Teclado» de la página, «¿Esto es lo que escribiste?» y «Pega la respuesta del chat», un clic fuera del cuadro no lo cierra ni borra lo escrito.
 - [ ] Repaso rápido: responder en el recuadro con el lápiz o el ratón y «Comprobar» (Windows lee la letra; hace falta «Escritura a mano» del idioma coreano), o con «Teclado». La rueda del ratón sobre el recuadro no mueve lo escrito. «Escuchar» usa la voz coreana de Windows; si no está instalada, lo dice.
 - [ ] «Prueba de vocabulario» hasta «Listo»; cerrar la app y abrirla: «Tu nivel» sigue mostrando el resultado.
+- [ ] Cerrar la ventana mientras Estudio carga la lista: la app termina sin error, y al abrirla otra vez está todo. Con más carga se prueba
+  en `CloseDatabaseTest`.
 - [ ] Ajustes: los grupos General, Escritura, IA y Escenas en una página; «Guardar ajustes».
 - [ ] Actualizaciones (`DesktopUpdaterTest` prueba el script de verdad): para el camino entero, arma dos versiones
   (`GITHUB_RUN_NUMBER=900` y `=901` antes de `:desktopApp:createDistributable`), comprime la 901 como

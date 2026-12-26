@@ -7,6 +7,7 @@ Replica exactamente las reglas de `VerbUsage.kt` (`shared/.../dictionary/VerbUsa
   - Pares `X되다` (intransitivo) ↔ `X하다` (transitivo con objeto estricto `을/를`)
   - Pareja derivada principal en el verbo base (`줄다 → causativo: 줄이다`, `닫다 → pasivo: 닫히다`)
   - Patrón de partículas normalizado (`N을/를 V`, `N이/가 V`, `N에게 N을/를 V`, `N이/가 N에게 V`)
+  - Los dos patrones si el verbo va con objeto y sin él (`N에 o N을/를 타다`); su papel sigue siendo `intransitive` (D-32)
 
 Uso:
   python tools/export_verb_usage.py [carpeta_diccionario] [salida.tsv]
@@ -21,6 +22,9 @@ from pathlib import Path
 PAREN_SLOT = re.compile(r"\([^)]*\)")
 SPACES = re.compile(r"\s+")
 STRICT_OBJ = re.compile(r"\d[을를](?:\s|$|\))")
+ANY_OBJ = re.compile(r"\d(?:[가-힣]+/)*[을를](?:/[가-힣]+)*(?:\s|$|\))")
+COMPLEMENT = re.compile(r"[2-9]([가-힣/]+)(?=\s|$|\))")
+PARTICLES = {"이": "이/가", "가": "이/가", "와": "와/과", "로": "(으)로"}
 DAT = re.compile(r"\d[가-힣/]*에게(?:\s|$|\))")
 TARGET_HOMONYM = re.compile(r"^(.+?)\s*(\d+)$")
 RETAINED_OBJECT_PASSIVE_GLOSSES = {"desplumarse", "chuparse"}
@@ -49,6 +53,26 @@ def first_pattern(detail: dict) -> str:
             if p:
                 return p
     return ""
+
+
+def with_and_without_object(detail: dict, form: str) -> str:
+    """`N에 o N을/를 타다`, si en el significado que sale primero el verbo admite objeto pero no siempre lo lleva; "" si no."""
+    senses = detail.get("s", [])
+    first = detail.get("first", 0)
+    for sn in senses[first : first + 1] + senses[:first] + senses[first + 1 :]:
+        patterns = [p.strip() for p in sn.get("p", []) if p.strip()]
+        if patterns:
+            break
+    else:
+        return ""
+    if not any(ANY_OBJ.search(strip_parens(p)) for p in patterns):
+        return ""
+    without = next((p for p in patterns if not has_strict_obj(p)), None)
+    if without is None:
+        return ""
+    found = COMPLEMENT.search(without)
+    particle = next((x for x in found.group(1).split("/") if x not in "을를"), None) if found else None
+    return f"N{PARTICLES.get(particle, particle) or '이/가'} o N을/를 {form}"
 
 
 def is_passive_spanish_gloss(detail: dict) -> bool:
@@ -123,6 +147,18 @@ def load_dictionary(dict_dir: Path):
                     continue
                 obj = json.loads(line)
                 details[obj["i"]] = obj
+    # El significado que sale primero, cuando no es el primero del diccionario (D-31).
+    fixes = dict_dir / "spanish_fixes.tsv"
+    if fixes.is_file():
+        for line in fixes.read_text(encoding="utf-8").splitlines():
+            p = line.split("\t")
+            if line.startswith("#") or len(p) < 8 or not p[5]:
+                continue
+            detail = details.get(int(p[0]), {})
+            place = int(p[4]) - 1
+            senses = detail.get("s", [])
+            if place < len(senses) and SPACES.sub(" ", senses[place].get("l") or "").strip() == p[6]:
+                detail["first"] = place
     return entries, by_form, details
 
 
@@ -255,7 +291,7 @@ def export_tsv(dict_dir: Path, out_path: Path):
             continue
         role = "transitive" if has_strict_obj(raw_pat) else "intransitive"
         partner_role, partner_lemma = find_partner(eid, role)
-        pattern = normalize_pattern(raw_pat, form, role)
+        pattern = (role == "intransitive" and with_and_without_object(details.get(eid, {}), form)) or normalize_pattern(raw_pat, form, role)
         rows[key] = (form, hom, role, "", 0, pattern, partner_role, partner_lemma)
         counts[role] += 1
 

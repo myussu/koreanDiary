@@ -35,10 +35,14 @@ object DesktopPaths {
 }
 
 /** La misma base que en Android (definida en :shared); solo cambia dónde vive el archivo. */
-fun openDatabase(file: File = DesktopPaths.database): AppDatabase =
-    Room.databaseBuilder<AppDatabase>(file.absolutePath)
-        .setDriver(BundledSQLiteDriver())
+fun openDatabase(file: File = DesktopPaths.database): AppDatabase {
+    val driver = TrackedDriver(BundledSQLiteDriver())
+    return Room.databaseBuilder<AppDatabase>(file.absolutePath)
+        .setDriver(driver)
+        .setMultipleConnectionPool(READERS, 1)
         .build()
+        .also { driver.serves(it) }
+}
 
 /** Archivos que SQLite deja junto a la base (modo WAL). */
 private val SIDE_FILES = listOf("-wal", "-shm", "-journal")

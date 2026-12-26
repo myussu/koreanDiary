@@ -187,4 +187,28 @@ class VerbUsageTest {
         val explain = DictionaryExplain.explain(dictionary, "닫히다", isGrammar = false)
         assertTrue(explain?.extras?.verbUsage.orEmpty().startsWith("Pasivo de 닫다"))
     }
+
+    /** 타다 decía «Intransitivo · N이/가 타다», como si «버스를 타요» estuviera mal (D-32). */
+    @Test
+    fun losVerbosQueVanConObjetoYSinElDicenLosDosPatrones() {
+        fun line(form: String, homonym: Int = 0): String {
+            val e = dictionary.entries(form).first { it.pos == "동사" && it.homonym == homonym }
+            return VerbUsage.analyzeEntry(dictionary, e, dictionary.detail(e)!!)!!.cardText
+        }
+        assertEquals("Transitivo e intransitivo · N에 o N을/를 타다 · causativo: 태우다", line("타다", 2))
+        assertEquals("Transitivo e intransitivo · N와/과 o N을/를 만나다", line("만나다"))
+        assertEquals("Transitivo e intransitivo · N에 o N을/를 가다", line("가다", 1))
+        assertEquals("Transitivo e intransitivo · N이/가 o N을/를 걷다 · causativo: 걸리다", line("걷다", 2))
+        assertEquals("Transitivo e intransitivo · N(으)로 o N을/를 달리다", line("달리다", 3))
+        // Los que nunca llevan objeto, o siempre, no cambian; tampoco los que solo lo llevan en otro significado (비를 내리다).
+        assertEquals("Intransitivo · N이/가 타다 · causativo: 태우다", line("타다", 1))
+        assertEquals("Transitivo · N을/를 타다", line("타다", 3))
+        assertTrue(line("내리다"), line("내리다").startsWith("Intransitivo · N이/가 내리다"))
+        // 믿다 también va con -고 («1이 2-고 믿다»): eso no lo hace intransitivo.
+        assertTrue(line("믿다"), line("믿다").startsWith("Transitivo · N을/를 믿다"))
+        // Sin saber qué significa, el objeto de la oración ya no lo aleja hacia otra 타다 («mezclar»).
+        assertEquals(2, VerbUsage.analyze(dictionary, "타다", sentence = "버스를 탔어요.")!!.entry.homonym)
+        // Los demás siguen igual: con objeto, 깨다 es «romper» y no «despertar».
+        assertEquals(3, VerbUsage.analyze(dictionary, "깨다", sentence = "달걀을 깼어요.")!!.entry.homonym)
+    }
 }

@@ -1884,8 +1884,8 @@ class StudyRepository(
      */
     private suspend fun dictionaryMeaning(form: String, type: String? = null, hint: String? = null): String? = dictionary?.let { d ->
         withContext(Dispatchers.Default) {
-            WordSense.studyMeaning(WordSense.of(d, form, type, hint, inSentence = true)?.sense)
-                ?: WordSense.studyMeaning(WordSense.of(d, form, type)?.sense)
+            WordSense.studyMeaning(d, WordSense.of(d, form, type, hint, inSentence = true))
+                ?: WordSense.studyMeaning(d, WordSense.of(d, form, type))
         }
     }
 

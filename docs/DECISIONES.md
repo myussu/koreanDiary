@@ -575,3 +575,24 @@ La implementación está en `Fsrs.kt`, `SuggestionEngine.kt`, `Repositories.kt`,
   - *Cambiar los archivos del diccionario:* los genera `tools/build_dictionary.py` y se perdería al armarlo otra vez; además, no quedaría el texto viejo.
   - *Mover los significados de lugar:* el inglés quedaría en el significado de al lado.
 - **Cómo cambiarlo en el futuro:** una línea en `app/src/main/assets/dictionary/spanish_fixes.tsv` (y la misma en Maru, `crates/maru-dict/data/spanish_fixes.tsv`). Sin comas dentro de un paréntesis: el significado corto se corta en la primera. Código: `SpanishFixes.kt`, `KoreanDictionary.kt`, `WordSense.kt` (`withoutObject`, `ofType`, `savedFrom`), `CardMeanings.kt` y `WorkbookCards.kt` (`hintOf`). Pruebas en `SpanishFixesTest.kt` y `WordSenseTest.kt`.
+
+## D-32 · Verbos con objeto y sin él, el español sin la palabra en nuestras letras, y la PC que cierra bien
+- **Fecha:** 2026-12-25
+- **Contexto:** Cinco fallos que quedaron de la revisión de D-31. 타다 y 만나다 decían «Intransitivo · N이/가», como si 버스를 타요 estuviera mal. 외할머니 se guardaba como «oehalmeoni, abuela materna». 리, en 그럴 리가 없다, salía «ri», la distancia. Sin el analizador, 들어요 era siempre 듣다. Y cerrar la ventana de la PC durante una consulta dejaba el archivo de datos abierto.
+- **Decisión:**
+  - **Dos patrones:** si el significado que sale primero admite objeto pero no siempre lo lleva, la línea es «Transitivo e intransitivo · N에 o N을/를 타다». En `verb_usage.tsv`, que lee Maru, el papel sigue siendo `intransitive` y solo cambia el patrón: el formato es el mismo.
+  - **En Estudio, sin la palabra escrita con nuestras letras,** cuando queda otra traducción. Se quedan los préstamos (로봇 «robot»), los nombres propios (con mayúscula) y las que no tienen otra cosa (김치 «kimchi»). Lo guardado no cambia solo (D-20), y la app lo sigue reconociendo como suyo.
+  - **리 «posibilidad, razón»** entra en `spanish_fixes.tsv` y va primero; tras un número (천 리) sigue siendo la distancia.
+  - **Sin el analizador, manda la palabra de antes** si el diccionario tiene esa frase corta («마음에 들다»). Con el analizador, manda él, como siempre. 잘 y 참 no se tocan: casi siempre son «bien» y «de veras».
+  - **Al cerrar la PC** se espera la consulta que iba a medias (hasta 10 s) y se cierran también las conexiones que Room pierde si se cancela mientras las abre.
+- **Medido el 2026-12-25** con todo el diccionario, antes y después:
+  - Uso: cambian 866 verbos de 10.878, todos de «Intransitivo» a los dos patrones. Kotlin y `tools/export_verb_usage.py` dan lo mismo en todos.
+  - Estudio: 572 palabras pierden la romanización (59 de 1급 a 3급).
+  - Sin analizador: de 2.982 oraciones que dudaban entre dos palabras, acierta 2.150 (antes 1.997) y no empeora ninguna.
+  - Cuál de los verbos que se escriben igual, si solo se sabe la oración: de 5.285, acierta 2.974 (antes 2.958). 타다 mejora en 18 y empeora en 2 (커피에 설탕을 타다, «mezclar»).
+  - Cierre: 40 veces con seis lecturas, una escritura y una pantalla observando, también con la PC ocupada: ningún archivo abierto. Con el `close()` de antes, el programa de la prueba se cayó las dos veces.
+- **Límites:** «N이/가 o N을/를» no dice qué cambia entre uno y otro (움직이다: moverse, mover algo). Los verbos con objeto solo en otro significado (비를 내리다) siguen como estaban. La caída no se vio en la app de Jorge, solo en la prueba.
+- **Opciones descartadas:**
+  - *Que cualquier verbo de dos patrones gane si la oración tiene objeto:* mejoraba 71 y empeoraba 67 (달걀을 깨다 «romper» pasaba a «despertar»). Solo lo hace el que Jorge adelantó en D-31.
+  - *Elegir también por la partícula de antes:* +5 y −1; no compensa.
+- **Cómo cambiarlo en el futuro:** `VerbUsage.kt` (`withAndWithoutObject`) junto con `tools/export_verb_usage.py` y, en Maru, `nikl_verbs.rs`; `WordSense.kt` (`withoutSpelling`); `DictionaryLookup.kt` (`byPhrase`, `rank`); `desktop/CloseDatabase.kt`. Pruebas en `VerbUsageTest`, `CardDetailsTest`, `SentenceBreakdownTest`, `CloseDatabaseTest` y `DesktopAuditFixesTest`.

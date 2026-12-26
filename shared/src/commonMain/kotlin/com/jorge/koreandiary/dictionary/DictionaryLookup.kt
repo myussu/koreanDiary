@@ -17,7 +17,8 @@ data class LookupEntry(
 
 /**
  * Lo que dice el diccionario de una palabra tocada, con las entradas posibles, primero las comunes.
- * [byContext]: la primera la eligió el analizador mirando la oración (들어요 en «음악을 들어요» → 듣다).
+ * [byContext]: la primera la eligió la oración (들어요 en «음악을 들어요» → 듣다): el analizador o, sin él, una frase del
+ * diccionario ([DictionaryLookup.byPhrase]).
  */
 data class WordLookupResult(val written: String, val entries: List<LookupEntry>, val byContext: Boolean = false) {
     /** Las formas de diccionario distintas (사는 → 사다 y 살다). */
@@ -33,7 +34,8 @@ object DictionaryLookup {
 
     fun lookup(dictionary: KoreanDictionary, written: String, previous: String? = null, maxEntries: Int = 8, preferred: String? = null): WordLookupResult? {
         val ranked = rank(dictionary.baseForms(written), previous)
-        val entries = preferFirst(dictionary, ranked, preferred)
+        val phrase = if (preferred.isNullOrBlank()) byPhrase(dictionary, ranked, previous) else null
+        val entries = if (phrase != null) sameFirst(ranked, phrase) else preferFirst(dictionary, ranked, preferred)
         if (entries.isEmpty()) return null
         return WordLookupResult(
             written.trim(),
@@ -49,7 +51,7 @@ object DictionaryLookup {
                     extras = detail?.let { DictionaryExtrasOf.of(dictionary, e, it) }?.takeIf { !it.isEmpty },
                 )
             },
-            byContext = preferred != null && entries.firstOrNull()?.form == preferred && ranked.firstOrNull()?.form != preferred,
+            byContext = (phrase?.form ?: preferred).let { it != null && entries.firstOrNull()?.form == it && ranked.firstOrNull()?.form != it },
         )
     }
 
@@ -64,11 +66,35 @@ object DictionaryLookup {
         return top + entries.filter { e -> top.none { it.id == e.id } }
     }
 
-    /** Después de un número (세 장, 두 개), primero los contadores y unidades (의존 명사). */
+    /**
+     * Sin el analizador, el verbo que el diccionario usa justo después de la palabra de antes: 들어요 es 들다 en «마음에
+     * 들어요» (tiene la frase «마음에 들다») y 듣다 en lo demás. Null si solo puede ser una palabra o si ninguna frase lo dice.
+     * Medido el 2026-12-25 en las oraciones del diccionario: de 2.982 que dudaban entre dos, acierta 2.150 (antes 1.997) y
+     * no empeora ninguna (D-32).
+     */
+    fun byPhrase(dictionary: KoreanDictionary, entries: List<DictEntry>, previous: String?): DictEntry? {
+        // 잘 y 참 son casi siempre «bien» y «de veras», no 자다 ni 차다.
+        if (previous.isNullOrBlank() || entries.distinctBy { it.form }.size < 2 || entries.first().pos == "부사") return null
+        return entries.firstOrNull { e ->
+            e.isVerb && dictionary.detail(e)?.senses.orEmpty().any { s ->
+                s.phrases.any { p -> p.split(' ').map { it.trim('.', ',', '?', '!') }.zipWithNext().any { (before, verb) -> verb == e.form && before == previous } }
+            }
+        }
+    }
+
+    /** [entries] con [first] delante, después las que se escriben como ella y luego las demás. */
+    private fun sameFirst(entries: List<DictEntry>, first: DictEntry): List<DictEntry> =
+        entries.sortedBy { if (it.id == first.id) 0 else if (it.form == first.form) 1 else 2 }
+
+    /**
+     * Después de un número (세 장, 두 개), primero los contadores y unidades (의존 명사), en el orden del diccionario: 리 en
+     * «천 리» es la distancia, aunque sin número salga primero «posibilidad» (D-32).
+     */
     fun rank(entries: List<DictEntry>, previous: String?): List<DictEntry> {
         if (previous == null || !isNumber(previous)) return entries
         val (counters, rest) = entries.partition { it.pos == "의존 명사" }
-        return counters + rest
+        val forms = counters.map { it.form }.distinct()
+        return counters.sortedWith(compareBy<DictEntry> { forms.indexOf(it.form) }.then(KoreanDictionary.COMMON_FIRST)) + rest
     }
 
     /** ¿Es un número o algo que cuenta (세, 두, 몇, 3)? */
