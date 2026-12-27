@@ -75,8 +75,8 @@ adb shell am broadcast -a ADB_INPUT_TEXT --es msg '어제 친구를 만났어요
 ## Pruebas automáticas en el emulador
 
 `app/src/androidTest` abre la app entera y prueba sola lo que solo pasa en Android: salir del workbook mientras la
-IA lee la página, girar el celular, tocar fuera de un diálogo, revisar otra vez con un chat y agregar una palabra a
-mano. Usa las respuestas fijas: no gasta IA ni pide claves.
+IA lee la página, girar el celular, tocar fuera de un diálogo, revisar otra vez con un chat, agregar una palabra a
+mano, y hacer una página del workbook en un chat. Usa las respuestas fijas: no gasta IA ni pide claves.
 
 ```bash
 # En Git Bash, con el emulador encendido. ANDROID_SERIAL elige el equipo: sin él corren en todos los conectados, también en tu celular
@@ -250,6 +250,11 @@ agrega el detalle del aviso o el logcat.
 - [ ] «Tarjetas para Anki» › «Agregar» una palabra de un ejemplo (con respuestas fijas, 청소하다 de «주말에 청소하느라고 바빴어요.»):
   entra marcada, con su oración resaltada, la traducción del ejemplo y «test meaning» como significado en inglés. 청소한 entra como
   청소하다. Al volver a abrir la página sigue ahí.
+- [ ] En un chat (la prueba automática `hacerLaPaginaEnUnChatYTraerElResumen` recorre lo mismo): «Nueva página» sin foto › «Copiar prompt
+  para empezar» → «Prompt copiado». Atrás: la página sigue en la lista, «en un chat · falta traer el resumen». Al volver, «Copiar prompt
+  de resumen» y, sin copiar nada más, «Pegar del portapapeles» → «Eso es el prompt, no la respuesta». Con la respuesta de verdad: los
+  ejercicios corregidos, «REPASADO · N» y «Tarjetas para Anki», sin pedir foto. Con Gemini de verdad se prueba en tu celular: que vaya de
+  uno en uno, que no dé la respuesta y que el resumen traiga todos los ejercicios.
 - [ ] Claude: en la versión de prueba con respuestas fijas aparece «Claude» en «Revisar con» del workbook y en el diálogo de «Revisar»
   del diario; pedir pistas con Claude dice «Leyendo la página con Claude…» y llegan las respuestas fijas. Ajustes › IA › Claude: clave,
   modelo para revisar (claude-opus-5-5), «Cuánto piensa», límite y «Probar conexión». Con una clave real se prueba en tu celular.

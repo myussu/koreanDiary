@@ -42,6 +42,8 @@ data class WorkbookSession(
     val reviewRaw: String? = null,
     /** True si se revisó directo desde fotos ya resueltas (1 sola llamada, sin Paso 1 de pistas). */
     val directReview: Boolean = false,
+    /** True si la hiciste en un chat (D-33): [reviewRaw] es el resumen que trajiste, y las fotos son opcionales. Va con [directReview]. */
+    val fromChat: Boolean = false,
     val vocabAdded: Int = 0,
     /** FSRS se aplicó al menos una vez en esta sesión (con `originPage = wb:<id>` desde esta versión). */
     val fsrsApplied: Boolean = false,
@@ -52,7 +54,10 @@ data class WorkbookSession(
     val detectedFocus: List<String> = emptyList(),
     val reviewOk: Int = 0,
     val reviewTotal: Int = 0,
-    /** Paso pendiente de pegar tras «Compartir con un chat» (`HINTS` / `REVIEW`), persistido ante reinicios. */
+    /**
+     * Paso pendiente de pegar tras «Compartir con un chat» (`HINTS` / `REVIEW` / `DIRECT`) o el resumen de una página que
+     * estás haciendo en un chat (`CHAT`), persistido ante reinicios.
+     */
     val awaitingPaste: String? = null,
     /** Gramáticas de la lección con las que se pidieron las pistas (una o varias); vacía = las detectó la IA. */
     val focus: List<String> = emptyList(),
@@ -75,10 +80,10 @@ data class WorkbookSession(
     /** Gramática visible de la lección: la elegida por ti o la marcada ★ al leer la página. */
     val displayGrammar: List<String> get() = focus.ifEmpty { detectedFocus }
 
-    /** True si se abrió «Nueva página» y se salió sin agregar fotos, título ni respuestas. */
+    /** True si se abrió «Nueva página» y se salió sin agregar fotos, título ni respuestas, ni llevarla a un chat. */
     val isEmptyDraft: Boolean
         get() = title.isBlank() && pagePhotos.isEmpty() && reviewPhotos.isEmpty() &&
-            hintsRaw == null && reviewRaw == null && ankiSent.isEmpty() && ankiManual.isEmpty()
+            hintsRaw == null && reviewRaw == null && awaitingPaste == null && ankiSent.isEmpty() && ankiManual.isEmpty()
 
     /** ¿Puede estar [form] en esta página? Para no leer entera cada respuesta de la IA. Con letras escritas como «\uAC00», no se sabe. */
     fun mayHave(form: String): Boolean =
@@ -350,6 +355,7 @@ class WorkbookStore(private val context: Context) {
                 hintsRaw = hintsRaw,
                 reviewRaw = reviewRaw,
                 directReview = directReview,
+                fromChat = o.optBoolean("fromChat", false),
                 vocabAdded = o.optInt("vocabAdded"),
                 fsrsApplied = o.optBoolean("fsrsApplied"),
                 reviewedItems = o.optInt("reviewedItems"),
@@ -390,6 +396,7 @@ class WorkbookStore(private val context: Context) {
             .put("hintsRaw", s.hintsRaw ?: "")
             .put("reviewRaw", s.reviewRaw ?: "")
             .put("directReview", s.directReview)
+            .put("fromChat", s.fromChat)
             .put("vocabAdded", s.vocabAdded)
             .put("fsrsApplied", s.fsrsApplied)
             .put("reviewedItems", s.reviewedItems)

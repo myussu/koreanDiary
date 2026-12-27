@@ -233,5 +233,8 @@ data class WorkbookReviewItem(
 
 data class WorkbookReview(val items: List<WorkbookReviewItem>, val used: List<UsedItemDto>)
 
-/** Resultado de «Ya la resolví: revisar directo» (una sola llamada sobre la página ya contestada). */
-data class WorkbookDirectReview(val hints: WorkbookHints, val review: WorkbookReview)
+/**
+ * Resultado de «Ya la resolví: revisar directo» (una sola llamada sobre la página ya contestada) o del resumen de una
+ * página hecha en un chat (D-33). [helped]: qué posiciones de `review.used` salieron con ayuda de ese chat.
+ */
+data class WorkbookDirectReview(val hints: WorkbookHints, val review: WorkbookReview, val helped: Set<Int> = emptySet())

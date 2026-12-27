@@ -113,6 +113,7 @@ object Features {
                 phone("Pistas para combinar esa gramática con otras, con una respuesta modelo escondida."),
                 phone("Eliges qué gramáticas impresas entran a tu lista (★ es la de la lección). «No en dicc.» marca una que quizá se leyó mal: mírala en el libro antes de agregarla."),
                 phone("Foto de tus respuestas: bien, corregir o correcto pero más natural."),
+                phone("«O hazla en un chat»: haces la página conversando con Gemini, ChatGPT o Claude, con tu suscripción y sin foto en la app. «Copiar prompt para empezar» hace que te guíe ejercicio por ejercicio, con pistas y sin darte la respuesta. Al terminar, o si ya la hiciste por tu cuenta, «Copiar prompt de resumen» trae tus respuestas con las correcciones que ya te dio: quedan en la página, cuentan para tu repaso (con ayuda = difícil) y eliges las tarjetas para Anki."),
                 phone("Lee la foto con el modelo más fuerte (en Gemini, el de las explicaciones). Si falla, «Reintentar» o «Probar con …» otro modelo."),
                 phone("Toca una palabra coreana de un ejemplo, de la respuesta modelo o de la revisión para ver el diccionario, con «Desglosar la oración». Si el diccionario no la tiene, la explica la IA y lo marca. Las respuestas modelo y las correcciones también avisan si contienen palabras ausentes del diccionario."),
                 phone("«Ver» en una gramática de la página, o tocar una pista o una palabra del «Vocabulario de la página»: cómo se usa, primero del diccionario (con ejemplos y «Escuchar»). El significado de las palabras impresas también sale del diccionario."),
@@ -362,6 +363,11 @@ object Features {
                     "Le tomas una foto",
                     "Eliges una o varias gramáticas de la lección, o la detecta la IA.",
                     listOf("Tomar foto", "Galería", "Cambiar"),
+                    FlowAside(
+                        "O hazla en un chat",
+                        listOf("Copiar prompt para empezar", "Copiar prompt de resumen", "Pegar del portapapeles"),
+                        "Sin foto aquí: la IA de otra app te guía ejercicio por ejercicio. Al final le pides el resumen, lo pegas en la página y sigues con las correcciones y las tarjetas.",
+                    ),
                 ),
                 FlowStep(
                     "Pides pistas",

@@ -596,3 +596,20 @@ La implementación está en `Fsrs.kt`, `SuggestionEngine.kt`, `Repositories.kt`,
   - *Que cualquier verbo de dos patrones gane si la oración tiene objeto:* mejoraba 71 y empeoraba 67 (달걀을 깨다 «romper» pasaba a «despertar»). Solo lo hace el que Jorge adelantó en D-31.
   - *Elegir también por la partícula de antes:* +5 y −1; no compensa.
 - **Cómo cambiarlo en el futuro:** `VerbUsage.kt` (`withAndWithoutObject`) junto con `tools/export_verb_usage.py` y, en Maru, `nikl_verbs.rs`; `WordSense.kt` (`withoutSpelling`); `DictionaryLookup.kt` (`byPhrase`, `rank`); `desktop/CloseDatabase.kt`. Pruebas en `VerbUsageTest`, `CardDetailsTest`, `SentenceBreakdownTest`, `CloseDatabaseTest` y `DesktopAuditFixesTest`.
+
+---
+
+## D-33 · Workbook en un chat: hacer la página con una IA externa y traer el resumen
+- **Fecha:** 2026-12-26
+- **Contexto:** Jorge corrige páginas del libro en la app de Gemini y quería registrarlas como en Workbook y elegir qué mandar a Anki. «Compartir con un chat» ya lo permitía a medias: exige la foto, la IA contesta solo en JSON (no se conversa) y, si la página ya estaba corregida, el prompt pide revisarla otra vez desde cero.
+- **Decisión:** como en «Chat externo» (D-18), dos prompts y un pegado, en la misma página del workbook:
+  - **«Copiar prompt para empezar»** (`Prompts.workbookChatStart`): lleva el nivel, la gramática de la lección y hasta 30 que ya estudió. La IA va ejercicio por ejercicio con las mismas pistas que «Pedir pistas», espera la respuesta y la corrige. La respuesta modelo, solo si se escribe «respuesta».
+  - **«Copiar prompt de resumen»** (`Prompts.workbookChatSummary`): sirve también si la página se hizo sin el primero. Pide pasar las correcciones ya dadas sin corregir otra vez, con la primera respuesta de cada ejercicio.
+  - **El resumen usa el formato de la revisión directa** más `"ayuda"`, así que la página queda igual que una revisada con foto: correcciones, práctica en voz alta, «REPASADO · N», reemplazo y tarjetas (`WorkbookStage.CHAT`, `fromChat`). Lo que salió con ayuda del chat cuenta como «difícil»; lo impreso, igual que antes. Las palabras por las que se preguntó entran con el vocabulario de la página, como vistas.
+  - **La página no se pierde mientras tanto:** al copiar cualquiera de los dos queda anotado que falta el resumen, con la gramática de ese momento, y ya no cuenta como borrador vacío.
+  - **Pegar el prompt en vez de la respuesta da un aviso** en toda la app (`extractJsonObject`, `Prompts.ONLY_JSON`): su ejemplo de formato es un JSON válido y se registraba como si fuera de Jorge.
+- **Límites:** solo en el celular, como Workbook. En una página que ya tiene pistas de la app, la tarjeta sale solo si se copió un prompt antes; al traer el resumen, reemplaza esas pistas. Lo que cuenta depende de que la IA recuerde bien el chat: en uno muy largo puede olvidar ejercicios, y se le puede pedir el resumen otra vez.
+- **Opciones descartadas:**
+  - *Llevarlo por «Chat externo»:* no guarda ejercicios ni la página, y trae como mucho 12 oraciones.
+  - *Otro proveedor en «REVISAR CON»:* ahí se elige quién lee la foto, y esto no la usa.
+- **Cómo cambiarlo en el futuro:** los prompts en `Prompts.kt`; la lectura en `Parsers.kt` (`parseDirectReview`); la tarjeta en `WorkbookScreens.kt` (`ChatCard`) y `WorkbookViewModel.kt` (`chatPrompt`). Pruebas en `WorkbookChatTest.kt`, `WorkbookStoreTest.kt` y `EmulatorFlowsTest.kt`.

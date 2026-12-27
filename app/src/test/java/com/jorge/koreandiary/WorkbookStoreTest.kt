@@ -62,6 +62,7 @@ class WorkbookStoreTest {
 
         assertFalse(draft.copy(title = "4A pág. 84").isEmptyDraft)
         assertFalse(draft.copy(pagePhotos = listOf("pagina.jpg")).isEmptyDraft)
+        assertFalse("La estás haciendo en un chat: no se borra al salir", draft.copy(awaitingPaste = "CHAT").isEmptyDraft)
 
         val detected = draft.copy(detectedFocus = listOf("-느라고"))
         assertEquals(listOf("-느라고"), detected.displayGrammar)
