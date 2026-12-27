@@ -31,8 +31,9 @@ import com.jorge.koreandiary.features.Platform
 
 /**
  * Un recorrido de «Cómo se usa» dibujado: los pasos numerados unidos por una línea, cada uno con los
- * botones que usas dibujados como en la app y, si hay, un recuadro con lo que tienes a mano. La PC
- * tiene el mismo dibujo (`desktop/ui/FeatureFlowCard.kt`); si no funciona en esta versión, sale en gris.
+ * botones que usas dibujados como en la app y, si hay, un recuadro con lo que tienes a mano. El que va y
+ * viene con otra app sale como diagrama ([FlowDiagram]). La PC tiene el mismo dibujo
+ * (`desktop/ui/FeatureFlowCard.kt`); si no funciona en esta versión, sale en gris.
  */
 @Composable
 fun FeatureFlowCard(flow: FeatureFlow, platform: Platform, modifier: Modifier = Modifier) {
@@ -43,11 +44,13 @@ fun FeatureFlowCard(flow: FeatureFlow, platform: Platform, modifier: Modifier = 
         HorizontalDivider(color = scheme.outlineVariant, modifier = Modifier.padding(top = 4.dp))
         Text(flow.where, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
         if (missing != null) Text(missing, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
-        Column(Modifier.padding(top = 12.dp)) {
+        if (flow.otherApp != null) FlowDiagram(flow, dim = missing != null, Modifier.padding(top = 12.dp, bottom = 10.dp))
+        else Column(Modifier.padding(top = 12.dp)) {
             flow.steps.forEachIndexed { i, step -> FlowStepRow(i + 1, step, last = i == flow.steps.lastIndex, dim = missing != null) }
         }
         flow.note?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, modifier = Modifier.padding(start = RAIL, top = 2.dp))
+            val start = if (flow.otherApp != null) 0.dp else RAIL
+            Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, modifier = Modifier.padding(start = start, top = 2.dp))
         }
     }
 }
@@ -97,7 +100,7 @@ private fun FlowStepRow(number: Int, step: FlowStep, last: Boolean, dim: Boolean
                 modifier = Modifier.padding(top = 3.dp),
             )
             Text(step.text, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
-            if (step.buttons.isNotEmpty()) ButtonDrawings(step.buttons, Modifier.padding(top = 8.dp))
+            if (step.buttons.isNotEmpty()) FlowButtons(step.buttons, Modifier.padding(top = 8.dp))
             step.aside?.let { Aside(it) }
         }
     }
@@ -113,24 +116,7 @@ private fun Aside(aside: FlowAside) {
             .padding(10.dp),
     ) {
         Text(aside.title.uppercase(), style = MaterialTheme.typography.labelSmall, color = scheme.secondary)
-        if (aside.buttons.isNotEmpty()) ButtonDrawings(aside.buttons, Modifier.padding(top = 6.dp))
+        if (aside.buttons.isNotEmpty()) FlowButtons(aside.buttons, Modifier.padding(top = 6.dp))
         aside.text?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp)) }
-    }
-}
-
-/** Los botones dibujados (no se tocan): cuadrados y con borde, como los de la app, para reconocerlos. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ButtonDrawings(labels: List<String>, modifier: Modifier) {
-    val scheme = MaterialTheme.colorScheme
-    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        labels.forEach { label ->
-            Text(
-                label,
-                style = MaterialTheme.typography.labelLarge,
-                color = scheme.onSurface,
-                modifier = Modifier.border(1.dp, scheme.outline).padding(horizontal = 10.dp, vertical = 5.dp),
-            )
-        }
     }
 }

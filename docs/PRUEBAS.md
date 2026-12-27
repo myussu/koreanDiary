@@ -145,6 +145,7 @@ agrega el detalle del aviso o el logcat.
 
 - [ ] El inicio muestra «Versión de prueba…» con «La IA contesta con respuestas fijas».
 - [ ] «?» abre la lista con buscador; «Cómo se usa» abre los recorridos; «Ver cómo se usa ›» salta al de cada grupo.
+- [ ] «Workbook en un chat», en «Cómo se usa», sale en dos columnas (la app y el chat) con flechas: ninguna atraviesa un recuadro, tampoco con la letra grande de Android ni en modo oscuro.
 - [ ] Atrás (gesto o botón) vuelve de cada pantalla sin cerrar la app.
 - [ ] Girar el celular en el inicio, en una página y en Estudio no pierde lo que estaba en pantalla. En horizontal, el inicio se desplaza entero hasta «Nueva página», los tres botones y la lista.
 - [ ] Detalles que se veían mal: «SUGERENCIAS» en un renglón; los tipos de corrección con tilde («conjugación», «partícula»); plurales («1 palabra nueva», «1 usada bien»); «-다가» sin número en las sugerencias; la pista del estándar entre comillas («달»), sin «ej.:»; la frase de «¿Cómo digo?» y las correcciones se desvanecen abajo si hay más; «Ver cómo se usa ›» cae justo en el recorrido; la versión de prueba no muestra «Reintentar» al buscar actualización.
