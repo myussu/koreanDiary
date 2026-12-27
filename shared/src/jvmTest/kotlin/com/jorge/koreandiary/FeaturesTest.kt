@@ -75,6 +75,9 @@ class FeaturesTest {
                 step.aside?.let { a -> assertTrue("Recuadro vacío en «${step.title}»", a.buttons.isNotEmpty() || !a.text.isNullOrBlank()) }
             }
         }
+        // «Ver cómo se usa ›» de Workbook abre el recorrido entero; el del chat viene justo después.
+        assertEquals("Workbook", Features.flowFor("Workbook", Platform.PHONE)?.title)
+        assertEquals(titles.indexOf("Workbook") + 1, titles.indexOf("Workbook en un chat"))
         // El recorrido de edición está disponible en los dos dispositivos.
         assertEquals("Diario", Features.flowFor("Diario", Platform.PHONE)?.title)
         assertEquals("Diario", Features.flowFor("Diario", Platform.DESKTOP)?.title)
@@ -87,6 +90,32 @@ class FeaturesTest {
         val phoneOnly = Features.flows.first { it.platforms == setOf(Platform.PHONE) }
         assertNull(phoneOnly.missingLabel(Platform.PHONE))
         assertEquals("solo en celular", phoneOnly.missingLabel(Platform.DESKTOP))
+    }
+
+    /** Los que van y vienen con otra app se dibujan en dos columnas: sin recuadros al lado y con saltos que existan. */
+    @Test
+    fun flowsBetweenTwoAppsAreWellFormed() {
+        assertTrue(Features.flows.any { it.otherApp != null })
+        for (f in Features.flows) {
+            if (f.otherApp == null) {
+                assertTrue("«${f.title}» no dice cuál es la otra app", f.steps.none { it.outside } && f.jumps.isEmpty())
+                continue
+            }
+            assertTrue("«${f.title}» no usa las dos columnas", f.steps.any { it.outside } && f.steps.any { !it.outside })
+            assertTrue("«${f.title}» empieza en la otra app", !f.steps.first().outside)
+            assertTrue("El diagrama no dibuja recuadros al lado", f.steps.all { it.aside == null })
+            for (j in f.jumps) {
+                assertTrue("Salto ${j.from} → ${j.to} fuera de «${f.title}»", j.from in 1..f.steps.size && j.to in 1..f.steps.size && j.from != j.to)
+                assertEquals("El salto ${j.from} → ${j.to} cambia de app", f.steps[j.from - 1].outside, f.steps[j.to - 1].outside)
+                // El texto nombra los pasos: si se agrega uno, los números tienen que seguir valiendo.
+                if (j.to < j.from) {
+                    assertNull("La vuelta la cuenta el paso, no el salto", j.text)
+                    assertTrue(f.steps[j.from - 1].text.contains("vuelve al ${j.to}"))
+                } else {
+                    assertTrue(j.text.orEmpty().contains("Del ${j.from} pasa al ${j.to}"))
+                }
+            }
+        }
     }
 
     @Test

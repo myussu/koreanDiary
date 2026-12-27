@@ -25,12 +25,29 @@ class FeatureGroup(val title: String, val features: List<Feature>)
  */
 class FlowAside(val title: String, val buttons: List<String> = emptyList(), val text: String? = null)
 
-/** Un paso de un recorrido: qué haces, los botones que usas (tal como aparecen) y, si hay, un recuadro al lado. */
-class FlowStep(val title: String, val text: String, val buttons: List<String> = emptyList(), val aside: FlowAside? = null)
+/**
+ * Un paso de un recorrido: qué haces, los botones que usas (tal como aparecen) y, si hay, un recuadro al lado.
+ * [outside]: pasa en la otra app ([FeatureFlow.otherApp]), no en esta.
+ */
+class FlowStep(
+    val title: String,
+    val text: String,
+    val buttons: List<String> = emptyList(),
+    val aside: FlowAside? = null,
+    val outside: Boolean = false,
+)
+
+/**
+ * Un salto entre dos pasos de la misma app, por el número con que salen: hacia atrás, lo que se repite (el paso
+ * [from] dice cuándo); hacia adelante, un atajo, con su [text].
+ */
+class FlowJump(val from: Int, val to: Int, val text: String? = null)
 
 /**
  * Una pantalla de principio a fin, paso a paso, para «Cómo se usa» del botón «?». [group] es el
  * grupo de la lista al que pertenece (desde ahí se salta al recorrido); [where] cómo se llega.
+ * Con [otherApp], el recorrido va y viene entre esta app y esa: se dibuja en dos columnas con flechas
+ * ([FlowDiagramLayout]), sin recuadros al lado, y puede tener [jumps].
  */
 class FeatureFlow(
     val title: String,
@@ -39,6 +56,8 @@ class FeatureFlow(
     val platforms: Set<Platform>,
     val steps: List<FlowStep>,
     val note: String? = null,
+    val otherApp: String? = null,
+    val jumps: List<FlowJump> = emptyList(),
 ) {
     /** "solo en celular" si no funciona en [platform]; null si sí. */
     fun missingLabel(platform: Platform): String? = Feature("", platforms).missingLabel(platform)
@@ -60,7 +79,7 @@ object Features {
             "Inicio",
             listOf(
                 both("«?»: esta lista, con buscador. Lo que no funciona en esta versión sale en gris."),
-                both("«Cómo se usa» (en «?»): cada pantalla paso a paso, dibujada, con sus botones. Desde la lista, «Ver cómo se usa ›» salta a la de ese grupo."),
+                both("«Cómo se usa» (en «?»): cada pantalla paso a paso, dibujada, con sus botones; «Workbook en un chat», como diagrama entre la app y la otra IA. Desde la lista, «Ver cómo se usa ›» salta a la de ese grupo."),
                 phone("Si la app se cerró por un error, el inicio lo avisa: «Copiar detalle» para pasarlo y «Descartar»."),
                 phone("Versión de prueba («Diario prueba»): se instala al lado de la tuya, con sus propios datos; la IA contesta con respuestas fijas (Ajustes › IA › «Respuestas fijas»). Trae «Usar texto de prueba», «Prueba: bien» y «Forzar un cierre» para probar sin escribir coreano."),
             ),
@@ -366,7 +385,7 @@ object Features {
                     FlowAside(
                         "O hazla en un chat",
                         listOf("Copiar prompt para empezar", "Copiar prompt de resumen", "Pegar del portapapeles"),
-                        "Sin foto aquí: la IA de otra app te guía ejercicio por ejercicio. Al final le pides el resumen, lo pegas en la página y sigues con las correcciones y las tarjetas.",
+                        "Sin foto aquí: la IA de otra app te guía ejercicio por ejercicio. Al final le pides el resumen, lo pegas en la página y sigues con las correcciones y las tarjetas. Está dibujado abajo, en «Workbook en un chat».",
                     ),
                 ),
                 FlowStep(
@@ -396,6 +415,35 @@ object Features {
                     listOf("Permitir acceso a AnkiDroid", "Agregar", "Editar", "Enviar N a Anki", "Sincronizar AnkiDroid"),
                 ),
             ),
+        ),
+        FeatureFlow(
+            title = "Workbook en un chat",
+            group = "Workbook",
+            where = "Inicio › Workbook › Nueva página › «O hazla en un chat»",
+            platforms = setOf(Platform.PHONE),
+            otherApp = "Gemini, ChatGPT o Claude",
+            steps = listOf(
+                FlowStep("Abres una página", "Eliges la gramática, si quieres. Aquí no hace falta la foto.", listOf("Nueva página")),
+                FlowStep("Copias el prompt", "Lleva tu nivel y la gramática que practicas.", listOf("Copiar prompt para empezar")),
+                FlowStep("Lo pegas con la foto", "En un chat nuevo, con la foto de la página del libro.", outside = true),
+                FlowStep("Te da pistas", "De un ejercicio a la vez, sin decirte la respuesta. Si te trabas, escribe «respuesta».", outside = true),
+                FlowStep("Respondes", "En el chat o con una foto de tu libro.", outside = true),
+                FlowStep("Te corrige", "Y te explica por qué. Si quedan ejercicios, vuelve al 4.", outside = true),
+                FlowStep("Pides el resumen", "Al terminar, vuelves a la página y copias el otro prompt.", listOf("Copiar prompt de resumen")),
+                FlowStep("Lo pegas al final", "En el mismo chat. Copias entero lo que conteste.", outside = true),
+                FlowStep("Traes su respuesta", "Vuelves a la página y la pegas.", listOf("Pegar del portapapeles")),
+                FlowStep(
+                    "Queda registrado",
+                    "La página, con tus correcciones. Lo que usaste, en tu repaso (con ayuda = difícil).",
+                    listOf("Practicar correcciones"),
+                ),
+                FlowStep("Eliges las tarjetas", "Marcas palabras y oraciones: van a AnkiDroid con audio.", listOf("Enviar N a Anki")),
+            ),
+            jumps = listOf(
+                FlowJump(from = 6, to = 4),
+                FlowJump(from = 1, to = 7, text = "¿Ya la hiciste en un chat por tu cuenta? Del 1 pasa al 7."),
+            ),
+            note = "Nada queda registrado hasta que pegas el resumen. Si lo dejas para después, la página te espera en la lista: «en un chat · falta traer el resumen».",
         ),
         FeatureFlow(
             title = "Conversar",
