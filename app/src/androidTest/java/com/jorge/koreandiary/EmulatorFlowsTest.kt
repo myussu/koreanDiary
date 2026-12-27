@@ -134,6 +134,59 @@ class EmulatorFlowsTest {
         assertEquals("El vocabulario impreso no entra", words, runBlocking { c.database.studyDao().allWords().size })
     }
 
+    // ---------- Workbook: hacer la página en un chat ----------
+
+    /** Sin foto: el prompt para empezar, salir y volver, y traer el resumen. Antes, una página sin foto se borraba al salir. */
+    @Test
+    fun hacerLaPaginaEnUnChatYTraerElResumen() {
+        val before = runBlocking { c.workbook.refresh(); c.workbook.sessions.value.map { it.id }.toSet() }
+        compose.onNodeWithTag("inicio_workbook").performClick()
+        waitForText("Nueva página")
+        compose.onNodeWithText("Nueva página").performClick()
+        waitForText("Copiar prompt para empezar")
+        compose.onNodeWithText("Copiar prompt para empezar").performScrollTo()
+        screenshot("workbook-en-un-chat")
+        compose.onNodeWithText("Copiar prompt para empezar").performClick()
+        waitForText("Prompt copiado", substring = true)
+        val id = runBlocking { c.workbook.refresh(); c.workbook.sessions.value.single { it.id !in before }.id }
+        back()
+        textNode("falta traer el resumen")
+        screenshot("workbook-falta-el-resumen")
+        textNode("falta traer el resumen").performClick()
+
+        // Con el prompt todavía en el portapapeles, pegar no cuenta su ejemplo como tuyo.
+        waitForText("Copiar prompt de resumen")
+        compose.onNodeWithText("Copiar prompt de resumen").performScrollTo().performClick()
+        waitForText("Prompt de resumen copiado", substring = true)
+        compose.onNodeWithText("Pegar del portapapeles").performScrollTo().performClick()
+        waitForText("Eso es el prompt", substring = true)
+        assertNull(runBlocking { c.workbook.load(id) }?.reviewRaw)
+
+        compose.onNodeWithText("Pegar en caja").performScrollTo().performClick()
+        waitForText("Pegar el resumen del chat")
+        compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextReplacement(CHAT_SUMMARY)
+        inDialog("Aplicar").performClick()
+        waitForText("Hecha en un chat")
+        waitForText("1 de 2 respuestas bien", substring = true)
+        compose.onNodeWithText("Hecha en un chat").performScrollTo()
+        screenshot("workbook-hecha-en-un-chat")
+        val saved = checkNotNull(runBlocking { c.workbook.load(id) })
+        assertTrue(saved.fromChat && saved.directReview && saved.pagePhotos.isEmpty())
+        assertNull(saved.awaitingPaste)
+        val rated = runBlocking { c.database.syncDao().events() }.filter { it.originPage == "wb:$id" }
+            .associate { e -> runBlocking { c.database.studyDao().wordsByIds(listOf(e.itemId)) }.firstOrNull()?.baseForm to e.rating }
+        assertEquals("Con ayuda es «difícil»; por tu cuenta, «bien»", listOf(2, 3), listOf(rated["숙제"], rated["친구"]))
+
+        // Al volver a abrirla está todo, con las tarjetas y sin pedir la foto.
+        back()
+        textNode("revisada · 1/2 bien").performClick()
+        waitForText("Hecha en un chat")
+        waitForText("TARJETAS PARA ANKI")
+        compose.onNodeWithText("TARJETAS PARA ANKI").performScrollTo()
+        screenshot("workbook-chat-tarjetas")
+        runBlocking { c.workbook.delete(id) }
+    }
+
     // ---------- Girar el celular y tocar fuera ----------
 
     @Test
@@ -383,5 +436,15 @@ class EmulatorFlowsTest {
 
     private companion object {
         const val TIMEOUT_MS = 20_000L
+
+        val CHAT_SUMMARY = """
+            {"rev": [{"n": "1", "e": "Completa con la causa", "w": "숙제를 하느라고 못 가요.", "s": "fix", "c": "숙제를 하느라고 못 갔어요.", "nat": null,
+              "o": "숙제를 하느라고 못 갔어요.", "x": "Ya pasó: va en pasado.", "tr": "I couldn't go because I was doing homework."},
+              {"n": "2", "e": "Responde la pregunta", "w": "주말에 친구를 만났어요.", "s": "ok", "c": null, "nat": null,
+              "o": "주말에 친구를 만났어요.", "x": "Bien.", "tr": "I met a friend on the weekend."}],
+             "usados": [{"f": "숙제", "t": "n", "ok": true, "ayuda": true}, {"f": "친구", "t": "n", "ok": true, "ayuda": false}],
+             "vocab": [{"f": "미용실", "t": "n", "o": "미용실에 갔어요.", "ot": "I went to the hair salon.", "s": "peluquería", "en": "hair salon"}],
+             "gram": [{"f": "-느라고", "s": "por estar haciendo", "foco": true, "d": "titulo"}], "unidad": 5}
+        """.trimIndent()
     }
 }

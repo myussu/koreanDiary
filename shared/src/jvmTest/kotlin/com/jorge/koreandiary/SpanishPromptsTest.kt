@@ -34,6 +34,8 @@ class SpanishPromptsTest {
         "libro: pistas (varias páginas)" to Prompts.workbookHints("2급", 2, emptyList(), emptyList(), pageCount = 2),
         "libro: revisión" to Prompts.workbookReview("2급", 2, listOf(WorkbookExercise("1", "completa", emptyList(), "..."))),
         "libro: revisión (varias páginas)" to Prompts.workbookReview("2급", 2, listOf(WorkbookExercise("1", "completa", emptyList(), "...")), pageCount = 2),
+        "libro en un chat: empezar" to Prompts.workbookChatStart("2급", 2, emptyList(), emptyList()),
+        "libro en un chat: resumen" to Prompts.workbookChatSummary("2급", 2, emptyList()),
         "importar" to Prompts.importList("꿈꾸다 - soñar"),
         "repaso rápido" to Cloze.prompt("", "2급", 2, listOf(ClozeTarget("w1", "선선하다", ClozeKind.VERB))),
         "repaso rápido: traducir" to Cloze.translatePrompt(ClozeCard("w1", "선선하다", ClozeKind.VERB, null, "날씨가 선선해요.", 4, "선선해요")),

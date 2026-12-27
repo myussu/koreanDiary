@@ -71,8 +71,11 @@ import java.io.File
 import java.time.YearMonth
 import java.util.concurrent.ConcurrentHashMap
 
-/** Paso del workbook: pistas de la página, revisión del paso 2 o revisión directa de una página ya resuelta. */
-enum class WorkbookStage { HINTS, REVIEW, DIRECT }
+/**
+ * Paso del workbook: pistas de la página, revisión del paso 2, revisión directa de una página ya resuelta o el resumen de
+ * una página que hiciste en un chat ([CHAT]: solo se pega, no se pide desde aquí).
+ */
+enum class WorkbookStage { HINTS, REVIEW, DIRECT, CHAT }
 
 data class WorkbookUiState(
     val session: WorkbookSession? = null,
@@ -256,6 +259,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 .getOrNull()
         }
         val savedPaste = session.awaitingPaste?.let { runCatching { WorkbookStage.valueOf(it) }.getOrNull() }
+        val inChat = savedPaste == WorkbookStage.CHAT
         val myGrammar = c.study.allGrammarPoints()
         val hasOriginEvents = c.study.hasWorkbookEvents(sessionId)
         _state.update {
@@ -263,12 +267,12 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 session = session,
                 hints = hints,
                 review = review,
-                provider = if (savedPaste != null) ProviderId.SHARE else it.provider,
+                provider = if (savedPaste != null && !inChat) ProviderId.SHARE else it.provider,
                 awaitingPaste = savedPaste,
                 myGrammar = myGrammar,
                 canReplaceReview = hasOriginEvents,
-                // Con pistas o revisión directa ya pedidas, la de esa vez; si no, la última que practicaste.
-                focus = if (hints != null || review != null) session.focus else defaultFocus(myGrammar),
+                // Con pistas o revisión directa ya pedidas, o en un chat, la de esa vez; si no, la última que practicaste.
+                focus = if (hints != null || review != null || inChat) session.focus else defaultFocus(myGrammar),
                 message = parseWarning ?: it.message,
                 messageStage = if (parseWarning != null) (if (session.directReview) WorkbookStage.DIRECT else WorkbookStage.HINTS) else it.messageStage,
             )
@@ -670,6 +674,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 WorkbookStage.DIRECT -> {
                     Prompts.workbookDirectReview(settings.level, settings.standardLevel, requestedFocus, pageCount = pageCount)
                 }
+                WorkbookStage.CHAT -> return@launchRequest
             }
 
             if (st.provider == ProviderId.SHARE) {
@@ -779,6 +784,26 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         request(stage)
     }
 
+    /**
+     * Hacer la página conversando con una IA externa (D-33): el prompt para empezar o, con [summary], el que trae lo que
+     * hicieron. Queda anotado que falta el resumen, con la gramática de ahora: así la página no se borra como borrador
+     * vacío y al volver otro día sigue igual. Null si la página ya no existe.
+     */
+    suspend fun chatPrompt(summary: Boolean): String? {
+        loadJob.join()
+        val focus = _state.value.focus
+        val settings = c.settings.state.value
+        val prompt = if (summary) {
+            Prompts.workbookChatSummary(settings.level, settings.standardLevel, focus)
+        } else {
+            val previous = c.study.previousGrammar(settings.grammarLevelList, focus, System.currentTimeMillis())
+            Prompts.workbookChatStart(settings.level, settings.standardLevel, focus, previous)
+        }
+        updateSession { it.copy(awaitingPaste = WorkbookStage.CHAT.name, focus = focus) } ?: return null
+        _state.update { it.copy(awaitingPaste = WorkbookStage.CHAT) }
+        return prompt
+    }
+
     fun submitPaste(raw: String, stageOverride: WorkbookStage? = null) {
         val stage = stageOverride ?: _state.value.awaitingPaste ?: return
         val requestedFocus = _state.value.focus
@@ -819,7 +844,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                     )
                 } ?: return
                 c.driveSync.request()
-                val vocabNote = if (added > 0) " $added palabras de la página pasaron a tu vocabulario." else ""
+                val vocabNote = seenNote(added)
                 val grammarNote = if (hints.grammar.isNotEmpty()) " Elige qué gramática agregar a tu lista." else ""
                 val exercisesNote = if (hints.exercises.isEmpty()) "Página sin ejercicios." else "${hints.exercises.size} ejercicios con pistas."
                 _state.update {
@@ -899,7 +924,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         reviewedItems = if (replaceReview && hasOriginEvents) reviewedDelta else cur.reviewedItems + reviewedDelta,
                         reviewOk = ok,
                         reviewTotal = review.items.size,
-                        awaitingPaste = if (cur.awaitingPaste == WorkbookStage.REVIEW.name) null else cur.awaitingPaste,
+                        awaitingPaste = cur.awaitingPaste.takeUnless { it == WorkbookStage.REVIEW.name || it == WorkbookStage.CHAT.name },
                     )
                 } ?: return
                 _state.update {
@@ -911,15 +936,16 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         reviewDirty = false,
                         replaceReview = false,
                         canReplaceReview = it.canReplaceReview || appliedFsrs,
-                        awaitingPaste = if (it.awaitingPaste == WorkbookStage.REVIEW) null else it.awaitingPaste,
+                        awaitingPaste = it.awaitingPaste.takeUnless { p -> p == WorkbookStage.REVIEW || p == WorkbookStage.CHAT },
                         message = "$ok de ${review.items.size} respuestas bien.$fsrsNote",
                         messageStage = WorkbookStage.REVIEW,
                     )
                 }
                 refreshAnki()
             }
-            WorkbookStage.DIRECT -> {
-                val direct = WorkbookParser.parseDirectReview(raw)
+            WorkbookStage.DIRECT, WorkbookStage.CHAT -> {
+                val fromChat = stage == WorkbookStage.CHAT
+                val direct = WorkbookParser.parseDirectReview(raw, fromChat)
                 val hints = direct.hints
                 val review = direct.review
                 // Vocabulario impreso: entra a tu base como "visto", sin contar como repaso.
@@ -932,8 +958,8 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 var appliedFsrs = false
                 var reviewedDelta = 0
                 if (shouldApplyFsrs) {
-                    // Sin pistas de la IA: solo lo impreso en la página cuenta como visto/sugerido ("Hard");
-                    // todo lo que recordaste por tu cuenta cuenta como recuerdo libre ("Good").
+                    // Sin pistas de la app: solo lo impreso en la página (y, si la hiciste en un chat, lo que te dio
+                    // ese chat) cuenta como visto/sugerido ("Hard"); lo que recordaste por tu cuenta, como recuerdo libre ("Good").
                     val suggested = c.study.annotate(
                         grammar = hints.grammar.map { it.form },
                         words = hints.vocab.map { it.form to "" },
@@ -950,6 +976,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         replaceReview = replaceReview && hasOriginEvents,
                         protectedWords = hints.vocab.map { it.form.trim() }.toSet(),
                         protectedGrammar = hints.grammar.map { it.form.trim() }.toSet(),
+                        helpedIndices = direct.helped,
                     )
                     appliedFsrs = true
                     reviewedDelta = usage.reviewed
@@ -975,6 +1002,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 val updated = updateSession { cur ->
                     cur.copy(
                         directReview = true,
+                        fromChat = fromChat,
                         hintsRaw = null,
                         reviewRaw = raw,
                         focus = requestedFocus,
@@ -986,11 +1014,11 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         reviewedItems = if (replaceReview && hasOriginEvents) reviewedDelta else cur.reviewedItems + reviewedDelta,
                         reviewOk = ok,
                         reviewTotal = review.items.size,
-                        awaitingPaste = if (cur.awaitingPaste == WorkbookStage.DIRECT.name) null else cur.awaitingPaste,
+                        awaitingPaste = cur.awaitingPaste.takeUnless { it == WorkbookStage.DIRECT.name || it == WorkbookStage.CHAT.name },
                     )
                 } ?: return
                 c.driveSync.request()
-                val vocabNote = if (added > 0) " $added palabras impresas pasaron a tu vocabulario." else ""
+                val vocabNote = seenNote(added)
                 _state.update {
                     it.copy(
                         session = updated,
@@ -1002,9 +1030,9 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                         reviewDirty = false,
                         replaceReview = false,
                         canReplaceReview = it.canReplaceReview || appliedFsrs,
-                        awaitingPaste = if (it.awaitingPaste == WorkbookStage.DIRECT) null else it.awaitingPaste,
+                        awaitingPaste = it.awaitingPaste.takeUnless { p -> p == WorkbookStage.DIRECT || p == WorkbookStage.CHAT },
                         message = "$ok de ${review.items.size} respuestas bien.$fsrsNote$vocabNote",
-                        messageStage = WorkbookStage.DIRECT,
+                        messageStage = stage,
                     )
                 }
                 refreshPageGrammar(hints)
@@ -1012,6 +1040,12 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
                 refreshAnki()
             }
         }
+    }
+
+    private fun seenNote(added: Int): String = when (added) {
+        0 -> ""
+        1 -> " 1 palabra de la página pasó a tu vocabulario."
+        else -> " $added palabras de la página pasaron a tu vocabulario."
     }
 
     // ---------- Tocar una palabra o una gramática ----------

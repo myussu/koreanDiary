@@ -37,6 +37,12 @@ object Prompts {
         "and local words (celular, computadora, carro, chévere), never Spain-only ones (guay, vale, coger, ordenador, móvil)."
 
     /**
+     * Va en los prompts cuya respuesta se pega en la app. También sirve para reconocer que lo pegado es el prompt y no la
+     * respuesta: el ejemplo de su FORMATO se leería como si fuera tuyo ([extractJsonObject]).
+     */
+    internal const val ONLY_JSON = "Responde SOLO con un objeto JSON válido"
+
+    /**
      * Escenas: cómo leer el tono (en la revisión y en «¿Cómo digo?»). Es lo que se siente, no lo que
      * pasa: cambia la luz de la escena viva.
      */
@@ -496,6 +502,84 @@ object Prompts {
             {"rev": [{"n": "1", "e": "Completa con la causa", "w": "...", "s": "fix", "c": "...", "nat": null, "o": "...", "x": "...", "tr": "..."}], "usados": [{"f": "-느라고", "t": "g", "ok": true}], "vocab": [{"f": "미용실", "t": "n", "o": "미용실에서 머리를 잘랐어요.", "ot": "I got a haircut at the hair salon.", "s": "peluquería, salón de belleza", "en": "hair salon"}, {"f": "쓰다", "t": "v", "o": "추우니까 모자를 쓰세요.", "ot": "It's cold, so put on a hat.", "s": "ponerse, llevar puesto", "en": "to put on"}], "gram": [{"f": "-느라고", "s": "por estar haciendo", "foco": true, "d": "titulo"}], "unidad": 5}
             """.trimIndent()
         )
+    }
+
+    /**
+     * Workbook en un chat (D-33), para empezar: la IA de otra app hace de profesor y van ejercicio por ejercicio, con
+     * las mismas pistas que [workbookHints] pero conversando. Al final se le pide [workbookChatSummary].
+     */
+    fun workbookChatStart(
+        level: String,
+        standardLevel: Int,
+        focus: List<String>,
+        previous: List<String>,
+    ): String = buildString {
+        appendLine("Eres mi profesor de coreano. Soy hispanohablante de nivel $level (≈ nivel $standardLevel de 6 del 국제 통용 한국어 표준 교육과정). Vamos a hacer en este chat una página de mi libro de coreano. Te la mando en una foto, o en varias si sigue en la página siguiente; si todavía no la ves, pídemela y espera.")
+        appendLine(SPANISH)
+        appendLine()
+        appendLine(chatLesson(focus, "Dedúcela de la página (título, recuadros o lo que piden los ejercicios) y dime cuál es."))
+        if (previous.isNotEmpty()) appendLine("GRAMÁTICAS QUE YA ESTUDIÉ: ${previous.joinToString(" · ")}")
+        appendLine()
+        append(
+            """
+            CÓMO TRABAJAMOS:
+            1. Mira la página y dime en una línea qué ejercicios tiene. Después vamos de uno en uno, en orden: di el número y qué pide, en español.
+            2. Antes de que responda, dame de 1 a 3 pistas. Ya entiendo la gramática de la lección y la voy a usar: NO la des como pista. Propón cómo enriquecer la MISMA oración combinándola con otra cosa: una gramática que ya estudié (prioriza las de mi lista), un conector, o un sustantivo o verbo útil. De cada una, para qué sirve y un ejemplo corto en coreano, distinto al ejercicio, con su traducción. Son opcionales: no me exijas usarlas.
+            3. NO me des la respuesta. Espera a que yo escriba la mía aquí o te mande una foto de mi libro. Solo si escribo «respuesta», muéstrame una respuesta modelo en una oración completa.
+            4. Cuando responda, dime si está bien, si tiene errores o si está bien pero un coreano lo diría distinto. Copia lo que escribí tal cual, dame la oración completa corregida (o la más natural) y explícame por qué en una o dos frases en español. Si te mando varias respuestas en una foto, revísalas todas en orden.
+            5. Si pregunto qué significa una palabra o cómo se dice algo, respóndeme breve en español y volvemos al ejercicio.
+            6. Al terminar te pediré un resumen para mi app de estudio. Para eso ten presente mi primera respuesta a cada ejercicio, tu corrección y qué me ayudaste a decir.
+
+            Empieza por la página.
+            """.trimIndent()
+        )
+    }
+
+    /**
+     * Workbook en un chat (D-33), al terminar: lo que hicieron, con el formato de [workbookDirectReview] más «ayuda». Sirve
+     * hayan empezado o no con [workbookChatStart]. Pide pasar las correcciones ya dadas, no corregir otra vez.
+     */
+    fun workbookChatSummary(level: String, standardLevel: Int, focus: List<String>): String = buildString {
+        appendLine("Terminamos esta página de mi libro de coreano. Pasa a mi app de estudio (KoreanDiary) lo que hicimos en este chat. $ONLY_JSON, sin texto extra ni bloques de código.")
+        appendLine("Soy hispanohablante de nivel $level (≈ nivel $standardLevel de 6 del 국제 통용 한국어 표준 교육과정).")
+        appendLine(SPANISH)
+        appendLine()
+        appendLine(chatLesson(focus, "Dedúcela de la página o de los ejercicios y márcala con \"foco\": true en \"gram\"."))
+        appendLine()
+        appendLine("LO MÁS IMPORTANTE: usa las correcciones que ya me diste en este chat, sin corregir otra vez ni cambiarlas. Solo si alguna respuesta mía quedó sin revisar, revísala ahora. No inventes ejercicios ni respuestas que no estén en el chat.")
+        appendLine()
+        appendLine(
+            """
+            1. "rev": TODOS los ejercicios que respondí en este chat, en orden:
+               - "n": número como aparece en la página ("1", "2-3", "(4)"). Si hay varios bloques o páginas que reinician la numeración, añade un prefijo corto para que cada "n" sea único ("1-1", "2-1").
+               - "e": qué pide el ejercicio, en español, máximo 15 palabras.
+               - "w": mi PRIMERA respuesta, tal como la escribí, con sus errores (sin el texto impreso).
+               - "s": cómo estaba esa primera respuesta: "ok" (correcta y natural), "fix" (tenía errores) o "nat" (correcta, pero un coreano lo diría distinto).
+               - "c": la versión corregida si s es "fix"; si no, null.
+               - "nat": la versión más natural si s es "nat" (o si es "fix" y me diste una forma mejor); si no, null.
+               - "o": la oración coreana COMPLETA ya resuelta con la versión buena (la corregida si s es "fix", la natural si s es "nat", la mía si es "ok"): si el ejercicio era de llenar un espacio en blanco, une SIEMPRE el texto impreso antes y/o después del hueco con la versión buena (nunca solo el fragmento del hueco ni guiones); en un diálogo donde solo respondí por un hablante (p. ej. 나:), pon solo mi turno completo; si respondí varias partes (① … ④), conserva las mismas marcas en "o".
+               - "x": tu explicación, breve y en español.
+               - "tr": la traducción completa al inglés de "o" (con las mismas marcas si hay varias partes).
+               Omite los ejercicios que no respondí.
+            2. "usados": TODO lo que escribí en coreano en mis respuestas, una vez cada cosa, solo lo mío y nunca lo impreso ni lo que escribiste tú: palabras en forma de diccionario y gramática en notación estándar (-어서, -느라고). Omite 이/가, 은/는, 을/를, 에, 의, 도, 와/과, -어요/아요, -습니다/ㅂ니다, -었-/았-. Cada uno: "f", "t" (n, v, a, adv, g u o), "ok" (false si lo usé mal en alguna respuesta) y "ayuda" (true si me lo diste en una pista o en una respuesta modelo, o si te pregunté cómo se decía, antes de usarlo; false si salió de mí). $USED_CORRECT_FORM
+            3. "vocab": las palabras de vocabulario IMPRESAS en la página (listas, recuadros, enunciados), si la viste, y las palabras coreanas por las que te pregunté, en forma de diccionario. "t" como arriba. "o": una oración de la página o de este chat que la use; si no hay, una corta y natural de mi nivel. "ot": traducción al inglés de "o". "s": $MEANING_THERE "en": lo mismo en inglés, corto. Sin gramática ni partículas.
+            4. "gram": gramáticas, conectores y expresiones gramaticales IMPRESAS en la página y la de la lección, sin repetir, en notación estándar (-느라고, -(으)ㄹ 텐데, N만 하다). Omite las básicas (이/가, 은/는, 을/를, 에, 의, 도, 와/과, -어요/아요, -습니다/ㅂ니다, -았/었-). Cada una: "f", "s" (significado en español, máx. 8 palabras), "foco" (true si es la gramática principal de la lección), "d" (titulo, recuadro, ejercicios, instrucciones o texto).
+            5. "unidad": el número de la unidad o lección si se vio en la página (5 para "5과" o "Unit 5"); si no, null.
+
+            FORMATO:
+            {"rev": [{"n": "1", "e": "Completa con la causa", "w": "...", "s": "fix", "c": "...", "nat": null, "o": "...", "x": "...", "tr": "..."}], "usados": [{"f": "-느라고", "t": "g", "ok": true, "ayuda": false}], "vocab": [{"f": "미용실", "t": "n", "o": "미용실에서 머리를 잘랐어요.", "ot": "I got a haircut at the hair salon.", "s": "peluquería, salón de belleza", "en": "hair salon"}], "gram": [{"f": "-느라고", "s": "por estar haciendo", "foco": true, "d": "titulo"}], "unidad": 5}
+            """.trimIndent()
+        )
+    }
+
+    /** La gramática de la lección para los prompts del chat; [ifUnknown], qué hacer si no se eligió. */
+    private fun chatLesson(focus: List<String>, ifUnknown: String): String {
+        val lesson = focus.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        return when (lesson.size) {
+            0 -> "GRAMÁTICA DE LA LECCIÓN: no la indiqué. $ifUnknown"
+            1 -> "GRAMÁTICA DE LA LECCIÓN: ${lesson[0]}"
+            else -> "GRAMÁTICAS DE LA LECCIÓN (formas de la misma lección): ${lesson.joinToString(" · ")}"
+        }
     }
 
     fun importList(list: String = "{{lista}}"): String = IMPORT_TEMPLATE.replace("{{lista}}", list)

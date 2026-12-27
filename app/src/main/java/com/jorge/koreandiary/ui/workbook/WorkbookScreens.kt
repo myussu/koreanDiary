@@ -94,6 +94,7 @@ import com.jorge.koreandiary.ui.DrillCard
 import com.jorge.koreandiary.ui.MissingAnkiTypesDialog
 import com.jorge.koreandiary.ui.SpeakButton
 import com.jorge.koreandiary.ui.UnverifiedBadge
+import com.jorge.koreandiary.ui.rememberCopyText
 import com.jorge.koreandiary.ui.rememberKoreanVoice
 import com.jorge.koreandiary.voice.KoreanSpeech
 import com.jorge.koreandiary.workbook.WorkbookPractice
@@ -119,7 +120,8 @@ fun WorkbookListScreen(container: AppContainer, onBack: () -> Unit, onOpen: (Lon
         }
         Text(
             "Sirve para cualquier página de tu libro (student book o workbook). Si la página está en blanco, pide pistas antes de resolverla; " +
-                "si ya terminaste la unidad en tu libro, toma foto y pulsa «Ya la resolví: revisar directo» en una sola llamada.",
+                "si ya terminaste la unidad en tu libro, toma foto y pulsa «Ya la resolví: revisar directo» en una sola llamada. " +
+                "También puedes hacerla conversando con Gemini, ChatGPT o Claude y traer aquí el resumen.",
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(vertical = 8.dp),
         )
@@ -170,13 +172,18 @@ fun WorkbookListScreen(container: AppContainer, onBack: () -> Unit, onOpen: (Lon
                                 if (s.exerciseCount > 0) "con pistas · ${s.exerciseCount} ej."
                                 else "solo gramática/vocab"
                             )
+                            s.awaitingPaste == WorkbookStage.CHAT.name -> add("en un chat")
                             s.pagePhotos.size > 1 -> add("${s.pagePhotos.size} fotos listas")
                             s.pagePhotos.isNotEmpty() -> add("foto lista")
                             else -> add("sin foto")
                         }
                         if (s.drillTotal > 0) add("voz ${s.drillPassed}/${s.drillTotal}")
                         if (s.ankiSent.isNotEmpty()) add("${s.ankiSent.size} en Anki")
-                        if (s.awaitingPaste != null) add("esperando pegar respuesta")
+                        when (s.awaitingPaste) {
+                            null -> {}
+                            WorkbookStage.CHAT.name -> add("falta traer el resumen")
+                            else -> add("esperando pegar respuesta")
+                        }
                     }.joinToString(" · ")
                     Text(status, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 }
@@ -194,6 +201,8 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val voice = rememberKoreanVoice()
+    val scope = rememberCoroutineScope()
+    val copyText = rememberCopyText()
     var pendingStage by rememberSaveable { mutableStateOf(WorkbookStage.HINTS) }
     var confirmDelete by remember { mutableStateOf(false) }
     var editingTitle by rememberSaveable { mutableStateOf(false) }
@@ -244,6 +253,19 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
         if (text.isNullOrBlank()) vm.showMessage("El portapapeles está vacío.", stage)
         else vm.submitPaste(text, stageOverride = stage)
     }
+    fun copyChatPrompt(summary: Boolean) {
+        scope.launch {
+            val prompt = vm.chatPrompt(summary) ?: return@launch
+            vm.showMessage(
+                when {
+                    !copyText(prompt) -> "No se pudo copiar al portapapeles."
+                    summary -> "Prompt de resumen copiado. Pégalo al final de tu chat, copia lo que responda y tráelo aquí."
+                    else -> "Prompt copiado. Pégalo en Gemini, ChatGPT o Claude y agrega ahí la foto de la página."
+                },
+                WorkbookStage.CHAT,
+            )
+        }
+    }
     val ankiPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         vm.onAnkiPermission(granted)
     }
@@ -279,7 +301,15 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
         var raw by rememberSaveable(stage) { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { pasteDialogStage = null },
-            title = { Text(if (stage == WorkbookStage.HINTS) "Pegar respuesta de pistas" else "Pegar respuesta de revisión") },
+            title = {
+                Text(
+                    when (stage) {
+                        WorkbookStage.HINTS -> "Pegar respuesta de pistas"
+                        WorkbookStage.CHAT -> "Pegar el resumen del chat"
+                        WorkbookStage.REVIEW, WorkbookStage.DIRECT -> "Pegar respuesta de revisión"
+                    }
+                )
+            },
             text = {
                 OutlinedTextField(
                     value = raw,
@@ -368,13 +398,16 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
             AppTextButton(onClick = { confirmDelete = true }, contentPadding = compactPad) { Text("Borrar") }
         }
 
-        // Proveedor elegible en cada paso.
-        Text("REVISAR CON", style = MaterialTheme.typography.labelMedium)
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            vm.providerOptions.forEach { (id, label) -> AppToggle(label, state.provider == id) { vm.setProvider(id) } }
+    val isDirect = session?.directReview == true
+    val fromChat = session?.fromChat == true
+        // Proveedor elegible en cada paso. Una página hecha en un chat ya no manda fotos a ninguno.
+        if (!fromChat) {
+            Text("REVISAR CON", style = MaterialTheme.typography.labelMedium)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                vm.providerOptions.forEach { (id, label) -> AppToggle(label, state.provider == id) { vm.setProvider(id) } }
+            }
         }
 
-    val isDirect = session?.directReview == true
     val step1Stage = if (isDirect) WorkbookStage.DIRECT else WorkbookStage.HINTS
     val activeStep1Stage = when {
         isDirect -> WorkbookStage.DIRECT
@@ -384,7 +417,7 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
     }
 
     // Paso 1: la página (en blanco para pedir pistas, o ya resuelta para revisar directo en 1 sola llamada).
-    StepHeader(if (isDirect) "1. Tus páginas resueltas" else "1. La página")
+    StepHeader(if (isDirect && !fromChat) "1. Tus páginas resueltas" else "1. La página")
         LessonPicker(
             focus = state.focus,
             recent = vm.recentGrammar,
@@ -407,14 +440,23 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val canAddMore = state.busy == null && pagePhotos.size < WorkbookStore.MAX_PHOTOS_PER_STAGE
             if (pagePhotos.isEmpty()) {
-                AppButton(onClick = { takePhoto(step1Stage) }, enabled = canAddMore) { Text("Tomar foto") }
+                if (fromChat) AppOutlinedButton(onClick = { takePhoto(step1Stage) }, enabled = canAddMore) { Text("Tomar foto") }
+                else AppButton(onClick = { takePhoto(step1Stage) }, enabled = canAddMore) { Text("Tomar foto") }
                 AppOutlinedButton(onClick = { pickPhoto(step1Stage) }, enabled = canAddMore) { Text("Galería") }
             } else {
                 AppOutlinedButton(onClick = { takePhoto(step1Stage) }, enabled = canAddMore) { Text("+ Otra página") }
                 AppOutlinedButton(onClick = { pickPhoto(step1Stage) }, enabled = canAddMore) { Text("+ Galería") }
             }
         }
-        if (pagePhotos.isEmpty()) {
+        if (fromChat) {
+            if (pagePhotos.isEmpty()) {
+                Text(
+                    "La hiciste en un chat: la foto es opcional, para acordarte de cuál era.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+        } else if (pagePhotos.isEmpty()) {
             Text(
                 "Puedes agregar hasta ${WorkbookStore.MAX_PHOTOS_PER_STAGE} páginas consecutivas. " +
                     "Si está en blanco pide pistas; si ya la resolviste a mano, revísala directo sin paso previo.",
@@ -423,21 +465,7 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
             )
         } else if (isDirect) {
             if (state.canReplaceReview) {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .toggleable(value = state.replaceReview, enabled = state.busy == null, role = Role.Checkbox) {
-                            vm.setReplaceReview(!state.replaceReview)
-                        }
-                        .padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(checked = state.replaceReview, onCheckedChange = null, enabled = state.busy == null)
-                    Text(
-                        "Reemplazar el repaso anterior de esta página",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(start = 8.dp),
-                    )
-                }
+                ReplaceReviewRow(state.replaceReview, enabled = state.busy == null, onChange = vm::setReplaceReview)
             }
             val pagesNote = if (pagePhotos.size > 1) " (${pagePhotos.size} páginas)" else ""
             val needsDirect = state.review == null || state.reviewDirty || state.replaceReview || state.focus != session.focus
@@ -494,12 +522,31 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
         StageFeedback(
             stage = activeStep1Stage,
             state = state,
-            hasPhotos = pagePhotos.isNotEmpty(),
+            // Con el resumen del chat pendiente, los únicos botones de pegar son los suyos.
+            hasPhotos = pagePhotos.isNotEmpty() && !fromChat && state.awaitingPaste != WorkbookStage.CHAT,
             showGeneralMessage = !ankiShowsMessage,
             vm = vm,
             onPaste = { pasteFromClipboard(activeStep1Stage) },
             onPasteManual = { pasteDialogStage = activeStep1Stage },
         )
+        if (fromChat || state.awaitingPaste == WorkbookStage.CHAT || (session != null && state.hints == null && state.review == null)) {
+            ChatCard(
+                done = fromChat,
+                state = state,
+                onCopy = ::copyChatPrompt,
+                onReplace = vm::setReplaceReview,
+            ) {
+                StageFeedback(
+                    stage = WorkbookStage.CHAT,
+                    state = state,
+                    hasPhotos = false,
+                    showGeneralMessage = false,
+                    vm = vm,
+                    onPaste = { pasteFromClipboard(WorkbookStage.CHAT) },
+                    onPasteManual = { pasteDialogStage = WorkbookStage.CHAT },
+                )
+            }
+        }
 
         // Pistas por ejercicio (y la revisión de cada uno, si ya la hay).
         state.hints?.let { hints ->
@@ -623,21 +670,7 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                     }
                 }
                 if (reviewPhotos.isNotEmpty() && state.canReplaceReview) {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .toggleable(value = state.replaceReview, enabled = state.busy == null, role = Role.Checkbox) {
-                                vm.setReplaceReview(!state.replaceReview)
-                            }
-                            .padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(checked = state.replaceReview, onCheckedChange = null, enabled = state.busy == null)
-                        Text(
-                            "Reemplazar el repaso anterior de esta página",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(start = 8.dp),
-                        )
-                    }
+                    ReplaceReviewRow(state.replaceReview, enabled = state.busy == null, onChange = vm::setReplaceReview)
                 }
                 if (reviewPhotos.isNotEmpty()) {
                     val pagesNote = if (reviewPhotos.size > 1) " (${reviewPhotos.size} páginas)" else ""
@@ -711,8 +744,9 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                     state = state.anki,
                     reviewed = state.review != null,
                     hasExercises = hints.exercises.isNotEmpty(),
-                    staleHints = WorkbookCards.hintsLackCardData(hints),
-                    staleReview = WorkbookCards.reviewLacksCardData(state.review),
+                    // Lo de un chat no se vuelve a pedir desde aquí: se trae otra vez el resumen.
+                    staleHints = !fromChat && WorkbookCards.hintsLackCardData(hints),
+                    staleReview = !fromChat && WorkbookCards.reviewLacksCardData(state.review),
                     enabled = state.busy == null,
                     message = state.message.takeIf { state.messageStage == null },
                     onDismissMessage = vm::dismissMessage,
@@ -759,6 +793,70 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
             }
         }
     }
+    }
+}
+
+/**
+ * Hacer la página conversando con una IA externa (D-33), como «Chat externo»: el prompt para empezar, el de resumen y
+ * traer lo que hicieron ([feedback]). [done]: ya se trajo; queda pedirlo otra vez por si seguiste en el chat o faltó algo.
+ */
+@Composable
+private fun ChatCard(
+    done: Boolean,
+    state: WorkbookUiState,
+    onCopy: (summary: Boolean) -> Unit,
+    onReplace: (Boolean) -> Unit,
+    feedback: @Composable () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val enabled = state.busy == null
+    Column(
+        Modifier.fillMaxWidth().border(1.dp, scheme.outlineVariant).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(if (done) "Hecha en un chat" else "O hazla en un chat", style = MaterialTheme.typography.titleSmall)
+        if (!done) {
+            Text(
+                "Conversando con Gemini, ChatGPT o Claude, con tu suscripción: te da pistas y corrige cada respuesta. " +
+                    "La foto va en el chat; aquí no hace falta.",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+            AppOutlinedButton(onClick = { onCopy(false) }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+                Text("Copiar prompt para empezar")
+            }
+        }
+        Text(
+            if (done) "Si seguiste en el chat o faltó algo, trae el resumen otra vez: suma solo lo nuevo."
+            else "Al terminar, o si ya la hiciste en un chat por tu cuenta, pega este otro prompt al final de ese chat y trae su respuesta.",
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+        )
+        AppOutlinedButton(onClick = { onCopy(true) }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+            Text("Copiar prompt de resumen")
+        }
+        if (done && state.canReplaceReview && state.awaitingPaste == WorkbookStage.CHAT) {
+            ReplaceReviewRow(state.replaceReview, enabled = enabled, onChange = onReplace)
+        }
+        feedback()
+    }
+}
+
+/** «Reemplazar el repaso anterior de esta página»: lo que ya contó se borra y se cuenta otra vez. */
+@Composable
+private fun ReplaceReviewRow(checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
+        Text(
+            "Reemplazar el repaso anterior de esta página",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(start = 8.dp),
+        )
     }
 }
 

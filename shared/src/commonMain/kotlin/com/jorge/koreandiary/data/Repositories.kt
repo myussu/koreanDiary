@@ -701,6 +701,7 @@ class StudyRepository(
      *   - Con `replaceReview = true`: borra los eventos de esta sesión, recalcula FSRS desde el historial restante,
      *     limpia altas espurias creadas solo por la lectura mala (sin tocar el vocabulario/gramática impresa del paso 1)
      *     y vuelve a registrar la revisión limpia.
+     * - [helpedIndices]: posiciones de [used] que en el chat salieron con ayuda (D-33): cuentan como «difícil».
      */
     suspend fun applyWorkbookUsage(
         sessionId: Long,
@@ -710,6 +711,7 @@ class StudyRepository(
         replaceReview: Boolean = false,
         protectedWords: Set<String> = emptySet(),
         protectedGrammar: Set<String> = emptySet(),
+        helpedIndices: Set<Int> = emptySet(),
     ): UsageSummary = db.withWriteTransaction {
         val origin = workbookOrigin(sessionId)
         val diary = db.diaryDao()
@@ -750,6 +752,7 @@ class StudyRepository(
             originPage = origin,
             alreadyCounted = already,
             recordUnused = false,
+            helpedIndices = helpedIndices,
             defaultSource = ItemSource.WORKBOOK,
             preferDictionaryMeaning = true,
         )

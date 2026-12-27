@@ -15,6 +15,8 @@ class ParseException(message: String) : Exception(message)
  * de Markdown, ver [withoutMarkdownEscapes]).
  */
 internal fun extractJsonObject(pasted: String): String {
+    // El ejemplo de formato del prompt es un JSON que se entiende: pegarlo por error contaría como si lo hubieras hecho tú.
+    if (Prompts.ONLY_JSON in pasted) throw ParseException("Eso es el prompt, no la respuesta. Copia lo que contestó el chat y pégalo aquí.")
     val raw = withoutMarkdownEscapes(pasted)
     val start = raw.indexOf('{')
     if (start < 0) throw ParseException("No se encontró ningún objeto JSON en la respuesta.")
@@ -414,21 +416,29 @@ object WorkbookParser {
      * Lee la respuesta de [Prompts.workbookDirectReview] (página ya resuelta en 1 sola llamada):
      * construye [WorkbookReview] y un [WorkbookHints] sin pistas ni respuestas modelo, con el
      * vocabulario, la gramática impresa, la unidad y los encabezados de cada ejercicio revisado.
+     * También lee la de [Prompts.workbookChatSummary] ([fromChat]), que además dice qué salió con ayuda.
      */
-    fun parseDirectReview(raw: String): WorkbookDirectReview {
+    fun parseDirectReview(raw: String, fromChat: Boolean = false): WorkbookDirectReview {
         val json = parseObject(raw)
         val parsedItems = parseReviewItems(json)
         val items = parsedItems.map { it.first }
-        if (items.isEmpty()) throw ParseException("No se encontraron respuestas para revisar en la foto.")
+        if (items.isEmpty()) {
+            throw ParseException(
+                if (fromChat) "El resumen no trae ningún ejercicio respondido. Pega lo que el chat contestó al prompt de resumen."
+                else "No se encontraron respuestas para revisar en la foto."
+            )
+        }
         val exercises = parsedItems.map { (item, ask) ->
             WorkbookExercise(number = item.number, ask = ask, hints = emptyList(), answer = "")
         }
         val (vocab, extras) = parseVocab(json)
         val grammar = parseGrammar(json)
         val used = CorrectionParser.parseUsedItems(json.optJSONArray("usados"))
+        val helpedForms = json.optJSONArray("usados").mapObjects { o -> o.str("f")?.takeIf { isTrue(o.opt("ayuda")) } }.toSet()
         return WorkbookDirectReview(
             hints = WorkbookHints(exercises, vocab, grammar, unit(json.opt("unidad")), extras),
             review = WorkbookReview(items, used),
+            helped = used.indices.filter { used[it].form in helpedForms }.toSet(),
         )
     }
 
