@@ -1,5 +1,6 @@
 package com.jorge.koreandiary.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,9 +15,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jorge.koreandiary.ai.ItemExplanation
+import com.jorge.koreandiary.ai.WebSource
 import com.jorge.koreandiary.ai.WordParts
 import com.jorge.koreandiary.dictionary.WebSearch
 import com.jorge.koreandiary.voice.KoreanSpeech
@@ -47,6 +50,9 @@ fun ExplanationBody(
         if (!e.fromDictionary) {
             Text("Según la IA", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
         }
+        e.variantOf?.let {
+            Text("Es una forma de $it, que significa:", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(e.meaning, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f, fill = false))
             SpeakButton(e.form, voice)
@@ -70,12 +76,17 @@ fun ExplanationBody(
         }
         e.usage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         e.conjugation?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.secondary) }
+        e.caution?.let { Text("Ojo: $it", style = MaterialTheme.typography.bodySmall) }
+        if (e.variants.isNotEmpty()) {
+            Text("También se escribe: ${e.variants.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
         e.examples.forEach { ex ->
             Column(Modifier.padding(top = 4.dp)) {
                 Text(ex.korean, fontSize = 17.sp)
                 ex.english?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant) }
             }
         }
+        if (e.sources.isNotEmpty()) SourceLinks(e.sources)
         if (e.fromDictionary) {
             Text(
                 if (e.pieces) "Del diccionario 한국어기초사전, por partes" else "Del diccionario 한국어기초사전",
@@ -110,8 +121,28 @@ fun GrammarActions(label: String, onAskAi: (() -> Unit)?, modifier: Modifier = M
     }
 }
 
+/** Las páginas de las que salió la explicación: al tocarlas se abren, para leer la lección entera. */
+@Composable
+private fun SourceLinks(sources: List<WebSource>) {
+    val uriHandler = LocalUriHandler.current
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.padding(top = 4.dp).testTag("explicacion_fuentes"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text("De estas páginas (toca para abrirlas):", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+        sources.forEach { s ->
+            Text(
+                s.title,
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.primary,
+                textDecoration = TextDecoration.Underline,
+                // Sin navegador (raro) no pasa nada.
+                modifier = Modifier.clickable { runCatching { uriHandler.openUri(s.url) } }.padding(vertical = 4.dp),
+            )
+        }
+    }
+}
+
 /** ¿Se ofrece «Explicar también con IA»? Una gramática que el diccionario explica entera y sin la IA todavía. */
-fun canAskAi(e: ItemExplanation?): Boolean = e != null && e.fromDictionary && !e.pieces && e.ai == null
+fun canAskAi(e: ItemExplanation?): Boolean = e != null && e.fromDictionary && !e.pieces && e.variantOf == null && e.ai == null
 
 /**
  * «Partes: …», el desglose de la IA. Si las partes no forman [form] letra por letra

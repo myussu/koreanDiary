@@ -1,5 +1,6 @@
 package com.jorge.koreandiary.anki
 
+import java.io.File
 import java.math.BigInteger
 import java.security.MessageDigest
 
@@ -50,6 +51,8 @@ data class SentenceCard(
     val grammar: List<GrammarNote> = emptyList(),
     val source: String = "",
     val tags: List<String> = emptyList(),
+    /** El trozo del audio del libro, en WAV (D-35); null: la voz de Gemini. */
+    val clip: File? = null,
 )
 
 /** Una plantilla de tarjeta: nombre, anverso y reverso (sintaxis de Anki). */

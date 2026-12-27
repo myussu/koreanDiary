@@ -16,6 +16,7 @@ import com.jorge.koreandiary.anki.WorkbookCards
 import com.jorge.koreandiary.data.standard.StandardCatalog
 import com.jorge.koreandiary.listen.PcmAudio
 import com.jorge.koreandiary.listen.Wav
+import com.jorge.koreandiary.workbook.LessonContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -235,7 +236,7 @@ class AnkiCardsTest {
 
     @Test
     fun theFixedResponsesBringWhatTheCardsNeed() {
-        val fixed = WorkbookParser.parseHints(FixedResponses.answer(Prompts.workbookHints("4A", 4, listOf("-느라고"), emptyList())))
+        val fixed = WorkbookParser.parseHints(FixedResponses.answer(Prompts.workbookHints("4A", 4, listOf("-느라고"), LessonContext.Studied())))
         assertTrue(fixed.vocabExtras.values.all { !it.english.isNullOrBlank() && !it.sentence.isNullOrBlank() && !it.sentenceEnglish.isNullOrBlank() })
         assertTrue(fixed.exercises.all { it.answerEnglish.isNotBlank() })
         val review = WorkbookParser.parseReview(FixedResponses.answer(Prompts.workbookReview("4A", 4, fixed.exercises)))
@@ -425,7 +426,7 @@ class AnkiCardsTest {
 
     @Test
     fun workbookPromptsAskForCompleteSentencesInBlanks() {
-        val hintsPrompt = Prompts.workbookHints("3A", 3, listOf("-느라고"), emptyList())
+        val hintsPrompt = Prompts.workbookHints("3A", 3, listOf("-느라고"), LessonContext.Studied())
         assertTrue(hintsPrompt.contains("oración coreana COMPLETA"))
         assertTrue(hintsPrompt.contains("texto impreso antes y/o después del hueco"))
 

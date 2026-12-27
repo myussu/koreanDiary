@@ -20,6 +20,8 @@ data class GrammarDraftHint(
     val sourceLabel: String,
     /** True si ya existe en tu lista de Estudio (misma clave gramatical). */
     val alreadyMine: Boolean = false,
+    /** [pattern] es lo que escribiste y sale de esta expresión: -다가 보다 para «V-다 보면» (D-34). */
+    val variantOf: String? = null,
 )
 
 /**
@@ -123,7 +125,37 @@ object GrammarSuggest {
             .distinctBy { it.form }
             .take(limit)
 
-        return top.map { c -> enrich(c.form, c.std, c.dict, c.alreadyMine, dictionary) }
+        val variation = if (dictionary != null && candidates.none { it.matchRank == 0 }) {
+            variation(raw, dictionary, catalog, alreadyMine = queryKeys.any { it in mineKeys })
+        } else null
+        return (listOfNotNull(variation) + top.map { c -> enrich(c.form, c.std, c.dict, c.alreadyMine, dictionary) }).take(limit)
+    }
+
+    /**
+     * Lo que escribiste, tal cual, con los datos de la expresión del diccionario de la que sale. Sin variantes a
+     * propósito: con la base de variante, -다 보면 y -다 보니 serían la misma en tu repaso.
+     */
+    private fun variation(raw: String, dictionary: KoreanDictionary, catalog: StandardCatalog?, alreadyMine: Boolean): GrammarDraftHint? {
+        // «-고 나서» y «-(으)ㄹ까 봐» ya las encuentra el diccionario; las demás, deshaciendo la variación.
+        val known = DictionaryExplain.grammarFamily(dictionary, raw).firstOrNull { it.grammar }
+        val found = if (known == null) dictionary.grammarVariations.find(raw) ?: return null else null
+        val base = known ?: found?.entries?.firstOrNull() ?: return null
+        val written = found?.written ?: DictionaryExplain.grammarCandidates(raw).filter { it.startsWith("-") }
+        val explained = runCatching { DictionaryExplain.explain(dictionary, raw, isGrammar = true) }.getOrNull() ?: return null
+        val std = catalog?.grammar(listOf(base.form))?.takeIf { it.level in 1..6 }
+        return GrammarDraftHint(
+            pattern = raw,
+            level = std?.let { "${it.level}급" }.orEmpty(),
+            meaning = explained.meaning.trim().takeIf { it.isNotEmpty() }?.let { shorten(it, 110) },
+            variants = "",
+            // Uno con tu forma: el de -고 나면 no sirve de ejemplo de -고 나서.
+            example = explained.examples.map { it.korean.trim() }.firstOrNull { ex ->
+                written.any { w -> runCatching { GrammarMatch.find(ex, w) != null }.getOrDefault(false) }
+            },
+            sourceLabel = "Forma de ${base.form} · " + if (std != null) "Estándar ${std.level}급" else "Diccionario",
+            alreadyMine = alreadyMine,
+            variantOf = base.form,
+        )
     }
 
     private fun enrich(

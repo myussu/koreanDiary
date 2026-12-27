@@ -14,6 +14,7 @@ import com.jorge.koreandiary.data.StudyRepository
 import com.jorge.koreandiary.data.db.AppDatabase
 import com.jorge.koreandiary.data.standard.StandardCatalog
 import kotlinx.coroutines.runBlocking
+import com.jorge.koreandiary.workbook.LessonContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -41,15 +42,38 @@ class WorkbookChatTest {
 
     @Test
     fun elPromptParaEmpezarGuiaSinDarLaRespuestaNiPedirJson() {
-        val prompt = Prompts.workbookChatStart("4A", 4, listOf("-느라고"), listOf("-는데", "-더라고요"))
+        val prompt = Prompts.workbookChatStart("4A", 4, listOf("-느라고"), LessonContext.Studied(listOf("-는데", "-더라고요"), listOf("-자마자")))
         assertTrue("GRAMÁTICA DE LA LECCIÓN: -느라고" in prompt)
-        assertTrue("GRAMÁTICAS QUE YA ESTUDIÉ: -는데 · -더라고요" in prompt)
+        assertTrue("GRAMÁTICAS QUE YA PRACTIQUÉ, de la última a la más antigua: -는데 · -더라고요\n" in prompt)
+        // Lo que nunca usó va aparte: antes la IA lo daba por estudiado.
+        assertTrue(prompt.lines().single { "-자마자" in it }.startsWith("EN MI LISTA, SIN PRACTICAR TODAVÍA"))
         assertTrue("NO me des la respuesta" in prompt)
         assertFalse("Se conversa: el JSON es del resumen", Prompts.ONLY_JSON in prompt)
 
-        val open = Prompts.workbookChatStart("4A", 4, emptyList(), emptyList())
+        val open = Prompts.workbookChatStart("4A", 4, emptyList(), LessonContext.Studied())
         assertTrue("no la indiqué" in open)
-        assertFalse("GRAMÁTICAS QUE YA ESTUDIÉ" in open)
+        assertFalse("GRAMÁTICAS QUE YA PRACTIQUÉ" in open)
+        assertFalse("SIN PRACTICAR" in open)
+    }
+
+    /** Pedido por Jorge el 2026-12-27: en un ejercicio combinado, callar la gramática de la lección escondía lo útil. */
+    @Test
+    fun enUnEjercicioCombinadoLasPistasSonLasGramaticasQueEncajan() {
+        val studied = LessonContext.Studied(listOf("-는데"), listOf("-자마자"))
+        for (prompt in listOf(Prompts.workbookChatStart("4A", 4, emptyList(), studied), Prompts.workbookHints("4A", 4, emptyList(), studied))) {
+            val rules = prompt.lines().map { it.trim() }
+            val lesson = rules.single { it.startsWith("- Practica la gramática de la lección:") }
+            val mixed = rules.single { it.startsWith("- Combinado, de repaso o que no dice qué gramática usar:") }
+            val printed = rules.single { it.startsWith("- Trae impresas las opciones para elegir:") }
+            assertTrue("NO la des como pista" in lesson)
+            assertFalse("NO la des como pista" in mixed + printed)
+            assertTrue("también la de la lección y las últimas que practi" in mixed)
+            assertTrue("si dudas, trátalo como combinado" in prompt)
+            assertTrue("Una página de repaso puede tener varias o ninguna" in prompt)
+            assertEquals("Una sola vez", 1, prompt.split("NO la des como pista").size - 1)
+        }
+        // Con la lección elegida no hay nada que deducir.
+        assertFalse("Una página de repaso" in Prompts.workbookChatStart("4A", 4, listOf("-느라고"), studied))
     }
 
     @Test
@@ -104,7 +128,7 @@ class WorkbookChatTest {
         val pasted = mapOf<String, () -> Any>(
             "resumen" to { WorkbookParser.parseDirectReview(Prompts.workbookChatSummary("4A", 4, emptyList()), fromChat = true) },
             "revisión directa" to { WorkbookParser.parseDirectReview(Prompts.workbookDirectReview("4A", 4)) },
-            "pistas" to { WorkbookParser.parseHints(Prompts.workbookHints("4A", 4, emptyList(), emptyList())) },
+            "pistas" to { WorkbookParser.parseHints(Prompts.workbookHints("4A", 4, emptyList(), LessonContext.Studied())) },
             "revisión" to { WorkbookParser.parseReview(Prompts.workbookReview("4A", 4, exercise)) },
             "chat externo" to { ExternalChatParser.parse(ExternalChatPrompts.summaryPrompt("4A", 4)) },
         )

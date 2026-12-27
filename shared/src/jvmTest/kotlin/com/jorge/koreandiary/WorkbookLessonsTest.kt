@@ -19,11 +19,11 @@ class WorkbookLessonsTest {
 
     @Test
     fun severalLessonGrammarsGoToThePrompt() {
-        val one = Prompts.workbookHints("4A", 4, listOf("-다는 것이다"), emptyList())
+        val one = Prompts.workbookHints("4A", 4, listOf("-다는 것이다"), LessonContext.Studied())
         assertTrue(one.contains("GRAMÁTICA DE LA LECCIÓN (la eligió el estudiante): -다는 것이다"))
-        val two = Prompts.workbookHints("4A", 4, listOf("N은/는 A-다는 것이다", "N은/는 A-다는 점이다"), emptyList())
+        val two = Prompts.workbookHints("4A", 4, listOf("N은/는 A-다는 것이다", "N은/는 A-다는 점이다"), LessonContext.Studied())
         assertTrue(two.contains("GRAMÁTICAS DE LA LECCIÓN (las eligió el estudiante): N은/는 A-다는 것이다 · N은/는 A-다는 점이다."))
-        assertTrue(Prompts.workbookHints("4A", 4, emptyList(), emptyList()).contains("no se indicó"))
+        assertTrue(Prompts.workbookHints("4A", 4, emptyList(), LessonContext.Studied()).contains("no se indicó"))
         // El vocabulario ya no es solo sustantivos: entran los verbos y adjetivos de los recuadros.
         assertTrue(two.contains("verbos y adjetivos"))
         // Las respuestas fijas marcan las dos como de la lección.
@@ -38,7 +38,7 @@ class WorkbookLessonsTest {
             GrammarPoint(id = 2, unit = null, level = "4A", pattern = "-다는 점이다", variants = "", appliesTo = "AV", meaning = "x", source = "import"),
             GrammarPoint(id = 3, unit = null, level = "4A", pattern = "-느라고", variants = "", appliesTo = "AV", meaning = "x", source = "import"),
         )
-        assertEquals(listOf("-느라고"), LessonContext.previousGrammar(pool, emptyMap(), listOf("-다는 것이다", "-다는 점이다"), now = 0))
+        assertEquals(listOf("-느라고"), LessonContext.previousGrammar(pool, emptyMap(), listOf("-다는 것이다", "-다는 점이다")).pending)
     }
 
     @Test
@@ -86,7 +86,7 @@ class WorkbookLessonsTest {
 
     @Test
     fun thePageAsksWhatEachWordMeansInItsSentence() {
-        for (prompt in listOf(Prompts.workbookHints("4A", 4, emptyList(), emptyList()), Prompts.workbookDirectReview("4A", 4))) {
+        for (prompt in listOf(Prompts.workbookHints("4A", 4, emptyList(), LessonContext.Studied()), Prompts.workbookDirectReview("4A", 4))) {
             assertTrue(prompt.contains(Prompts.MEANING_THERE))
             // La oración va antes que el significado: así lo piensa con ella.
             val example = prompt.substringAfter("\"vocab\": [{\"f\"")

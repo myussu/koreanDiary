@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.v2.runComposeUiTest
 import com.jorge.koreandiary.conversation.ExternalChatParser
 import com.jorge.koreandiary.conversation.ExternalChatSession
@@ -252,6 +253,53 @@ class DesktopAuditFixesTest {
             onNodeWithText("-느라구").performClick()
             waitForText("¿Quisiste decir «-느라고»? Si es esa, corrígela con «Editar».", substring = true)
             screenshot("gramatica-detalle")
+        }
+    }
+
+    /** D-34: «V-다 보면» sale de -다가 보다. Se rellena con sus datos, se guarda como la escribiste y la ficha dice de dónde sale. */
+    @Test
+    fun laVariacionDelLibroSeAgregaComoLaEscribiste() {
+        uiTest {
+            setContent { KoreanDiaryTheme(false) { DiaryApp { null } } }
+            waitForText("Estudio")
+            onNodeWithText("Estudio").performClick()
+            waitForText("Gramática (0)")
+            onNodeWithText("Gramática (0)").performClick()
+            waitForText("+ Agregar")
+            onNodeWithText("+ Agregar").performClick()
+            waitForText("Agregar gramática")
+
+            // Bien escrita, pero nadie trae su significado: antes no salía nada.
+            onNodeWithTag("editor_gramatica_patron").performTextInput("V-기는 하지만")
+            waitForText("el diccionario no trae su significado", substring = true)
+            screenshot("gramatica-sin-significado")
+
+            onNodeWithTag("editor_gramatica_patron").performTextReplacement("V-다 보면")
+            waitForText("Forma de -다가 보다 · Diccionario")
+            onAllNodesWithTag("editor_gramatica_sin_significado").assertCountEquals(0)
+            screenshot("gramatica-variacion")
+            onNodeWithTag("editor_gramatica_sugerencia_0").performClick()
+            waitForText("다 보면 어떤 경지에", substring = true)
+            onAllNodesWithTag("editor_gramatica_sin_significado").assertCountEquals(0)
+            onNodeWithTag("editor_gramatica_guardar").performClick()
+
+            waitForText("Gramática (1)")
+            waitForText("V-다 보면")
+            onAllNodesWithText("No en dicc.").assertCountEquals(0)
+            onAllNodesWithText("V-다 보면")[0].performClick()
+            waitForText("Diccionario / Explicar")
+            onNodeWithText("Diccionario / Explicar").performScrollTo().performClick()
+            waitForText("Es una forma de -다가 보다, que significa:")
+            onNodeWithText("Es una forma de -다가 보다, que significa:").performScrollTo()
+            waitForText("Explicar con IA")
+            screenshot("gramatica-variacion-ficha")
+        }
+        withDatabase { db ->
+            val saved = db.studyDao().allGrammar().single()
+            assertEquals("V-다 보면", saved.pattern)
+            assertTrue("Sin la base: con ella, -다 보니 contaría como esta: ${saved.variants}", "다가" !in saved.variants)
+            assertTrue(saved.meaning.orEmpty().isNotBlank())
+            assertTrue("다 보면" in saved.example.orEmpty())
         }
     }
 

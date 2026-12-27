@@ -76,7 +76,7 @@ adb shell am broadcast -a ADB_INPUT_TEXT --es msg '어제 친구를 만났어요
 
 `app/src/androidTest` abre la app entera y prueba sola lo que solo pasa en Android: salir del workbook mientras la
 IA lee la página, girar el celular, tocar fuera de un diálogo, revisar otra vez con un chat, agregar una palabra a
-mano, y hacer una página del workbook en un chat. Usa las respuestas fijas: no gasta IA ni pide claves.
+mano, hacer una página del workbook en un chat, buscar una gramática con IA y sacar oraciones de un audio. Usa las respuestas fijas: no gasta IA ni pide claves.
 
 ```bash
 # En Git Bash, con el emulador encendido. ANDROID_SERIAL elige el equipo: sin él corren en todos los conectados, también en tu celular
@@ -195,6 +195,19 @@ agrega el detalle del aviso o el logcat.
 - [ ] «Gramática»: si alguna no está en el diccionario ni en el estándar, sale el filtro «Sin diccionario (N)» y «No en dicc.» en su fila; al
   abrirla dice a cuál se parece (`gramatica_sin_diccionario`). Si todas están, no hay filtro. Para tener una, «+ Agregar gramática» con
   -느라구 y «Guardar de todos modos». Cuáles se reconocen se prueba en `GrammarPiecesTest`.
+- [ ] «+ Agregar gramática» con «V-다 보면»: sale «Forma de -다가 보다» (`editor_gramatica_sugerencia_0`); al tocarla rellena el significado y un
+  ejemplo con -다 보면, y el patrón sigue siendo el tuyo. Con «V-기는 하지만», «Está bien escrita, pero el diccionario no trae su
+  significado» (`editor_gramatica_sin_significado`). En la ficha, «Diccionario / Explicar» dice «Es una forma de -다가 보다». Las demás
+  formas se prueban en `GrammarVariationsTest`.
+- [ ] «Buscar con IA» (`editor_gramatica_buscar`): con respuestas fijas no usa la red y trae una página de prueba. Con la IA real, prueba -느라고:
+  tarda unos segundos, explica en español y «De estas páginas» (`explicacion_fuentes`) abre las lecciones. Un significado escrito antes
+  no se cambia: sale «Usar este significado». Si una web cambia, falla
+  `lasPaginasDeGramaticaSeLeenDeVerdad` en las pruebas del emulador; `GrammarWebTest` usa páginas fijas y no se entera.
+- [ ] «+ Agregar» (desde «Resumen») › «Oración para Anki» (`estudio_agregar_oracion`): «Agregar sin IA» deja la oración tal cual y «Editar» le
+  pone la traducción; «Agregar con IA» la trae hecha. «친구을» sale con «Posible error». «Foto» y «Audio» abren el selector del sistema.
+  Con un audio: «▶ Oír» suena solo ese trozo, «−» y «+» lo mueven, y «Audio original» o «Voz de Gemini» vale para todas o para una.
+  Salir y volver no pierde nada. Con AnkiDroid, «Enviar N a Anki»: la que lleva el audio original suena igual que «▶ Oír», y al
+  volver sale «ya en Anki». Con la IA real: que cada oración tenga su trozo, no el de al lado.
 - [ ] Kiwi: Ajustes › Escritura › «Descargar analizador (84 MB)» (`kiwi_descargar`; con datos móviles pide «Descargar igual», `kiwi_descargar_igual`) baja de verdad el modelo, también en la versión de prueba: «Bajando… N de 84 MB» y luego «Listo: Kiwi 0.25.0, 93 MB en el celular.» (`kiwi_estado`). En el repaso rápido, toca 들어요 en una oración con 음악을: sale «Elegida por la oración» (`diccionario_por_oracion`) y 듣다 primero; con 가방을, 들다. «Quitar» (`kiwi_quitar`) lo borra y todo sigue como antes. Si al usarlo sale «No se pudo cargar el analizador…», «Reintentar» (`kiwi_reintentar`) prueba a cargarlo otra vez. En una tarjeta de gramática -는 동안, escribe 먹으면서: «El verbo está bien (먹다), pero usaste «-으면서» …».
 - [ ] Kiwi en la escena viva y en «Revisar» (con el analizador bajado): en una escena escribe 어제 산 옷이 예뻐요: no sale la montaña; 주말에 산에 갔어요, sí. En una página del diario con una palabra de tu lista bien usada en una oración sin corrección (p. ej. 영화), «Revisar»: en «Memoria del repaso» esa palabra queda repasada aunque la IA no la haya puesto en «usados» (las respuestas fijas de la versión de prueba solo nombran lo sugerido en la página: usa una palabra de tu lista que no esté entre las sugerencias).
 - [ ] «Desglosar» (repaso rápido): cierra una tarjeta y toca «Desglosar» (`repaso_desglosar`) junto a «Escuchar». En el recuadro (`repaso_desglose`) sale «CÓMO SUENA» con la oración entre corchetes y lo que cambia en color (`desglose_suena`, p. ej. [어제 친구를 만나써요]), cada palabra con su forma de diccionario y significado, y debajo sus partículas y terminaciones (-었- pasado · -어요 cortés). Con una oración que tenga 마음에 들어요 sale «MODISMOS: 마음에 들다» (`desglose_modismo`). Sin el analizador bajado, sale cómo suena, la forma de cada palabra y una nota de que con el analizador salen también las partículas.
@@ -255,7 +268,8 @@ agrega el detalle del aviso o el logcat.
   para empezar» → «Prompt copiado». Atrás: la página sigue en la lista, «en un chat · falta traer el resumen». Al volver, «Copiar prompt
   de resumen» y, sin copiar nada más, «Pegar del portapapeles» → «Eso es el prompt, no la respuesta». Con la respuesta de verdad: los
   ejercicios corregidos, «REPASADO · N» y «Tarjetas para Anki», sin pedir foto. Con Gemini de verdad se prueba en tu celular: que vaya de
-  uno en uno, que no dé la respuesta y que el resumen traiga todos los ejercicios.
+  uno en uno, que no dé la respuesta y que el resumen traiga todos los ejercicios. En una página combinada, que proponga qué
+  gramáticas encajan sin decir cuál va; en una de una sola gramática, que no la repita como pista.
 - [ ] Claude: en la versión de prueba con respuestas fijas aparece «Claude» en «Revisar con» del workbook y en el diálogo de «Revisar»
   del diario; pedir pistas con Claude dice «Leyendo la página con Claude…» y llegan las respuestas fijas. Ajustes › IA › Claude: clave,
   modelo para revisar (claude-opus-5-5), «Cuánto piensa», límite y «Probar conexión». Con una clave real se prueba en tu celular.
@@ -300,6 +314,8 @@ agrega el detalle del aviso o el logcat.
 - [ ] Verbos y sustantivos (D-32): al tocar 탔어요 en «버스를 탔어요», el uso dice «Transitivo e intransitivo · N에 o N을/를 타다». 리 en «그럴
   리가 없어요» dice «posibilidad, razón». Agregar 외할머니 a Estudio guarda «abuela materna». Sin el analizador («Quitar» en Ajustes ›
   Escritura), 들어요 en «마음에 들어요» trae primero 들다, «Elegida por la oración».
+- [ ] «+ Agregar oración a Anki» (`workbook_agregar_oracion` en la lista, y al final de la página): abre «Agregar oraciones» con el workbook
+  y la unidad en «De dónde es».
 - [ ] Volver a abrir la página: lo mandado sale «ya en Anki» y no se puede volver a mandar. «Cambiar» los mazos se recuerda en la
   página siguiente.
 - [ ] Una página leída antes de las tarjetas (sin "en"/"o" en las pistas ni "tr" en la revisión; las respuestas fijas siempre los
@@ -348,6 +364,9 @@ En Ajustes › IA, «Usar respuestas fijas de prueba» hace lo mismo que la vers
 
 - [ ] Inicio: «Nueva página», «Escenas», «Estudio», «Ajustes» y «?».
 - [ ] Estudio: las cinco pestañas en una columna centrada. «Importar» › «Elegir archivo TXT» abre el diálogo de Windows (lee los TXT del Bloc de notas, en UTF-8 o UTF-16); «Copiar prompt de importación» deja el prompt en el portapapeles.
+- [ ] «Oración para Anki»: MP3, M4A, WMA, WAV y FLAC con el convertidor de Windows; un OGG dice que pruebes con otro formato. Una foto
+  acostada de un celular se endereza. `DesktopMiningTest` prueba el MP3 y la foto. **No pulses «Enviar» con tu Anki abierto** si solo
+  estás probando: usa otro perfil.
 - [ ] Estudio con Anki abierto en **otro perfil** (uno de prueba, con pocas palabras): «Actualizar Anki» dice qué perfil está abierto, la
   lista queda igual y sale «Usar lo que hay en Anki» (`estudio_anki_usar_otra`), que sí la cambia; «Mandar a Anki» tampoco manda nada.
   Al volver a tu perfil, «Actualizar Anki» la lee como siempre. El resto se prueba en `AnkiProfileTest`, con un AnkiConnect de mentira.

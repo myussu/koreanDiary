@@ -4,6 +4,7 @@ import com.jorge.koreandiary.conversation.TargetHelp
 import com.jorge.koreandiary.review.Cloze
 import com.jorge.koreandiary.review.ClozeKind
 import com.jorge.koreandiary.scene.SceneDictionary
+import com.jorge.koreandiary.workbook.SentenceParts
 import kotlinx.coroutines.CompletableDeferred
 import org.json.JSONArray
 import org.json.JSONObject
@@ -43,6 +44,8 @@ object FixedResponses {
         "\"tu\": la frase en coreano" in prompt -> howToSay(prompt)
         "CANDIDATOS (código: forma, tipo):" in prompt -> suggestions(prompt)
         "Explica cada una y muestra cómo la usaría" in prompt -> explain(prompt)
+        "va a agregar esta gramática a su lista de estudio" in prompt -> grammarFromWeb(prompt)
+        "va a hacer tarjetas de Anki con oraciones sueltas" in prompt -> minedSentences(prompt)
         "repasa con oraciones en las que falta una parte" in prompt -> cloze(prompt)
         "oración coreana del repaso de un estudiante" in prompt -> JSONObject().put("traduccion", "Traducción de prueba con [lo que falta].").toString()
         ("ya resuelta de un libro de coreano" in prompt || "ya resueltas de un libro de coreano" in prompt) -> workbookDirectReview(prompt)
@@ -187,6 +190,38 @@ object FixedResponses {
             )
         }
         return JSONObject().put("items", items).toString()
+    }
+
+    /** «Buscar con IA»: la gramática pedida, con las páginas que traía el pedido como fuentes. */
+    private fun grammarFromWeb(prompt: String): String {
+        val form = Regex("""^GRAMÁTICA: (.+)$""", RegexOption.MULTILINE).find(prompt)?.groupValues?.get(1).orEmpty()
+        val pages = Regex("""^\[(\d+)] """, RegexOption.MULTILINE).findAll(prompt).map { it.groupValues[1].toInt() }.toList()
+        val item = JSONObject().put("f", form).put("s", "significado de prueba").put("u", "Explicación fija de la versión de prueba.")
+            .put("c", "가다 → 가요").put("o", "Aviso fijo de la versión de prueba.").put("p", JSONObject.NULL).put("v", JSONArray(listOf("-prueba")))
+            .put("ej", JSONArray().put(JSONObject().put("ko", "오늘 공원에 갔어요.").put("en", "I went to the park today.")))
+            .put("fuentes", JSONArray(pages))
+        return JSONObject().put("items", JSONArray().put(item)).toString()
+    }
+
+    /** «+ Agregar oración»: las del texto; de una foto, dos fijas; de un audio, una por trozo. */
+    private fun minedSentences(prompt: String): String {
+        val text = prompt.substringAfter("TEXTO:\n", "").ifEmpty { prompt.substringAfter("ORACIONES:\n", "") }
+        val parts = Regex("""cortada en (\d+) trozo""").find(prompt)?.groupValues?.get(1)?.toInt() ?: 0
+        val sentences = when {
+            text.isNotEmpty() -> SentenceParts.sentences(text)
+            parts > 0 -> (1..parts).map { "이것은 $it 번 문장이에요." }
+            else -> listOf("어제 친구를 만났어요.", "공원에서 산책했어요.")
+        }
+        val out = JSONArray()
+        sentences.forEachIndexed { i, s ->
+            val o = JSONObject().put("ko", s).put("en", "Test translation ${i + 1}.")
+                .put("gramatica", JSONArray().put(JSONObject().put("f", "-아/어요").put("s", "gramática de prueba")))
+                .put("palabras", JSONArray())
+                .put("ojo", if ("친구을" in s) "Sería «친구를»." else JSONObject.NULL)
+            if (parts > 0) o.put("a", i + 1).put("b", i + 1)
+            out.put(o)
+        }
+        return JSONObject().put("oraciones", out).toString()
     }
 
     private fun cloze(prompt: String): String {

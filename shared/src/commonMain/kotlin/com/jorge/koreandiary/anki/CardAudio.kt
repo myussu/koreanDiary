@@ -4,7 +4,6 @@ import com.jorge.koreandiary.listen.PcmAudio
 import com.jorge.koreandiary.listen.SilenceSplitter
 import com.jorge.koreandiary.listen.Wav
 import com.jorge.koreandiary.listen.sample
-import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import kotlin.math.sqrt
 
@@ -21,19 +20,22 @@ object CardAudio {
     const val STYLE = "Read each line in clear, natural standard Korean, at a calm pace, like a teacher reading flashcards. " +
         "Say each line once. Leave a long silence between lines."
 
-    /** Lo que hay que decir, sin repetir: cada palabra, su oración y cada oración. */
+    /** Lo que hay que decir, sin repetir: cada palabra, su oración y cada oración que no trae su propio audio. */
     fun texts(words: List<WordCard>, sentences: List<SentenceCard>): List<String> =
-        (words.flatMap { listOf(it.word, it.sentence) } + sentences.map { it.sentence })
+        (words.flatMap { listOf(it.word, it.sentence) } + sentences.filter { it.clip == null }.map { it.sentence })
             .map(String::trim).filter { it.isNotEmpty() }.distinct()
 
     /** El texto que se le pide a la voz: los [texts] separados por pausas largas. */
     fun request(texts: List<String>): String = texts.joinToString(PAUSE)
 
     /** «diario_<md5>.wav», como los «maru_<md5>.wav» de Maru: el mismo texto con la misma voz es el mismo archivo. */
-    fun fileName(text: String, voice: String): String {
-        val digest = MessageDigest.getInstance("MD5").digest("$voice|${text.trim()}".toByteArray(Charsets.UTF_8))
-        return "diario_" + digest.joinToString("") { "%02x".format(it) } + ".wav"
-    }
+    fun fileName(text: String, voice: String): String = named("$voice|${text.trim()}".toByteArray(Charsets.UTF_8))
+
+    /** El nombre de un trozo del audio del libro: sale del propio audio, así que otro corte es otro archivo. */
+    fun clipName(audio: PcmAudio): String = named(audio.data)
+
+    private fun named(content: ByteArray): String =
+        "diario_" + MessageDigest.getInstance("MD5").digest(content).joinToString("") { "%02x".format(it) } + ".wav"
 
     /**
      * Una parte por texto, sin el silencio de las puntas. null si no hay una pausa entre cada texto o si alguna parte no
@@ -117,22 +119,5 @@ object CardAudio {
     }
 
     /** PCM de 16 bits mono a un WAV que Anki reproduce en el celular y en la PC. */
-    fun wav(audio: PcmAudio): ByteArray {
-        val data = audio.data
-        val out = ByteArrayOutputStream(44 + data.size)
-        fun int32(v: Int) = out.write(byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte()))
-        fun int16(v: Int) = out.write(byteArrayOf(v.toByte(), (v shr 8).toByte()))
-        out.write("RIFF".toByteArray(Charsets.US_ASCII)); int32(36 + data.size)
-        out.write("WAVE".toByteArray(Charsets.US_ASCII))
-        out.write("fmt ".toByteArray(Charsets.US_ASCII)); int32(16)
-        int16(1) // PCM
-        int16(1) // mono
-        int32(audio.rate)
-        int32(audio.rate * 2)
-        int16(2)
-        int16(16)
-        out.write("data".toByteArray(Charsets.US_ASCII)); int32(data.size)
-        out.write(data)
-        return out.toByteArray()
-    }
+    fun wav(audio: PcmAudio): ByteArray = Wav.header(audio.rate, audio.data.size) + audio.data
 }

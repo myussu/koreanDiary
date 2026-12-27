@@ -127,7 +127,10 @@ class AnkiMiner(private val c: AppContainer) {
         val audio = sounds(CardAudio.texts(newWords, newSentences), progress)
         progress("Pasando el audio a AnkiDroid…")
         val sound = stored(audio)
-        val lostAudio = audio.files.size - sound.size
+        // Las que traen el audio del libro no pasan por ninguna voz.
+        val clips = newSentences.mapNotNull { it.clip }.distinct()
+        val clipSound = clips.mapNotNull { f -> runCatching { droid.addSound(f) }.getOrNull()?.let { f to it } }.toMap()
+        val lostAudio = audio.files.size - sound.size + clips.size - clipSound.size
 
         progress("Agregando las tarjetas…")
         var addedWords = 0
@@ -142,7 +145,7 @@ class AnkiMiner(private val c: AppContainer) {
         val st = sentenceType
         if (st != null && sentenceDeckId != null) {
             addedSentences = droid.addNotes(st, sentenceDeckId, newSentences.map { s ->
-                MaruCards.inOrder(st.fields, MaruCards.sentenceFields(s, sound[s.sentence.trim()].orEmpty())) to s.tags
+                MaruCards.inOrder(st.fields, MaruCards.sentenceFields(s, (s.clip?.let(clipSound::get) ?: sound[s.sentence.trim()]).orEmpty())) to s.tags
             })
         }
         val sentKeys = buildSet {

@@ -29,6 +29,7 @@ import com.jorge.koreandiary.sync.synchronizeStudy
 import com.jorge.koreandiary.workbook.WorkbookPractice
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import com.jorge.koreandiary.workbook.LessonContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -357,7 +358,7 @@ class WorkbookAuditFixesTest {
 
     @Test
     fun promptsInstructUniqueMultiPageExerciseNumbers() {
-        val hintsPrompt = Prompts.workbookHints("4A", 4, emptyList(), emptyList(), pageCount = 2)
+        val hintsPrompt = Prompts.workbookHints("4A", 4, emptyList(), LessonContext.Studied(), pageCount = 2)
         assertTrue(hintsPrompt.contains("prefijo corto"))
         val reviewPrompt = Prompts.workbookReview("4A", 4, listOf(WorkbookExercise("1-1", "Completa", emptyList(), "")), pageCount = 2)
         assertTrue(reviewPrompt.contains("exactamente el mismo código \"n\""))

@@ -232,9 +232,18 @@ object ExplainParser {
         } catch (e: org.json.JSONException) {
             throw invalidJson(e)
         }
-        val items = json.optJSONArray("items").mapObjects { fromJson(it) }
+        // Los enlaces los pone la app: uno que escriba la IA puede no existir.
+        val items = json.optJSONArray("items").mapObjects { fromJson(it)?.copy(sources = emptyList()) }
         if (items.isEmpty()) throw ParseException("La respuesta no trae explicaciones.")
         return items
+    }
+
+    /** La de «Buscar con IA»: con los enlaces de las [pages] que la IA dice que usó, por su número. */
+    fun parseWeb(raw: String, pages: List<WebSource>): ItemExplanation {
+        val item = parse(raw).first()
+        val used = JSONObject(extractJsonObject(raw)).optJSONArray("items")?.optJSONObject(0)?.optJSONArray("fuentes")
+        val numbers = (0 until (used?.length() ?: 0)).map { used!!.optInt(it) }.toSet()
+        return item.copy(sources = pages.filterIndexed { i, _ -> i + 1 in numbers })
     }
 
     fun fromJson(o: JSONObject): ItemExplanation? {
@@ -243,7 +252,16 @@ object ExplainParser {
         val examples = o.optJSONArray("ej").mapObjects { e ->
             e.str("ko")?.let { ExampleSentence(it, e.str("en")) }
         }
-        return ItemExplanation(form, meaning, o.str("u"), o.str("c"), examples, structure = o.str("p"))
+        val variants = o.optJSONArray("v")
+        return ItemExplanation(
+            form, meaning, o.str("u"), o.str("c"), examples,
+            structure = o.str("p"),
+            caution = o.str("o"),
+            variants = (0 until (variants?.length() ?: 0)).mapNotNull { variants?.optText(it)?.trim()?.takeIf(String::isNotEmpty) }.distinct(),
+            sources = o.optJSONArray("web").mapObjects { w ->
+                w.str("url")?.takeIf { it.startsWith("https://") }?.let { WebSource(w.str("t") ?: it, it) }
+            },
+        )
     }
 
     fun toJson(item: ItemExplanation): JSONObject = JSONObject()
@@ -255,6 +273,11 @@ object ExplainParser {
         .put("ej", JSONArray().apply {
             item.examples.forEach { put(JSONObject().put("ko", it.korean).put("en", it.english ?: JSONObject.NULL)) }
         })
+        .apply {
+            item.caution?.let { put("o", it) }
+            if (item.variants.isNotEmpty()) put("v", JSONArray(item.variants))
+            if (item.sources.isNotEmpty()) put("web", JSONArray(item.sources.map { JSONObject().put("t", it.title).put("url", it.url) }))
+        }
 }
 
 /**

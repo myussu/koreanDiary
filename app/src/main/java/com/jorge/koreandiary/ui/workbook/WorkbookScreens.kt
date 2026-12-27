@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -107,7 +108,7 @@ import java.io.File
 
 /** Lista de páginas de workbook trabajadas. */
 @Composable
-fun WorkbookListScreen(container: AppContainer, onBack: () -> Unit, onOpen: (Long) -> Unit) {
+fun WorkbookListScreen(container: AppContainer, onBack: () -> Unit, onOpen: (Long) -> Unit, onAddSentences: (source: String) -> Unit) {
     val sessions by container.workbook.sessions.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var creating by remember { mutableStateOf(false) }
@@ -140,6 +141,10 @@ fun WorkbookListScreen(container: AppContainer, onBack: () -> Unit, onOpen: (Lon
             enabled = !creating,
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Nueva página") }
+        AppOutlinedButton(
+            onClick = { onAddSentences(WorkbookCards.source(container.settings.state.value.level, null)) },
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("workbook_agregar_oracion"),
+        ) { Text("+ Agregar oración a Anki") }
         sessions.forEach { s ->
             val scheme = MaterialTheme.colorScheme
             Card(Modifier.fillMaxWidth().padding(top = 8.dp).clickable { onOpen(s.id) }) {
@@ -195,7 +200,7 @@ fun WorkbookListScreen(container: AppContainer, onBack: () -> Unit, onOpen: (Lon
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -> Unit) {
+fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -> Unit, onAddSentences: (source: String) -> Unit) {
     val vm: WorkbookViewModel = viewModel(key = "workbook-$sessionId") { WorkbookViewModel(container, sessionId) }
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -770,6 +775,11 @@ fun WorkbookSessionScreen(container: AppContainer, sessionId: Long, onBack: () -
                 )
             }
         }
+        // Una oración que la página no trajo: la del audio del ejercicio, una foto de otra parte o una que escribas.
+        AppOutlinedButton(
+            onClick = { onAddSentences(WorkbookCards.source(container.settings.state.value.level, state.hints?.unit ?: state.session?.unit)) },
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+        ) { Text("+ Agregar oración a Anki") }
         Spacer(Modifier.height(16.dp))
     }
     state.quickNotice?.let { notice ->

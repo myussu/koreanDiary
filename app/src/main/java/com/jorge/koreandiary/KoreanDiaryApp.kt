@@ -4,6 +4,7 @@ import com.jorge.koreandiary.scene.SceneDrawings
 import com.jorge.koreandiary.scene.SceneImages
 import android.app.Application
 import com.jorge.koreandiary.anki.AndroidAnkiBridge
+import com.jorge.koreandiary.anki.AnkiMiner
 import com.jorge.koreandiary.anki.AnkiSends
 import com.jorge.koreandiary.anki.AnkiStudyBridge
 import com.jorge.koreandiary.backup.BackupManager
@@ -90,6 +91,10 @@ class AppContainer(val app: Application) : DiaryAi {
         pollIntervalMs = 0L)
     val anki: AnkiStudyBridge = AndroidAnkiBridge(this)
     val ankiSends = AnkiSends(appScope, anki)
+
+    /** «Buscar con IA» de una gramática y «+ Agregar oración»: siguen aunque salgas de la pantalla (D-20). */
+    val grammarSearch = GrammarSearch(appScope, this)
+    val miner = SentenceMiner(appScope, this, java.io.File(app.cacheDir, "mining"), java.io.File(app.cacheDir, AnkiMiner.AUDIO_DIR))
 
     /**
      * Kiwi, el analizador de oraciones: se baja desde Ajustes › Escritura y se carga solo cuando una

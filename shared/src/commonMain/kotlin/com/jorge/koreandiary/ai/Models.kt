@@ -125,12 +125,26 @@ data class ItemExplanation(
     val pieces: Boolean = false,
     /** En una gramática del diccionario, la explicación de la IA que va debajo (marcada «Según la IA»). */
     val ai: ItemExplanation? = null,
+    /**
+     * Del diccionario, la expresión de la que sale la gramática de tu libro (-다가 보다 para «V-다 보면», D-34). Lo que
+     * se explica es esa; el matiz de la tuya lo da la IA, en [ai].
+     */
+    val variantOf: String? = null,
+    /** «Ojo»: el error típico o con qué se confunde. Solo de «Buscar con IA» (D-35), como los dos que siguen. */
+    val caution: String? = null,
+    /** Otras formas de escribir la misma gramática (-ㄹ수록 de -(으)ㄹ수록). */
+    val variants: List<String> = emptyList(),
+    /** Las páginas de las que sale la explicación: las leyó la app, no las recuerda la IA. */
+    val sources: List<WebSource> = emptyList(),
 ) {
-    /** Solo están las partes del diccionario: falta que la IA explique la gramática entera. */
-    val awaitsAi: Boolean get() = pieces && ai == null
+    /** El diccionario solo tiene las partes, o la expresión de la que sale: falta que la IA explique la gramática entera. */
+    val awaitsAi: Boolean get() = (pieces || variantOf != null) && ai == null
 }
 
 data class ExampleSentence(val korean: String, val english: String?)
+
+/** Una página de internet que se puede abrir. */
+data class WebSource(val title: String, val url: String)
 
 /** Respuesta de "¿Cómo digo esto?". */
 data class HowToSayResponse(
