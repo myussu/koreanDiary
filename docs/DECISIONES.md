@@ -603,7 +603,7 @@ La implementación está en `Fsrs.kt`, `SuggestionEngine.kt`, `Repositories.kt`,
 - **Fecha:** 2026-12-26
 - **Contexto:** Jorge corrige páginas del libro en la app de Gemini y quería registrarlas como en Workbook y elegir qué mandar a Anki. «Compartir con un chat» ya lo permitía a medias: exige la foto, la IA contesta solo en JSON (no se conversa) y, si la página ya estaba corregida, el prompt pide revisarla otra vez desde cero.
 - **Decisión:** como en «Chat externo» (D-18), dos prompts y un pegado, en la misma página del workbook:
-  - **«Copiar prompt para empezar»** (`Prompts.workbookChatStart`): lleva el nivel, la gramática de la lección y hasta 30 que ya estudió. La IA va ejercicio por ejercicio con las mismas pistas que «Pedir pistas», espera la respuesta y la corrige. La respuesta modelo, solo si se escribe «respuesta».
+  - **«Copiar prompt para empezar»** (`Prompts.workbookChatStart`): lleva el nivel, la gramática de la lección y toda la de la lista (D-34). La IA va ejercicio por ejercicio con las mismas pistas que «Pedir pistas», espera la respuesta y la corrige. La respuesta modelo, solo si se escribe «respuesta».
   - **«Copiar prompt de resumen»** (`Prompts.workbookChatSummary`): sirve también si la página se hizo sin el primero. Pide pasar las correcciones ya dadas sin corregir otra vez, con la primera respuesta de cada ejercicio.
   - **El resumen usa el formato de la revisión directa** más `"ayuda"`, así que la página queda igual que una revisada con foto: correcciones, práctica en voz alta, «REPASADO · N», reemplazo y tarjetas (`WorkbookStage.CHAT`, `fromChat`). Lo que salió con ayuda del chat cuenta como «difícil»; lo impreso, igual que antes. Las palabras por las que se preguntó entran con el vocabulario de la página, como vistas.
   - **La página no se pierde mientras tanto:** al copiar cualquiera de los dos queda anotado que falta el resumen, con la gramática de ese momento, y ya no cuenta como borrador vacío.
@@ -614,3 +614,45 @@ La implementación está en `Fsrs.kt`, `SuggestionEngine.kt`, `Repositories.kt`,
   - *Llevarlo por «Chat externo»:* no guarda ejercicios ni la página, y trae como mucho 12 oraciones.
   - *Otro proveedor en «REVISAR CON»:* ahí se elige quién lee la foto, y esto no la usa.
 - **Cómo cambiarlo en el futuro:** los prompts en `Prompts.kt`; la lectura en `Parsers.kt` (`parseDirectReview`); la tarjeta en `WorkbookScreens.kt` (`ChatCard`) y `WorkbookViewModel.kt` (`chatPrompt`); el diagrama en `Features.kt` (los pasos), `FlowDiagramLayout.kt` y `FlowDiagram.kt`. Si cambia un botón o un paso, cambia también ahí. Pruebas en `WorkbookChatTest.kt`, `FlowDiagramLayoutTest.kt`, `FlowDiagramTest.kt` (PC), `WorkbookStoreTest.kt` y `EmulatorFlowsTest.kt`.
+
+---
+
+## D-34 · Pistas según el tipo de ejercicio, la gramática que de verdad practicaste y las variaciones de libro
+- **Fecha:** 2026-12-27
+- **Contexto:** al leer el prompt para empezar en un chat, Jorge vio que su lista de gramáticas estaba incompleta y que la regla «no des la gramática de la lección como pista» estorba en los ejercicios combinados, donde lo difícil es elegirla. Además, «V-다 보면» no salía al agregarla.
+- **Decisión:**
+  - **La pista depende del ejercicio**, en el chat y en «Pedir pistas». Si practica la gramática de la lección, la IA no la repite, como antes. Si es combinado, de repaso o no dice cuál usar, da 2 o 3 que encajan (también la de la lección y las últimas que practicó) con su matiz, sin decir cuál va. Si trae las opciones impresas, dice en qué fijarse. En la duda, combinado. Sin gramática elegida, el prompt aclara que una página de repaso puede tener varias o ninguna.
+  - **La lista separa lo practicado de lo que no** (`LessonContext.Studied`). Primero lo practicado, de lo último a lo más antiguo; aparte, lo que está en la lista y nunca usó, para que la IA no lo dé por sabido. En el chat van todas; en «Pedir pistas», que gasta de la clave, hasta 30, primero las practicadas. Antes iban primero las que tocaba repasar, así que las recién practicadas quedaban fuera.
+  - **Una variación lleva a la expresión del diccionario** (`GrammarVariations`): quita el paréntesis final, busca el espacio, pasa el verbo a su forma base y deshace la contracción -다가 → -다. Así «V-다보면» es -다가 보다 y «V-게 되면», -게 되다. Solo vale si la expresión entera está en el diccionario.
+  - **Se guarda como la escribió**, sin la base entre sus variantes: -다 보면 («si sigues…») y -다 보니 («de tanto…») son dos gramáticas, cada una con su repaso. La explicación dice «Es una forma de…» y la IA completa el matiz, igual que con las que el diccionario tiene por partes.
+  - **Si está bien escrita pero no hay significado** (-기는 하지만), el cuadro lo dice. Antes no salía nada y parecía un fallo. «-(으)면 (으)ㄹ수록», sin el segundo guion, ya no sale como mal escrita.
+- **Medido el 2026-12-27** con el diccionario de la app: de 32 variaciones de libro, antes reconocía 3; ahora, 29 (las otras 3 no están en el diccionario). De 15 formas trampa, ninguna se confundió; de 3804 expresiones con una letra cambiada al azar, 3 pasan por la variación (-을 따름이자, que es 이다 conjugado).
+- **Límites:** qué tipo de ejercicio es lo decide la IA al ver la página. Las variaciones no se usan en el repaso rápido ni en las tarjetas, que buscan oraciones con la gramática exacta: por -다 보면 saldrían las de -다 보니.
+- **Opciones descartadas:**
+  - *Quitar la regla de la lección:* en un ejercicio de -느라고, la pista sería «usa -느라고».
+  - *Preguntar el tipo de ejercicio en la app:* una página puede mezclarlos.
+  - *Una lista de excepciones (-다 보면 → -다가 보다):* habría que ampliarla con cada libro.
+- **Cómo cambiarlo en el futuro:** `Prompts.kt` (`workbookChatStart`, `workbookHints`), `LessonGrammar.kt` (`previousGrammar`), `GrammarVariations.kt`, `GrammarSuggest.kt`, `DictionaryExplain.kt` (`explainGrammar`, `references`), `StudyEditorDialogs.kt`. Pruebas en `GrammarVariationsTest.kt`, `LessonGrammarTest.kt` y `WorkbookChatTest.kt`.
+
+---
+
+## D-35 · Buscar una gramática en páginas que la explican, y llevar a Anki una oración suelta (texto, foto o audio)
+- **Fecha:** 2026-12-27
+- **Contexto:** el diccionario no trae el significado de algunas gramáticas de libro (-기는 하지만), y Jorge propuso que una IA las busque en recursos gratis. Además, para llevar a Anki una oración del audio de un ejercicio, o una escrita a mano, había que ir a Anki y llenar todo.
+- **Decisión, «Buscar con IA»:**
+  - **La app busca y lee las páginas, y la IA que ya usa las resume** (`GrammarWeb`, `GrammarSearch`): How to Study Korean, Tammy Korean y GO! Billy Korean. La respuesta trae los enlaces de las páginas que la app leyó de verdad; un número de página inventado se descarta. Si no encuentra ninguna, la IA la explica igual y la app lo dice.
+  - **Llena solo lo vacío** del cuadro, y Jorge revisa antes de guardar. La explicación queda en `ExplanationStore`, así que la ficha ya la tiene.
+- **Decisión, «Agregar oraciones»** (`SentenceMiner`, `AddSentencesScreen`):
+  - **Texto, foto o audio, y siempre se puede sin IA.** La IA propone y las tarjetas se mandan después de revisarlas, con el mismo formato, mazo, control de duplicados y envío que las de Workbook. Llevan la etiqueta `diario::oracion`.
+  - **El audio de la tarjeta se elige**, para todas o una por una: el trozo original o la voz de Gemini (pedido de Jorge).
+  - **Los trozos los corta la app por las pausas** (`SpeechParts`); Gemini solo dice qué trozos forman cada oración. Las horas que da un modelo se corren, y una palabra cortada arruina la tarjeta. Inicio y fin se ajustan a mano.
+  - **Oír solo con Gemini**, que es el único de los tres que recibe audio. Van trozos numerados a 16 kHz, unos tres minutos por pedido y hasta cuatro pedidos cada vez.
+  - **Cada sistema convierte el audio con lo suyo:** `MediaCodec` en Android y el convertidor de Windows en la PC. Sin dependencias nuevas. Los OGG solo se leen en el celular.
+- **Límites:** solo archivos de audio, no videos ni grabar con el micrófono. Lo preparado dura hasta cerrar la app. «Buscar con IA» depende de que esas tres webs sigan igual: si una cambia, esa deja de dar resultados y las otras siguen.
+- **Opciones descartadas:**
+  - *La búsqueda de Google dentro de Gemini:* sus condiciones no dejan guardar los resultados, y la explicación tiene que quedar en la ficha.
+  - *TOPIK Guide:* rechaza la lectura automática (403). Se abre como antes, desde «Buscar en internet». *Korean Wiki Project:* su `robots.txt` no permite su buscador.
+  - *Pedirle a Gemini los segundos de cada oración:* ver arriba.
+  - *Una lista de oraciones propia en la app:* las oraciones se repasan en Anki.
+- **Medido el 2026-12-27:** de 10 gramáticas, 9 encontraron página en 2 a 6 segundos («하도 A/V-아서/어서» no). Con el convertidor de Windows, un diálogo de 17 segundos en MP3 o M4A tarda medio segundo y sale en 6 trozos, uno por oración.
+- **Cómo cambiarlo en el futuro:** las webs, en `GrammarWeb.kt`; los prompts, en `Prompts.grammarFromWeb` y `MiningPrompts`; las pausas, en `SpeechParts` (`Recording.kt`); los topes, al final de `SentenceMiner.kt`. Pruebas en `GrammarWebTest`, `MinedSentencesTest`, `RecordingTest` y `DesktopMiningTest`.

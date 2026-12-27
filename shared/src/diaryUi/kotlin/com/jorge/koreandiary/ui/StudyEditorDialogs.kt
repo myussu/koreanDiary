@@ -19,6 +19,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +32,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jorge.koreandiary.AppContainer
+import com.jorge.koreandiary.GrammarSearch
 import com.jorge.koreandiary.data.GrammarSaveResult
 import com.jorge.koreandiary.data.WordDraftHint
 import com.jorge.koreandiary.data.WordSaveResult
@@ -282,6 +284,17 @@ internal fun AddOrEditGrammarDialog(
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
 
+    // «Buscar con IA» sigue aunque cierres el cuadro; al volver a escribir la gramática, está lo que encontró (D-35).
+    val searches by container.grammarSearch.all.collectAsState()
+    val search = searches[pattern.trim()]
+    LaunchedEffect(search?.explanation) {
+        val e = search?.explanation ?: return@LaunchedEffect
+        // Solo llena lo vacío: lo que escribiste o elegiste no se toca.
+        if (meaning.isBlank()) meaning = e.meaning
+        if (variants.isBlank()) variants = e.variants.joinToString("|")
+        if (example.isBlank()) example = e.examples.firstOrNull()?.korean.orEmpty()
+    }
+
     LaunchedEffect(pattern, initial?.id) {
         confirmUnverified = false
         val q = pattern.trim()
@@ -291,12 +304,14 @@ internal fun AddOrEditGrammarDialog(
             return@LaunchedEffect
         }
         delay(180)
-        grammarCheck = container.study.checkGrammar(q)
+        val check = container.study.checkGrammar(q)
+        // Las dos a la vez: si no, el aviso de que no hay significado saldría un momento mientras busca.
         suggestions = if ((initial == null || q != initial.pattern) && q != pickedPattern) {
             container.study.suggestGrammarDrafts(q, excludeId = initial?.id)
         } else {
             emptyList()
         }
+        grammarCheck = check
     }
 
     AlertDialog(
@@ -386,6 +401,25 @@ internal fun AddOrEditGrammarDialog(
                             )
                         }
                     }
+                }
+                // Bien escrita, pero sin nada para rellenar (-기는 하지만): antes no salía nada y parecía un fallo.
+                if (initial == null && meaning.isBlank() && suggestions.isEmpty() && pickedPattern != pattern &&
+                    grammarCheck?.let { it.verified && it.pattern == pattern.trim() } == true
+                ) {
+                    Text(
+                        "Está bien escrita, pero el diccionario no trae su significado: escríbelo tú o pulsa «Buscar con IA».",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("editor_gramatica_sin_significado"),
+                    )
+                }
+                if (pattern.any { it in '가'..'힣' || it in 'ㄱ'..'ㆎ' }) {
+                    GrammarSearchBox(
+                        search = search,
+                        meaning = meaning,
+                        onSearch = { container.grammarSearch.start(pattern) },
+                        onUseMeaning = { meaning = it },
+                    )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
@@ -480,4 +514,37 @@ internal fun AddOrEditGrammarDialog(
         },
         dismissButton = { AppTextButton(onClick = onDismiss, enabled = !saving) { Text("Cancelar") } },
     )
+}
+
+/** «Buscar con IA»: lee páginas gratis que la explican y la resume en español, con sus enlaces. Se guarda solo lo que confirmes. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GrammarSearchBox(search: GrammarSearch.Search?, meaning: String, onSearch: () -> Unit, onUseMeaning: (String) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val found = search?.explanation
+    if (found == null) {
+        AppOutlinedButton(onClick = onSearch, enabled = search?.step == null, modifier = Modifier.testTag("editor_gramatica_buscar")) {
+            Text(if (search?.step == null) "Buscar con IA" else "Buscando…")
+        }
+        Text(
+            search?.step ?: search?.note ?: "Lee páginas gratis (How to Study Korean, Tammy Korean, GO! Billy) y te la explica en español.",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (search?.note != null) scheme.error else scheme.onSurfaceVariant,
+        )
+        return
+    }
+    Column(
+        Modifier.fillMaxWidth().border(1.dp, scheme.outlineVariant).padding(10.dp).testTag("editor_gramatica_encontrado"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        ExplanationBody(found)
+        Text("Llené abajo lo que tenías vacío: revísalo antes de guardar.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        search.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.error) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (meaning.trim() != found.meaning) {
+                AppOutlinedButton(onClick = { onUseMeaning(found.meaning) }) { Text("Usar este significado") }
+            }
+            AppTextButton(onClick = onSearch) { Text("Buscar otra vez") }
+        }
+    }
 }

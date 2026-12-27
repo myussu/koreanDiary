@@ -45,6 +45,8 @@ internal class GrammarPieces(private val dictionary: KoreanDictionary) {
             token.startsWith("-") || token.endsWith("-") -> if (isEnding(form) || isCopula(form)) Found.PIECE else Found.NO
             // N(이)냐고: con 이 es 이다 conjugado; sin él queda la terminación sola.
             "(이)" in token && (isEnding(form) || isCopula(form)) -> Found.PIECE
+            // La segunda terminación, sin su guion: «-(으)면 (으)ㄹ수록».
+            token.startsWith("(으)") && isEnding(form) -> Found.PIECE
             else -> word(form)
         }
     } ?: Found.PIECE

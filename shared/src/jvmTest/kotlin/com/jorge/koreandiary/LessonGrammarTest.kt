@@ -39,15 +39,25 @@ class LessonGrammarTest {
     }
 
     @Test
-    fun previousGrammarSkipsTheLessonAndPutsDueFirst() {
-        val now = 1_000L
+    fun previousGrammarSkipsTheLessonAndPutsTheLastPracticedFirst() {
         val states = mapOf(
-            1L to MemoryState("grammar", 1, 3.0, 5.0, 0, dueAt = 500, reps = 2, lapses = 0),
-            3L to MemoryState("grammar", 3, 30.0, 5.0, 0, dueAt = 5_000, reps = 4, lapses = 0),
+            // Le toca repaso hace rato, pero la última que practicó es la otra: en un ejercicio combinado importa esa.
+            1L to MemoryState("grammar", 1, 3.0, 5.0, lastReviewAt = 100, dueAt = 500, reps = 2, lapses = 0),
+            3L to MemoryState("grammar", 3, 30.0, 5.0, lastReviewAt = 900, dueAt = 5_000, reps = 4, lapses = 0),
+            // Solo vista: está en la memoria, pero nunca la usó.
+            5L to MemoryState("grammar", 5, 1.0, 5.0, lastReviewAt = 950, dueAt = 960, reps = 0, lapses = 0),
         )
-        val pool = listOf(tende, neurago, neunde, g(4, "N(이)라도"))
-        val previous = LessonContext.previousGrammar(pool, states, focus = listOf("-느라고"), now = now)
-        assertEquals(listOf("A/V-(으)ㄹ 텐데", "N(이)라도", "A/V-는데"), previous)
-        assertEquals(2, LessonContext.previousGrammar(pool, states, emptyList(), now, limit = 2).size)
+        val pool = listOf(tende, neurago, neunde, g(4, "N(이)라도"), g(5, "V-자마자"))
+        val previous = LessonContext.previousGrammar(pool, states, focus = listOf("-느라고"))
+        assertEquals(listOf("A/V-는데", "A/V-(으)ㄹ 텐데"), previous.practiced)
+        assertEquals(listOf("V-자마자", "N(이)라도"), previous.pending)
+    }
+
+    @Test
+    fun theLimitKeepsWhatWasPracticedBeforeWhatWasNot() {
+        val all = LessonContext.Studied(practiced = listOf("a", "b", "c"), pending = listOf("d", "e"))
+        assertEquals(LessonContext.Studied(listOf("a", "b", "c"), listOf("d")), all.first(4))
+        assertEquals(LessonContext.Studied(listOf("a", "b"), emptyList()), all.first(2))
+        assertEquals(all, all.first(30))
     }
 }

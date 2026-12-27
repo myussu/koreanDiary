@@ -660,7 +660,7 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
             val replaceReview = st.replaceReview
             val prompt = when (stage) {
                 WorkbookStage.HINTS -> {
-                    val previous = c.study.previousGrammar(settings.grammarLevelList, requestedFocus, System.currentTimeMillis())
+                    val previous = c.study.previousGrammar(settings.grammarLevelList, requestedFocus).first(LessonContext.MAX_PREVIOUS)
                     Prompts.workbookHints(settings.level, settings.standardLevel, requestedFocus, previous, pageCount = pageCount)
                 }
                 WorkbookStage.REVIEW -> {
@@ -796,7 +796,8 @@ class WorkbookViewModel(private val c: AppContainer, private val sessionId: Long
         val prompt = if (summary) {
             Prompts.workbookChatSummary(settings.level, settings.standardLevel, focus)
         } else {
-            val previous = c.study.previousGrammar(settings.grammarLevelList, focus, System.currentTimeMillis())
+            // Todas: en el chat no gastan de tu clave, y con 30 la IA creía que no habías estudiado más.
+            val previous = c.study.previousGrammar(settings.grammarLevelList, focus)
             Prompts.workbookChatStart(settings.level, settings.standardLevel, focus, previous)
         }
         updateSession { it.copy(awaitingPaste = WorkbookStage.CHAT.name, focus = focus) } ?: return null

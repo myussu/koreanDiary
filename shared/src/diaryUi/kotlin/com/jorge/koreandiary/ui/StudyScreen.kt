@@ -135,6 +135,7 @@ fun StudyScreen(
     onImport: () -> Unit,
     onSettings: () -> Unit = {},
     onQuickReview: () -> Unit = {},
+    onAddSentences: () -> Unit = {},
     initialTab: StudyTab = StudyTab.SUMMARY,
 ) {
     val words by container.study.words.collectAsStateWithLifecycle(emptyList())
@@ -523,16 +524,18 @@ fun StudyScreen(
         AlertDialog(
             onDismissRequest = { showAddChooser = false },
             title = { Text("¿Qué quieres agregar?") },
-            text = { Text("Puedes agregar una palabra (con ayuda del diccionario) o un punto de gramática directo a tu lista.") },
-            confirmButton = {
-                AppButton(onClick = { showAddChooser = false; creatingWord = true }) { Text("Palabra") }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AppOutlinedButton(onClick = { showAddChooser = false; creatingGrammar = true }) { Text("Gramática") }
-                    AppTextButton(onClick = { showAddChooser = false }) { Text("Cancelar") }
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Una palabra o una gramática van a tu lista. Una oración va a Anki: escríbela o sácala de una foto o de un audio.")
+                    AppButton(onClick = { showAddChooser = false; creatingWord = true }, modifier = Modifier.fillMaxWidth()) { Text("Palabra") }
+                    AppOutlinedButton(onClick = { showAddChooser = false; creatingGrammar = true }, modifier = Modifier.fillMaxWidth()) { Text("Gramática") }
+                    AppOutlinedButton(
+                        onClick = { showAddChooser = false; onAddSentences() },
+                        modifier = Modifier.fillMaxWidth().testTag("estudio_agregar_oracion"),
+                    ) { Text("Oración para Anki") }
                 }
             },
+            confirmButton = { AppTextButton(onClick = { showAddChooser = false }) { Text("Cancelar") } },
         )
     }
 
@@ -1357,6 +1360,11 @@ private fun ItemExplanationBox(
     var explanation by remember(label, isGrammar) { mutableStateOf<ItemExplanation?>(null) }
     var loading by remember(label, isGrammar) { mutableStateOf(false) }
     var note by remember(label, isGrammar) { mutableStateOf<String?>(null) }
+    val searches by container.grammarSearch.all.collectAsStateWithLifecycle()
+    val search = if (isGrammar) searches[label.trim()] else null
+    LaunchedEffect(search?.explanation) {
+        if (search?.explanation != null && expanded) explanation = container.knownExplanation(label, isGrammar, meaning)
+    }
 
     fun loadLocal() {
         loading = true
@@ -1415,10 +1423,16 @@ private fun ItemExplanationBox(
             Text("Buscando…", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         }
         explanation?.let { e -> ExplanationBody(e, voice = voice) }
-        note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.secondary) }
+        (search?.step ?: search?.note ?: note)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.secondary) }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (!loading && (container.needsAi(explanation) || canAskAi(explanation))) {
-                AppOutlinedButton(onClick = ::askAi) { Text("Explicar con IA") }
+            if (!loading && search?.step == null) {
+                // Con páginas que la explican, lo que dice la IA se puede comprobar (D-35).
+                if (isGrammar && (explanation?.ai ?: explanation)?.sources.isNullOrEmpty()) {
+                    AppOutlinedButton(onClick = { container.grammarSearch.start(label) }) { Text("Buscar con IA") }
+                }
+                if (container.needsAi(explanation) || canAskAi(explanation)) {
+                    AppOutlinedButton(onClick = ::askAi) { Text("Explicar con IA") }
+                }
             }
             AppTextButton(onClick = { expanded = false }) { Text("Ocultar") }
         }

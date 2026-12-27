@@ -2,6 +2,7 @@ package com.jorge.koreandiary.desktop
 
 import com.jorge.koreandiary.anki.AnkiBatchOutcome
 import com.jorge.koreandiary.anki.AnkiStage
+import com.jorge.koreandiary.anki.CardAudio
 import com.jorge.koreandiary.anki.MaruCards
 import com.jorge.koreandiary.anki.SentenceCard
 import com.jorge.koreandiary.anki.WordCard
@@ -47,6 +48,9 @@ class AnkiBatchTest {
     private val decks = CopyOnWriteArrayList(listOf("Coreano", "Coreano::4A::Words", "Coreano::4A::Sentences", EVITA, "Juegos", "Juegos::Otro", "Otro"))
     private val asked = CopyOnWriteArrayList<String>()
     private val queries = CopyOnWriteArrayList<String>()
+    /** Lo que guardó Anki: el nombre de cada sonido y los campos de cada nota. */
+    private val media = CopyOnWriteArrayList<String>()
+    private val added = CopyOnWriteArrayList<JSONObject>()
     /** Lo que Anki contesta a una acción en vez de hacerla. */
     private val refuses = HashMap<String, String>()
     private var delayMs = 0L
@@ -100,9 +104,10 @@ class AnkiBatchTest {
                     val n = notes[id - 1000]
                     JSONObject().put("noteId", id).put("modelName", n.model).put("fields", JSONObject().put(n.field, JSONObject().put("value", n.word).put("order", 0)))
                 })
-                "storeMediaFile" -> params.getString("filename")
+                "storeMediaFile" -> params.getString("filename").also { media += it }
                 "addNote" -> params.getJSONObject("note").let { n ->
                     val fields = n.getJSONObject("fields")
+                    added += fields
                     notes += Note(fields.optString("Word").ifEmpty { fields.optString("Sentence") }, n.getString("deckName"), interval = 0, field = if (fields.has("Word")) "Word" else "Sentence")
                     1L
                 }
@@ -246,6 +251,35 @@ class AnkiBatchTest {
         assertEquals(listOf("약속", "바람").map { WorkbookCards.key(WordCard(it)) }.toSet(), sent.keys)
         assertEquals(listOf("약속", "바람"), notes.map { it.word })
         assertEquals(setOf("약속", "바람"), bridge.status.value!!.cards.keys)
+    }
+
+    /** D-35: la que lleva el audio del libro sube ese trozo y no se graba; la otra va con la voz de Gemini. */
+    @Test
+    fun laOracionConElAudioDelLibroNoSeGraba() = runBlocking {
+        val recorded = CopyOnWriteArrayList<String>()
+        val one = ByteArray(28_800) { i -> if (i % 2 == 0) 0 else 40 }
+        val audio = DesktopAnkiAudio(
+            cacheDir = dir,
+            settings = { AppSettings(fixedAi = false, voiceName = "Kore") },
+            geminiKey = { "clave" },
+            allowFixedResponses = false,
+            synthesizeGemini = { texts, _, _, _ ->
+                recorded += texts
+                PcmAudio(texts.map { one + ByteArray(96_000) }.reduce(ByteArray::plus), rate = 24000)
+            },
+            isWindows = false,
+        )
+        val book = PcmAudio(one, rate = 24000)
+        val clip = File(dir, CardAudio.clipName(book)).apply { writeBytes(CardAudio.wav(book)) }
+        val sent = bridge(audio = audio).sendBatch(
+            emptyList(), listOf(SentenceCard("비가 와요.", clip = clip), SentenceCard("눈이 와요.")), "Coreano::4A::Words", "Coreano::4A::Sentences",
+        ) as AnkiBatchOutcome.Sent
+        assertEquals("Listo: 2 oraciones en Anki.", sent.message)
+        assertEquals(listOf("눈이 와요."), recorded.toList())
+        assertEquals(2, media.size)
+        val sounds = added.associate { it.getString("Sentence") to it.getString("SentenceAudio") }
+        assertEquals("[sound:${clip.name}]", sounds["비가 와요."])
+        assertTrue(sounds["눈이 와요."], sounds["눈이 와요."]!!.startsWith("[sound:") && clip.name !in sounds["눈이 와요."]!!)
     }
 
     @Test

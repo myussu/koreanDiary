@@ -11,6 +11,7 @@ import com.jorge.koreandiary.ai.ProviderException
 import com.jorge.koreandiary.ai.WorkbookExercise
 import com.jorge.koreandiary.ai.WorkbookParser
 import kotlinx.coroutines.runBlocking
+import com.jorge.koreandiary.workbook.LessonContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -71,7 +72,7 @@ class ProvidersHardeningTest {
 
     @Test
     fun multiPageWorkbookPromptsWorkWithFixedResponsesAndParsers() {
-        val hintsPrompt = Prompts.workbookHints("3A", 3, listOf("-느라고"), emptyList(), pageCount = 2)
+        val hintsPrompt = Prompts.workbookHints("3A", 3, listOf("-느라고"), LessonContext.Studied(), pageCount = 2)
         assertTrue(hintsPrompt.contains("2 imágenes"))
         assertTrue(hintsPrompt.contains("páginas consecutivas"))
         val hints = WorkbookParser.parseHints(FixedResponses.answer(hintsPrompt))

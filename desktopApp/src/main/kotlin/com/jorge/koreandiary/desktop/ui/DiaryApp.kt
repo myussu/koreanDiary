@@ -16,6 +16,7 @@ import com.jorge.koreandiary.ui.LocalPaperStyle
 import com.jorge.koreandiary.ui.paperFor
 import com.jorge.koreandiary.ui.ScenesScreen
 import com.jorge.koreandiary.ui.SceneDrawingsScreen
+import com.jorge.koreandiary.ui.AddSentencesScreen
 import com.jorge.koreandiary.ui.ExternalChatScreen
 import com.jorge.koreandiary.ui.ImportScreen
 import com.jorge.koreandiary.ui.QuickReviewScreen
@@ -94,7 +95,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private enum class Screen { HOME, SCENES, DRAWINGS, SETTINGS, PAGE, STUDY, QUICK_REVIEW, IMPORT, EXTERNAL_CHAT }
+private enum class Screen { HOME, SCENES, DRAWINGS, SETTINGS, PAGE, STUDY, QUICK_REVIEW, IMPORT, EXTERNAL_CHAT, SENTENCES }
 
 @Composable
 fun DiaryApp(
@@ -255,6 +256,7 @@ fun DiaryApp(
                         onImport = { screen = Screen.IMPORT },
                         onSettings = { settingsBack = Screen.STUDY; screen = Screen.SETTINGS },
                         onQuickReview = { screen = Screen.QUICK_REVIEW },
+                        onAddSentences = { screen = Screen.SENTENCES },
                     )
                     // Un ViewModel por vez que se abre: cada repaso arma su propia sesión.
                     Screen.QUICK_REVIEW -> key(c) {
@@ -272,6 +274,7 @@ fun DiaryApp(
                         }
                     }
                     Screen.EXTERNAL_CHAT -> ExternalChatScreen(c) { screen = Screen.HOME }
+                    Screen.SENTENCES -> AddSentencesScreen(c, "") { screen = Screen.STUDY }
                     Screen.PAGE -> key(c, pageId) {
                         val owner = remember { object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() } }
                         DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }

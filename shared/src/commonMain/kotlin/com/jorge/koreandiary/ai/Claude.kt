@@ -93,8 +93,10 @@ class ClaudeClient(private val apiKey: String, private val model: String) {
 class ClaudeProvider(private val apiKey: String, private val model: String, private val effort: String?) : CorrectionProvider {
     override val id = "claude"
 
-    override suspend fun complete(request: CorrectionRequest): String =
-        ClaudeClient(apiKey, model).text(buildContent(request), effort = effort)
+    override suspend fun complete(request: CorrectionRequest): String {
+        request.refuseAudio("Claude")
+        return ClaudeClient(apiKey, model).text(buildContent(request), effort = effort)
+    }
 
     companion object {
         internal fun buildContent(request: CorrectionRequest): JSONArray {

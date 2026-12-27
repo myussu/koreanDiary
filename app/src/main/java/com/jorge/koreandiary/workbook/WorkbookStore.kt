@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
 import com.jorge.koreandiary.ai.ReviewStatus
 import com.jorge.koreandiary.ai.WorkbookHints
@@ -229,46 +228,15 @@ class WorkbookStore(private val context: Context) {
      * como máximo y la guarda en JPEG. Una foto más chica gasta menos tokens y la IA la lee igual.
      */
     suspend fun importPhoto(id: Long, source: Uri, name: String): File = withContext(Dispatchers.IO) {
-        val resolver = context.contentResolver
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(source)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        if (bounds.outWidth <= 0) throw IOException("No se pudo leer la imagen.")
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
-        val decoded = resolver.openInputStream(source)?.use {
-            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-        } ?: throw IOException("No se pudo leer la imagen.")
-        // Capturas PNG/WebP/HEIC sin cabecera EXIF válida no deben romper la importación: rotación 0°.
-        val rotation = runCatching {
-            resolver.openInputStream(source)?.use { stream ->
-                when (ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
-                }
-            }
-        }.getOrNull() ?: 0f
-        val k = minOf(1f, MAX_SIDE.toFloat() / maxOf(decoded.width, decoded.height))
-        val targetW = (decoded.width * k).toInt().coerceAtLeast(1)
-        val targetH = (decoded.height * k).toInt().coerceAtLeast(1)
-        val scaled = if (targetW != decoded.width || targetH != decoded.height) {
-            Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
-        } else decoded
-        val finalBitmap = if (rotation != 0f) {
-            val matrix = Matrix().apply { postRotate(rotation) }
-            Bitmap.createBitmap(scaled, 0, 0, scaled.width, scaled.height, matrix, true)
-        } else scaled
+        val bitmap = PhotoReader.read(context.contentResolver, source)
         val out = File(photoDir(id).apply { mkdirs() }, name)
         val tmp = File(out.parentFile, "$name.tmp")
         try {
-            tmp.outputStream().use { finalBitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+            tmp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
             atomicMove(tmp, out)
         } finally {
             tmp.delete()
-            if (finalBitmap !== scaled) finalBitmap.recycle()
-            if (scaled !== decoded) scaled.recycle()
-            decoded.recycle()
+            bitmap.recycle()
         }
         // Una foto con ese nombre de antes de separar las carpetas ya no hace falta.
         File(dir(id), name).delete()
@@ -435,7 +403,6 @@ class WorkbookStore(private val context: Context) {
     }
 
     companion object {
-        private const val MAX_SIDE = 1600
         /** Hasta 4 páginas consecutivas por paso (p. ej. indicación + ejercicios en la página siguiente). */
         const val MAX_PHOTOS_PER_STAGE = 4
 

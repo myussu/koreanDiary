@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jorge.koreandiary.settings.ThemeMode
+import com.jorge.koreandiary.ui.AddSentencesScreen
 import com.jorge.koreandiary.ui.FeaturesScreen
 import com.jorge.koreandiary.ui.HomeScreen
 import com.jorge.koreandiary.ink.HandwritingRecognizer
@@ -172,6 +173,7 @@ private fun AppNavigation(container: AppContainer) {
                     onImport = { push("import") },
                     onSettings = { push("settings:${SettingsGroup.GENERAL.name}") },
                     onQuickReview = { push("repaso") },
+                    onAddSentences = { push("sentences:") },
                     initialTab = StudyTab.entries.firstOrNull { it.name == route.substringAfter(':', "") } ?: StudyTab.SUMMARY,
                 )
                 // Un ViewModel por vez que se abre: cada repaso arma su propia sesión.
@@ -205,16 +207,18 @@ private fun AppNavigation(container: AppContainer) {
                         else push("settings:${SettingsGroup.SCENES.name}")
                     },
                 )
+                // «sentences:<fuente>»: de dónde salen (la página del workbook), o vacío desde Estudio.
+                route.startsWith("sentences:") -> AddSentencesScreen(container, route.removePrefix("sentences:"), onBack = ::pop)
                 route == "features" -> FeaturesScreen(onBack = ::pop)
                 route == "conversation" -> ConversationScreen(container, onBack = ::pop)
                 route == "scenes" -> ScenesScreen(container, onBack = ::pop, onOpenPage = { push("page:$it") }, onDrawings = { push("drawings") })
-                route == "workbook" -> WorkbookListScreen(container, onBack = ::pop, onOpen = { push("workbook:$it") })
+                route == "workbook" -> WorkbookListScreen(container, onBack = ::pop, onOpen = { push("workbook:$it") }, onAddSentences = { push("sentences:$it") })
                 // Un ViewModelStore por ruta de workbook para liberar el ViewModel y su TTS al cerrar o borrar la sesión.
                 route.startsWith("workbook:") -> {
                     val store = routeStores.storeFor(keys.last())
                     val owner = remember(store) { object : ViewModelStoreOwner { override val viewModelStore = store } }
                     CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
-                        WorkbookSessionScreen(container, route.removePrefix("workbook:").toLong(), onBack = ::pop)
+                        WorkbookSessionScreen(container, route.removePrefix("workbook:").toLong(), onBack = ::pop, onAddSentences = { push("sentences:$it") })
                     }
                 }
                 else -> HomeScreen(

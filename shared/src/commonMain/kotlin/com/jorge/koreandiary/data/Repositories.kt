@@ -1759,14 +1759,14 @@ class StudyRepository(
     suspend fun allGrammarPoints(): List<GrammarPoint> = study.allGrammar()
 
     /**
-     * Gramáticas que ya estudiaste (las de tus niveles, las detectadas y las que practicaste),
-     * para que la IA proponga combinaciones con ellas. Ver [LessonContext.previousGrammar].
+     * Tu gramática (la de tus niveles, la detectada y la que practicaste), para que la IA proponga combinaciones
+     * con ella: aparte, la que ya practicaste y la que no. Ver [LessonContext.previousGrammar].
      */
-    suspend fun previousGrammar(levels: List<String>, focus: List<String>, now: Long): List<String> {
+    suspend fun previousGrammar(levels: List<String>, focus: List<String>): LessonContext.Studied {
         val poolIds = study.grammarIdsForLevels(levels).toSet()
         val states = memory.allOfType(ItemType.GRAMMAR).associateBy { it.itemId }
         val pool = study.allGrammar().filter { it.id in poolIds || it.id in states }
-        return withContext(Dispatchers.Default) { LessonContext.previousGrammar(pool, states, focus, now) }
+        return withContext(Dispatchers.Default) { LessonContext.previousGrammar(pool, states, focus) }
     }
 
     private data class Resolved(

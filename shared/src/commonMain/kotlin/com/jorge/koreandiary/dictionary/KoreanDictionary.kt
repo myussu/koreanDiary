@@ -121,6 +121,9 @@ class KoreanDictionary(private val open: (String) -> List<String>) {
     /** Para comprobar por piezas las gramáticas que no trae enteras. */
     internal val grammarPieces: GrammarPieces by lazy { GrammarPieces(this) }
 
+    /** Para llegar de «-다 보면» a -다가 보다. */
+    internal val grammarVariations: GrammarVariations by lazy { GrammarVariations(this) }
+
     /** Glosas cortas en inglés para verbos/adjetivos base (`verb_en.tsv`, opcional: `forma\thomónimo\tinglés`). */
     private val verbEnglish: Map<Pair<String, Int>, String> by lazy { loadVerbEnglish() }
     /** Por el id de la entrada, el inglés de cada uno de sus significados (`senses_en.tsv`, opcional: `id\tinglés|inglés…`). */

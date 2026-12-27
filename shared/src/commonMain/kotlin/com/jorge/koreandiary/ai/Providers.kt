@@ -13,6 +13,9 @@ import java.net.URL
 /** Una imagen adjunta a un pedido (PNG o JPEG). */
 data class ImageAttachment(val bytes: ByteArray, val mime: String = "image/png")
 
+/** Un trozo de audio adjunto (WAV) y el texto que va justo antes, para que la IA sepa cuál es: «[3]». */
+class AudioAttachment(val label: String, val wav: ByteArray)
+
 /**
  * [image]: PNG o JPEG; [imageMime] dice cuál.
  * [extraImages]: páginas adicionales en orden (p. ej. un ejercicio del workbook que sigue en la otra página).
@@ -24,6 +27,8 @@ data class CorrectionRequest(
     val imageMime: String = "image/png",
     val extraImages: List<ImageAttachment> = emptyList(),
     val task: AiTask = AiTask.REVIEW,
+    /** Solo lo oye Gemini; los demás avisan ([refuseAudio]). */
+    val audio: List<AudioAttachment> = emptyList(),
 ) {
     /**
      * Cuánto se espera la respuesta. Una revisión pensada a fondo tardó hasta un minuto con una página corta: con dos fotos
@@ -49,6 +54,11 @@ interface CorrectionProvider {
 }
 
 open class ProviderException(message: String, val offline: Boolean = false) : Exception(message)
+
+/** Para la IA que no oye audio: mejor avisar que contestar sin haberlo oído. */
+internal fun CorrectionRequest.refuseAudio(provider: String) {
+    if (audio.isNotEmpty()) throw ProviderException("$provider no puede oír audios: para eso hace falta Gemini (Ajustes › IA).")
+}
 
 private const val MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024
 private const val MAX_ERROR_RESPONSE_BYTES = 256 * 1024
@@ -238,6 +248,13 @@ class GeminiProvider(
                         .put("data", java.util.Base64.getEncoder().encodeToString(img.bytes))
                 )
             }
+            for (a in request.audio) {
+                input.put(JSONObject().put("type", "text").put("text", a.label))
+                input.put(
+                    JSONObject().put("type", "audio").put("mime_type", "audio/wav")
+                        .put("data", java.util.Base64.getEncoder().encodeToString(a.wav))
+                )
+            }
             return input
         }
 
@@ -283,6 +300,7 @@ class AzureOpenAIProvider(
     override val id = "azure"
 
     override suspend fun complete(request: CorrectionRequest): String = withContext(Dispatchers.IO) {
+        request.refuseAudio("Azure")
         // Se arma aquí y no al crear el proveedor: un endpoint mal escrito (un espacio, un guion bajo)
         // cerraba la app al pulsar «Probar conexión» o «Revisar»; ahora sale como un error más.
         val url = try {

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -27,11 +28,15 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jorge.koreandiary.ai.FixedProvider
+import com.jorge.koreandiary.anki.SentenceCard
 import com.jorge.koreandiary.data.db.EventKind
 import com.jorge.koreandiary.data.db.ItemType
 import com.jorge.koreandiary.data.db.PageStatus
 import com.jorge.koreandiary.data.db.ReviewEvent
 import com.jorge.koreandiary.data.db.Word
+import com.jorge.koreandiary.dictionary.GrammarWeb
+import com.jorge.koreandiary.listen.AudioDecoder
+import com.jorge.koreandiary.listen.WavFile
 import com.jorge.koreandiary.settings.ProviderId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
@@ -39,6 +44,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -327,6 +333,88 @@ class EmulatorFlowsTest {
         compose.onNodeWithTag("editor_palabra_guardar").performClick()
         waitUntil("la palabra guardada") { runBlocking { c.database.studyDao().findWord("먹다") } != null }
         assertEquals("verbo", runBlocking { c.database.studyDao().findWord("먹다") }?.type)
+    }
+
+    // ---------- Agregar oraciones (D-35) ----------
+
+    /** Del workbook al audio del libro: Android lo convierte, se parte por las pausas y girar no pierde nada. */
+    @Test
+    fun deUnAudioSalenLasOracionesYGirarNoLasPierde() {
+        c.miner.state.value.items.forEach { c.miner.remove(it.id) }
+        compose.onNodeWithTag("inicio_workbook").performClick()
+        waitForTag("workbook_agregar_oracion")
+        compose.onNodeWithTag("workbook_agregar_oracion").performClick()
+        waitForText("Agregar oraciones")
+        assertTrue(c.miner.state.value.source, c.miner.state.value.source.startsWith("Workbook "))
+        compose.onNodeWithTag("oraciones_modo_AUDIO").performClick()
+        // El selector de archivos es de Android: aquí entra directo lo que él entregaría. El mismo diálogo en tres formatos.
+        for (name in listOf("dialogo.ogg", "dialogo.m4a", "dialogo.mp3")) {
+            val file = File(c.app.cacheDir, name)
+            instrumentation.context.assets.open("audio/$name").use { from -> file.outputStream().use { from.copyTo(it) } }
+            c.miner.loadRecording(AudioSource(name) { AudioDecoder.toWav(c.app, Uri.fromFile(file), it) })
+            waitForText(name, substring = true)
+            val recording = checkNotNull(c.miner.state.value.recording)
+            assertTrue("$name dura ${recording.wav.durationMs} ms", recording.wav.durationMs in 16_800..17_800)
+            assertEquals(name, 6, recording.parts.size)
+        }
+        compose.onNodeWithTag("oraciones_leer").performScrollTo().performClick()
+        waitForText("Oraciones (6)")
+        screenshot("oraciones-audio")
+        turned { waitForText("Oraciones (6)") }
+        waitForText("Oraciones (6)")
+        compose.onAllNodesWithText("▶ Oír", substring = true)[0].performScrollTo().performClick()
+        waitForText("■ Parar")
+        waitGone("■ Parar")
+        assertNull(c.miner.state.value.error)
+
+        val item = c.miner.state.value.items[1]
+        val clip = runBlocking { c.miner.withClip(item, SentenceCard(item.sentence)) }.clip
+        assertEquals(checkNotNull(item.clip).range.lengthMs.toDouble(), WavFile(checkNotNull(clip)).durationMs.toDouble(), 50.0)
+
+        c.miner.loadRecording(AudioSource("falso.mp3") { out -> AudioDecoder.toWav(c.app, Uri.fromFile(File(c.app.cacheDir, "falso.mp3").apply { writeText("no es audio") }), out) })
+        waitForTag("oraciones_error")
+        assertEquals("Sigue con el anterior", "dialogo.mp3", c.miner.state.value.recording?.name)
+        c.miner.state.value.items.forEach { c.miner.remove(it.id) }
+    }
+
+    /** «Buscar con IA» sigue aunque gires, y llena solo lo que estaba vacío. */
+    @Test
+    fun buscarConIaRellenaLaGramatica() {
+        runBlocking { c.database.studyDao().allGrammar().filter { it.pattern == "V-기는 하지만" }.forEach { c.study.removeGrammar(it.id) } }
+        compose.onNodeWithTag("inicio_estudio").performClick()
+        waitForText("Gramática (", substring = true)
+        compose.onNodeWithText("Gramática (", substring = true).performClick()
+        compose.onNodeWithTag("estudio_agregar").performClick()
+        waitForTag("editor_gramatica_patron")
+        compose.onNodeWithTag("editor_gramatica_patron").performTextInput("V-기는 하지만")
+        waitForTag("editor_gramatica_buscar")
+        compose.onNodeWithTag("editor_gramatica_buscar").performScrollTo().performClick()
+        waitForTag("explicacion_fuentes")
+        screenshot("gramatica-buscar-con-ia")
+        turned { waitForTag("explicacion_fuentes") }
+        compose.onNodeWithTag("editor_gramatica_guardar").performClick()
+        waitUntil("la gramática guardada") { runBlocking { c.database.studyDao().allGrammar() }.any { it.pattern == "V-기는 하지만" } }
+        assertEquals("significado de prueba", runBlocking { c.database.studyDao().allGrammar() }.first { it.pattern == "V-기는 하지만" }.meaning)
+    }
+
+    /**
+     * Las webs de verdad, leídas desde Android (sus expresiones regulares no son las de la PC). Si falla con internet, una de esas
+     * webs cambió: ver `GrammarWeb`.
+     */
+    @Test
+    fun lasPaginasDeGramaticaSeLeenDeVerdad() {
+        // Una página pesada, con un script de 1 MB antes del texto.
+        val url = "https://www.howtostudykorean.com/unit-5/lesson-121/"
+        val heavy = "<script>" + "x<y;".repeat(250_000) + "</script><p>~다 보면 is used when one keeps doing something</p>"
+        val fixed = runBlocking {
+            GrammarWeb { if ("howtostudykorean.com/?s=" in it) "<h2><a href=\"$url\">Lesson 121: ~다 보면</a></h2>" else heavy.takeIf { _ -> it == url } }.find("V-다 보면")
+        }
+        assertEquals(listOf("~다 보면 is used when one keeps doing something"), fixed.pages.map { it.text })
+
+        val found = runBlocking { GrammarWeb().find("V-느라고") }
+        assumeTrue("Sin internet", !found.offline)
+        println("GrammarWeb: " + found.pages.joinToString { "${it.site} · ${it.title} · ${it.text.length}" })
+        assertTrue("${found.pages.map { it.url }}", found.pages.size >= 2 && found.pages.all { "느라고" in it.text })
     }
 
     // ---------- Ayudas ----------

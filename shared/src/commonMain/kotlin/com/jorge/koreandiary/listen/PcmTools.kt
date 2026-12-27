@@ -45,6 +45,25 @@ object Wav {
         throw IllegalArgumentException("WAV sin datos de audio.")
     }
 
+    /** Los 44 bytes que van antes de [size] bytes de PCM de 16 bits mono. */
+    fun header(rate: Int, size: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream(44)
+        fun text(s: String) = out.write(s.toByteArray(Charsets.US_ASCII))
+        fun int32(v: Int) = out.write(byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte()))
+        fun int16(v: Int) = out.write(byteArrayOf(v.toByte(), (v shr 8).toByte()))
+        text("RIFF"); int32(36 + size)
+        text("WAVE")
+        text("fmt "); int32(16)
+        int16(1) // PCM
+        int16(1) // mono
+        int32(rate)
+        int32(rate * 2)
+        int16(2)
+        int16(16)
+        text("data"); int32(size)
+        return out.toByteArray()
+    }
+
     private fun ascii(b: ByteArray, at: Int) = if (at + 4 <= b.size) String(b, at, 4, Charsets.US_ASCII) else ""
     private fun int16(b: ByteArray, at: Int) = (b[at].toInt() and 0xFF) or ((b[at + 1].toInt() and 0xFF) shl 8)
     private fun int32(b: ByteArray, at: Int) =
@@ -297,6 +316,23 @@ object NarrationAudio {
             val v = Math.round(a + (b - a) * f).toInt().coerceIn(-32768, 32767)
             out[2 * i] = (v and 0xFF).toByte()
             out[2 * i + 1] = ((v shr 8) and 0xFF).toByte()
+        }
+        return PcmAudio(out, to)
+    }
+
+    /** Baja la frecuencia promediando, para que lo agudo no ensucie la voz. Si ya es menor o igual, queda igual. */
+    fun downsample(pcm: PcmAudio, to: Int): PcmAudio {
+        if (to <= 0 || pcm.rate <= to) return pcm
+        val samples = pcm.data.size / 2
+        val out = ByteArray((samples.toLong() * to / pcm.rate).toInt() * 2)
+        for (i in 0 until out.size / 2) {
+            val from = (i.toLong() * pcm.rate / to).toInt()
+            val end = ((i + 1L) * pcm.rate / to).toInt().coerceIn(from + 1, samples)
+            var sum = 0
+            for (k in from until end) sum += sample(pcm.data, 2 * k)
+            val v = sum / (end - from)
+            out[2 * i] = v.toByte()
+            out[2 * i + 1] = (v shr 8).toByte()
         }
         return PcmAudio(out, to)
     }

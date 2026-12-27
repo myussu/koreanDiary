@@ -129,10 +129,10 @@ object Features {
             "Workbook",
             listOf(
                 phone("Foto de una página del libro: eliges una o varias gramáticas que practicas (las formas de la misma lección, como -다는 것이다 y -다는 점이다) o dejas que la IA la detecte."),
-                phone("Pistas para combinar esa gramática con otras, con una respuesta modelo escondida."),
+                phone("Pistas para combinar esa gramática con otras, con una respuesta modelo escondida. En un ejercicio combinado o de repaso, te dice qué gramáticas encajan y el matiz de cada una, sin decirte cuál va."),
                 phone("Eliges qué gramáticas impresas entran a tu lista (★ es la de la lección). «No en dicc.» marca una que quizá se leyó mal: mírala en el libro antes de agregarla."),
                 phone("Foto de tus respuestas: bien, corregir o correcto pero más natural."),
-                phone("«O hazla en un chat»: haces la página conversando con Gemini, ChatGPT o Claude, con tu suscripción y sin foto en la app. «Copiar prompt para empezar» hace que te guíe ejercicio por ejercicio, con pistas y sin darte la respuesta. Al terminar, o si ya la hiciste por tu cuenta, «Copiar prompt de resumen» trae tus respuestas con las correcciones que ya te dio: quedan en la página, cuentan para tu repaso (con ayuda = difícil) y eliges las tarjetas para Anki."),
+                phone("«O hazla en un chat»: haces la página conversando con Gemini, ChatGPT o Claude, con tu suscripción y sin foto en la app. «Copiar prompt para empezar» hace que te guíe ejercicio por ejercicio, con pistas y sin darte la respuesta; lleva toda tu gramática, lo último que practicaste primero. Al terminar, o si ya la hiciste por tu cuenta, «Copiar prompt de resumen» trae tus respuestas con las correcciones que ya te dio: quedan en la página, cuentan para tu repaso (con ayuda = difícil) y eliges las tarjetas para Anki."),
                 phone("Lee la foto con el modelo más fuerte (en Gemini, el de las explicaciones). Si falla, «Reintentar» o «Probar con …» otro modelo."),
                 phone("Toca una palabra coreana de un ejemplo, de la respuesta modelo o de la revisión para ver el diccionario, con «Desglosar la oración». Si el diccionario no la tiene, la explica la IA y lo marca. Las respuestas modelo y las correcciones también avisan si contienen palabras ausentes del diccionario."),
                 phone("«Ver» en una gramática de la página, o tocar una pista o una palabra del «Vocabulario de la página»: cómo se usa, primero del diccionario (con ejemplos y «Escuchar»). El significado de las palabras impresas también sale del diccionario."),
@@ -142,6 +142,7 @@ object Features {
                 phone("Si Anki ya tiene la palabra con otro significado (지키다 «respetar», y en la página «proteger»), «Agregar a mi tarjeta» lo suma detrás, con su oración y su audio, sin tocar tus repasos. «Hacer otra tarjeta» es para dos palabras que solo se escriben igual (배 «barriga» y «barco»): las dos muestran su oración por delante."),
                 phone("En «Tarjetas para Anki», «Agregar» una palabra que la página no trajo (como 강하다): sale del diccionario, con la oración de la página que la usa y lo que significa ahí; si no aparece en el diccionario, frena antes de llamar a la IA y sugiere correcciones («Usar «…»» o «Agregar igual»). Una respuesta con varias partes (① … ④) sale como una tarjeta por oración."),
                 phone("«Cambiar» los mazos (de entrada, Coreano::<tu nivel>::Words y ::Sentences) y «Sincronizar AnkiDroid» para verlas en la PC. En una página leída antes de las tarjetas, «Pedir pistas otra vez» y «Revisar otra vez» traen el inglés que falta."),
+                phone("«+ Agregar oración a Anki», en la lista del workbook y al final de cada página: para una oración que la página no trajo, como la del audio de un ejercicio. Es la misma pantalla «Agregar oraciones» de Estudio, con tu workbook y su unidad ya puestos."),
             ),
         ),
         FeatureGroup(
@@ -200,7 +201,9 @@ object Features {
                 both("«Prueba de vocabulario»: unas 15 palabras al azar por nivel, tocas las que conoces; suma su resultado a «Tu nivel». «Repetir la prueba» cuando quieras."),
                 both("«Para agregar»: la gramática del estándar que te falta hasta tu nivel y uno más, y las palabras que no conociste en la prueba, de lo más básico arriba. «Agregar» la suma como nueva (te la va a sugerir); «Ya lo sé», como conocida (vuelve mucho después)."),
                 both("En «Vocabulario» y «Gramática», buscador, filtros (estado en Anki, Diario, tipo, nivel y «Sin diccionario» para auditar tu lista) y orden (incluyendo «Orden: recientes» para ver lo último usado en el diario o escenas); al tocar un ítem ves su memoria, variantes/ejemplo, diccionario o «Explicar con IA», tus oraciones con él y lo que te corrigieron."),
-                both("«+ Agregar» y «Editar» permiten crear, corregir o quitar («Quitar de mi lista») tanto palabras como gramática sin perder el historial. El tipo de una palabra nueva sale del diccionario, salvo que elijas otro. Al escribir una palabra o gramática se valida contra el diccionario y el estándar (sugiriendo la forma base o palabras que suenan parecido) y pide «Guardar de todos modos» si no aparece."),
+                both("«+ Agregar» y «Editar» permiten crear, corregir o quitar («Quitar de mi lista») tanto palabras como gramática sin perder el historial. El tipo de una palabra nueva sale del diccionario, salvo que elijas otro. Al escribir una palabra o gramática se valida contra el diccionario y el estándar (sugiriendo la forma base o palabras que suenan parecido) y pide «Guardar de todos modos» si no aparece. Una gramática como la escribe tu libro (V-다 보면) se guarda tal cual y toma los datos de la expresión del diccionario de la que sale (-다가 보다)."),
+                both("Al agregar una gramática, «Buscar con IA» lee páginas gratis que la explican (How to Study Korean, Tammy Korean y GO! Billy Korean) y te la resume en español, con cuidados, ejemplos y los enlaces de lo que leyó. Llena solo lo que dejaste vacío y tú revisas antes de guardar. También está en su ficha, en «Diccionario / Explicar»."),
+                both("«+ Agregar» › «Oración para Anki» abre «Agregar oraciones»: las escribes, las sacas de una foto o de un audio de tu libro (MP3, M4A, WAV…). La IA las traduce y explica su gramática, y avisa si ve un error; con «Agregar sin IA» y «Editar» lo pones tú. En las de un audio eliges si la tarjeta suena con el «Audio original» o con la «Voz de Gemini», las oyes con «▶ Oír» y ajustas el inicio y el fin. Para oír el audio hace falta Gemini; sin él, «Elegir los trozos yo»."),
                 both("Desde el detalle de una palabra en «Vocabulario», «Mandar a Anki» crea la tarjeta «Maru Korean» con audio (Gemini TTS o voz del sistema) en tu mazo destino, con el significado que guardaste o el del diccionario para su tipo; si la palabra no aparece en el diccionario, avisa antes de mandarla. Los envíos a Anki siguen aunque salgas de la pantalla: al volver ves cómo terminaron."),
                 phone("Si la palabra vino de tu libro, la tarjeta que mandas desde «Vocabulario» lleva la oración de esa página, con su traducción y el inglés."),
                 both("«Importar» tu lista de gramática (TXT: «Elegir archivo TXT» o pegada) o cualquier lista con un chat («Copiar prompt de importación» y pegas su respuesta)."),
@@ -390,7 +393,7 @@ object Features {
                 ),
                 FlowStep(
                     "Pides pistas",
-                    "Para cada ejercicio, pistas para combinar esa gramática con otras y una respuesta modelo escondida. Toca una palabra coreana para ver el diccionario. Si la IA falla, reintentas o pruebas con otro modelo.",
+                    "Para cada ejercicio, pistas para combinar esa gramática con otras (en uno combinado, cuáles encajan) y una respuesta modelo escondida. Toca una palabra coreana para ver el diccionario. Si la IA falla, reintentas o pruebas con otro modelo.",
                     listOf("Pedir pistas", "Ver respuesta", "Reintentar", "Probar con …"),
                     FlowAside("Con un chat", listOf("Pegar respuesta del chat")),
                 ),
@@ -599,6 +602,36 @@ object Features {
                 ),
             ),
             note = "«Vocabulario» y «Gramática» tienen buscador, filtros (incluyendo «Sin diccionario» y estado de Anki) y «+ Agregar» / «Editar» / «Quitar de mi lista». «Repaso rápido» queda discreto al pie de «Resumen». Con Drive conectado (Ajustes → «Conectar con Google»), todo esto y el estado de Anki son los mismos en el celular y en la PC.",
+        ),
+        FeatureFlow(
+            title = "Agregar oraciones",
+            group = "Estudio",
+            where = "Inicio › Estudio › + Agregar › Oración para Anki",
+            platforms = setOf(Platform.PHONE, Platform.DESKTOP),
+            steps = listOf(
+                FlowStep(
+                    "Dices de dónde sale",
+                    "Escribes una o varias oraciones, eliges una foto de la página o un audio de tu libro. En el celular también puedes tomar la foto, y se entra desde Workbook con «+ Agregar oración a Anki».",
+                    listOf("Texto", "Foto", "Audio", "Elegir foto", "Elegir audio"),
+                ),
+                FlowStep(
+                    "La IA las lee",
+                    "Las copia, las traduce y explica su gramática. De un audio, Gemini escribe lo que oye y a cada oración le deja su trozo.",
+                    listOf("Agregar con IA", "Leer oraciones", "Seguir leyendo"),
+                    aside = FlowAside("Sin IA", listOf("Agregar sin IA", "Elegir los trozos yo", "Editar")),
+                ),
+                FlowStep(
+                    "Eliges con qué audio van",
+                    "Con el audio de tu libro o con la voz de Gemini: todas igual o una por una. Oyes cada trozo y mueves su inicio y su fin con − y +.",
+                    listOf("Audio original", "Voz de Gemini", "▶ Oír"),
+                ),
+                FlowStep(
+                    "Revisas y envías",
+                    "Corriges lo que haga falta, dejas marcadas las que quieres y van a tu mazo de oraciones. Las que ya tienes salen como «ya en Anki».",
+                    listOf("Editar", "Cambiar mazo", "Enviar N a Anki"),
+                ),
+            ),
+            note = "Lo preparado sigue ahí si sales de la pantalla, hasta que cierres la app.",
         ),
         FeatureFlow(
             title = "Copia de seguridad",

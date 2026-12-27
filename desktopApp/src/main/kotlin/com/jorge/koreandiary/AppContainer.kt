@@ -75,6 +75,9 @@ class AppContainer(val database: AppDatabase) : DiaryAi {
     )
     val anki: AnkiStudyBridge = desktopAnki
     val ankiSends = AnkiSends(appScope, anki)
+    /** «Buscar con IA» de una gramática y «+ Agregar oración»: siguen aunque salgas de la pantalla (D-20). */
+    val grammarSearch = GrammarSearch(appScope, this)
+    val miner = SentenceMiner(appScope, this, File(DesktopPaths.dataDir, "cache/mining"), File(DesktopPaths.dataDir, DesktopAnkiAudio.CACHE_SUBDIR))
     val driveSync = StudySync(database, File(DesktopPaths.dataDir, "drive-link.json"), "desktop", driveAuth, services,
         { settings.state.value.let { StudyLevels(it.level, it.grammarLevels, it.vocabTest) } },
         { levels -> settings.update { it.copy(level = levels.level, grammarLevels = levels.grammar, vocabTest = levels.vocabTest) } },

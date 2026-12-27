@@ -162,7 +162,9 @@ object DictionaryExplain {
     }
 
     private fun explainGrammar(dictionary: KoreanDictionary, label: String): ItemExplanation? {
-        val entries = grammarFamily(dictionary, label)
+        val own = grammarFamily(dictionary, label)
+        val variation = if (own.isEmpty()) dictionary.grammarVariations.find(label) else null
+        val entries = variation?.entries ?: own
         val main = entries.firstOrNull() ?: return explainParts(dictionary, label)
         val details = entries.mapNotNull { e -> dictionary.detail(e)?.let { e to it } }
         val mainSenses = details.firstOrNull { it.first == main }?.second?.senses.orEmpty().filter { it.definition != null || it.lemma != null }
@@ -180,6 +182,7 @@ object DictionaryExplain {
             d.senses.map { sense ->
                 sense.examples.map { it.trim() }.filter { ex ->
                     when {
+                        variation != null -> usesVariation(ex, variation)
                         !e.grammar -> ex.contains(e.form) // 때문: va suelto, después de un espacio
                         !GrammarMatch.locatable(e.form) -> true
                         else -> GrammarMatch.find(ex, e.form, expression) != null
@@ -196,8 +199,13 @@ object DictionaryExplain {
             examples = examples,
             structure = null,
             fromDictionary = true,
+            variantOf = main.form.takeIf { variation != null },
         )
     }
+
+    /** Solo las oraciones con la forma del libro: en -다 보면 no sirven las de -다 보니, que dicen otra cosa. */
+    private fun usesVariation(sentence: String, variation: GrammarVariations.Variation): Boolean =
+        variation.written.any { w -> runCatching { GrammarMatch.find(sentence, w) != null }.getOrDefault(false) }
 
     /**
      * Las entradas de gramática del diccionario para una notación de la app, la principal primero.
@@ -465,6 +473,9 @@ object DictionaryExplain {
      */
     fun references(dictionary: KoreanDictionary, label: String): String? {
         grammarLine(dictionary, grammarFamily(dictionary, label))?.let { return it }
+        dictionary.grammarVariations.find(label)?.let { v ->
+            grammarLine(dictionary, v.entries)?.let { return "es una forma de $it" }
+        }
         val p = parts(dictionary, label) ?: return null
         val lines = p.words.mapNotNull { wordLine(dictionary, it) } + listOfNotNull(grammarLine(dictionary, p.core)) +
             p.rest.mapNotNull { wordLine(dictionary, it) }

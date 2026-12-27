@@ -13,6 +13,7 @@ import com.jorge.koreandiary.review.Cloze
 import com.jorge.koreandiary.review.ClozeCard
 import com.jorge.koreandiary.review.ClozeKind
 import com.jorge.koreandiary.review.ClozeTarget
+import com.jorge.koreandiary.workbook.LessonContext
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -30,11 +31,11 @@ class SpanishPromptsTest {
         "corrección" to Prompts.correction("", "2급", 2, items, "오늘 친구를 만났어요.", hasImage = false),
         "¿cómo digo?" to Prompts.howToSay("quiero dormir", "2급", 2),
         "explicación" to Prompts.explainItems("", "2급", 2, listOf("꿈꾸다" to false)),
-        "libro: pistas" to Prompts.workbookHints("2급", 2, emptyList(), emptyList()),
-        "libro: pistas (varias páginas)" to Prompts.workbookHints("2급", 2, emptyList(), emptyList(), pageCount = 2),
+        "libro: pistas" to Prompts.workbookHints("2급", 2, emptyList(), LessonContext.Studied()),
+        "libro: pistas (varias páginas)" to Prompts.workbookHints("2급", 2, emptyList(), LessonContext.Studied(), pageCount = 2),
         "libro: revisión" to Prompts.workbookReview("2급", 2, listOf(WorkbookExercise("1", "completa", emptyList(), "..."))),
         "libro: revisión (varias páginas)" to Prompts.workbookReview("2급", 2, listOf(WorkbookExercise("1", "completa", emptyList(), "...")), pageCount = 2),
-        "libro en un chat: empezar" to Prompts.workbookChatStart("2급", 2, emptyList(), emptyList()),
+        "libro en un chat: empezar" to Prompts.workbookChatStart("2급", 2, emptyList(), LessonContext.Studied()),
         "libro en un chat: resumen" to Prompts.workbookChatSummary("2급", 2, emptyList()),
         "importar" to Prompts.importList("꿈꾸다 - soñar"),
         "repaso rápido" to Cloze.prompt("", "2급", 2, listOf(ClozeTarget("w1", "선선하다", ClozeKind.VERB))),

@@ -269,7 +269,7 @@ class DesktopAnkiBridge(
             val sounds = if (audio == null) {
                 UploadedAudio(emptyMap(), null)
             } else {
-                uploadSounds(CardAudio.texts(newWords, newSentences), progress)
+                uploadSounds(CardAudio.texts(newWords, newSentences), progress, newSentences.mapNotNull { it.clip }.distinct())
             }
             audioNote = sounds.note
 
@@ -302,7 +302,7 @@ class DesktopAnkiBridge(
                 leftSentences,
                 text = { it.sentence },
                 prepare = { client.prepareSentences(sentenceDeck) },
-                add = { s, target -> client.addSentence(s, target, sounds.tags[s.sentence.trim()].orEmpty()) },
+                add = { s, target -> client.addSentence(s, target, (s.clip?.let { sounds.clips[it] } ?: sounds.tags[s.sentence.trim()]).orEmpty()) },
                 added = {
                     addedSentences++
                     sentKeys += WorkbookCards.key(it)
@@ -400,27 +400,28 @@ class DesktopAnkiBridge(
         AnkiSendResult(sent = false, message = problem(e, "para cambiar tus tarjetas"))
     }
 
-    private data class UploadedAudio(val tags: Map<String, String>, val note: String?)
+    /** [clips]: los trozos del audio del libro, que no pasan por ninguna voz. */
+    private data class UploadedAudio(val tags: Map<String, String>, val note: String?, val clips: Map<File, String> = emptyMap())
 
-    private suspend fun uploadSounds(texts: List<String>, progress: (String) -> Unit): UploadedAudio {
+    private suspend fun uploadSounds(texts: List<String>, progress: (String) -> Unit, clips: List<File> = emptyList()): UploadedAudio {
         val synth = audio ?: return UploadedAudio(emptyMap(), null)
         val generated = synth.sounds(texts, progress)
-        if (generated.files.isEmpty()) return UploadedAudio(emptyMap(), generated.note)
+        if (generated.files.isEmpty() && clips.isEmpty()) return UploadedAudio(emptyMap(), generated.note)
         progress("Subiendo el audio a Anki…")
-        val tags = LinkedHashMap<String, String>()
         var lost = 0
-        for ((text, file) in generated.files) {
-            val uploaded = runCatching {
-                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
-                client.storeMediaFile(file.name, bytes)
-            }.getOrNull()
-            if (uploaded != null) tags[text] = uploaded else lost++
-        }
+        suspend fun upload(file: File): String? = runCatching {
+            val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+            client.storeMediaFile(file.name, bytes)
+        }.getOrNull().also { if (it == null) lost++ }
+        val tags = LinkedHashMap<String, String>()
+        for ((text, file) in generated.files) upload(file)?.let { tags[text] = it }
+        val clipTags = LinkedHashMap<File, String>()
+        for (file in clips) upload(file)?.let { clipTags[file] = it }
         val note = listOfNotNull(
             generated.note,
             if (lost > 0) "AnkiConnect no pudo guardar $lost ${if (lost == 1) "audio" else "audios"}: esas tarjetas van sin sonido." else null,
         ).joinToString(" ").ifEmpty { null }
-        return UploadedAudio(tags, note)
+        return UploadedAudio(tags, note, clipTags)
     }
 
     /** Qué pasó y qué hacer. [purpose]: para qué se necesitaba Anki. */
